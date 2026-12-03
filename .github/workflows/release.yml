@@ -23,6 +23,18 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      platform:
+        description: 'Target platform to build (windows saves macOS/Linux runner minutes)'
+        type: choice
+        default: windows
+        options:
+          - windows
+          - all
+      skip_tests:
+        description: 'Skip sidecar npm test (already verified locally)'
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -35,23 +47,7 @@ jobs:
   build:
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            bundles: app,dmg
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            bundles: app,dmg
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            bundles: nsis
-          # Ubuntu 24.04: ONNX Runtime's prebuilt library (the voice helper) needs glibc 2.38, so this is the oldest
-          # base it links on, and the oldest distros it runs on (Ubuntu 24.04, Fedora 39, Debian 13).
-          - os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            bundles: appimage,deb,rpm
-            beta: true
+      matrix: ${{ (github.event_name == 'workflow_dispatch' && inputs.platform == 'windows') && fromJSON('{"include":[{"os":"windows-latest","target":"x86_64-pc-windows-msvc","bundles":"nsis"}]}') || fromJSON('{"include":[{"os":"macos-latest","target":"aarch64-apple-darwin","bundles":"app,dmg"},{"os":"macos-latest","target":"x86_64-apple-darwin","bundles":"app,dmg"},{"os":"windows-latest","target":"x86_64-pc-windows-msvc","bundles":"nsis"},{"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","bundles":"appimage,deb,rpm","beta":true}]}') }}
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.beta == true }}
     timeout-minutes: 60
@@ -77,6 +73,7 @@ jobs:
         run: npm ci
 
       - name: Test sidecar
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.skip_tests }}
         working-directory: showcase/tauri/sidecar
         run: npm test
 
@@ -331,6 +328,7 @@ jobs:
 
   manifest:
     needs: build
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'all' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

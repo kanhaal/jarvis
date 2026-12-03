@@ -58,26 +58,28 @@ async function hello(s) { const from = s.out.length; s.send({ type: 'ob_hello' }
 
 const FAKE_KEY = 'sk-cp12-FAKE-0123456789abcdef';
 try {
-  // CP-11 happy path: first run opens setup at step 0 in Classic, a step is saved and a restart resumes there,
+  // CP-11 happy path: first run opens setup at step 0 in Live, a step is saved and a restart resumes there,
   // the Classic/Live pick is saved as voiceMode, and finishing marks it onboarded so the next start skips setup.
   {
     const s = start();
     await s.next((m) => m.type === 'onboarding', 'CP-11: a fresh install opens setup');
     const st = await hello(s);
     assert.equal(st.step, 0, 'CP-11: setup starts at step 0');
-    assert.equal(st.voiceMode, 'classic', 'CP-11: Classic until Live is picked');
+    assert.equal(st.voiceMode, 'live', 'CP-11: Live by default');
     s.send({ type: 'ob_step', step: 3 });
-    s.send({ type: 'ob_voicemode', mode: 'live' });
-    const live = await s.next((m) => isState(m) && m.msg.voiceMode === 'live', 'CP-11: Live pick echoed in state');
-    assert.equal(live.msg.voiceMode, 'live');
-    await saved((c) => c.onboardStep === 3 && c.voiceMode === 'live', 'CP-11: the step and the Live pick are saved as onboardStep and voiceMode');
+    s.send({ type: 'ob_voicemode', mode: 'classic' });
+    const classic = await s.next((m) => isState(m) && m.msg.voiceMode === 'classic', 'CP-11: Classic pick echoed in state');
+    assert.equal(classic.msg.voiceMode, 'classic');
+    await saved((c) => c.onboardStep === 3 && c.voiceMode === 'classic', 'CP-11: the step and the Classic pick are saved as onboardStep and voiceMode');
     await s.stop();
 
     const again = start();
     await again.next((m) => m.type === 'onboarding', 'CP-11: setup reopens while unfinished');
     const back = await hello(again);
     assert.equal(back.step, 3, 'CP-11: a restart resumes at onboardStep');
-    assert.equal(back.voiceMode, 'live', 'CP-11: the Live pick survives a restart');
+    assert.equal(back.voiceMode, 'classic', 'CP-11: the Classic pick survives a restart');
+    again.send({ type: 'ob_voicemode', mode: 'live' });
+    await again.next((m) => isState(m) && m.msg.voiceMode === 'live', 'CP-11: back to Live');
     again.send({ type: 'ob_voicemode', mode: 'classic' });
     await again.next((m) => isState(m) && m.msg.voiceMode === 'classic', 'CP-11: back to Classic');
     again.send({ type: 'ob_done' });

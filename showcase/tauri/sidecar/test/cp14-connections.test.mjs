@@ -163,10 +163,12 @@ function startSidekick(home) {
   const home = fs.mkdtempSync(path.join(TMP, 'home-'));
   const sk = startSidekick(home);
   const first = await sk.next((m) => m.type === 'voice_config');
-  assert.equal(first.live, false, 'CP-14 starts in Classic');
+  assert.equal(first.live, true, 'CP-14 starts in Live');
   for (const k of ['enabled', 'mute', 'sound', 'wake', 'wakeName', 'lang', 'live']) assert.ok(k in first, `CP-14 voice_config has ${k}`);
 
-  // Live picked in setup: the helper is told, and a restarted helper (voice_ready) gets the settings again.
+  // Mode switches in setup reach the helper (Classic then back to Live), and a restarted helper (voice_ready) gets the settings again.
+  sk.send({ type: 'ob_voicemode', mode: 'classic' });
+  assert.equal((await sk.next((m) => m.type === 'voice_config' && m.live === false)).live, false, 'CP-14 Classic mode reaches the helper');
   sk.send({ type: 'ob_voicemode', mode: 'live' });
   assert.equal((await sk.next((m) => m.type === 'voice_config' && m.live === true)).live, true, 'CP-14 voice mode reaches the helper');
   if (process.platform === 'darwin') {
