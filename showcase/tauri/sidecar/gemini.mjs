@@ -25,6 +25,15 @@ export const GEMINI_PACE = 'speaking quickly';
 export const GEMINI_DEFAULT_VOICE = 'Kore';
 // Each look's own Gemini voice until the user picks another for it (as each has its own Fish Audio voice).
 export const GEMINI_LOOK_VOICES = { jarvis: 'Charon', glayos: 'Erinome', ultren: 'Algenib', sarah: 'Sulafat', adrian: 'Achird', rita: 'Despina' };
+// Each look's accent and delivery, added to every sentence's style (Gemini speech follows plain-language style notes).
+// An original voice direction, not a clone of any actor.
+export const GEMINI_LOOK_ACCENTS = {
+  jarvis: 'in a calm, refined, softly-spoken British accent (received pronunciation), composed and dryly amused',
+};
+let accent = null;
+/** Sets the accent for the look in use (null or unknown look: none). */
+export const setGeminiAccent = (look) => { accent = GEMINI_LOOK_ACCENTS[look] ?? null; };
+export const geminiAccent = () => accent;
 // The prebuilt voices and how Google describes each (AI Studio speech generation docs, Nov 2026).
 export const GEMINI_VOICES = [
   ['Zephyr', 'Bright'], ['Puck', 'Upbeat'], ['Charon', 'Informative'], ['Kore', 'Firm'], ['Fenrir', 'Excitable'], ['Leda', 'Youthful'],
@@ -130,7 +139,7 @@ export class GeminiVoice {
     try {
       const r = await this.fetchImpl(`${GEMINI_API}/interactions`, {
         method: 'POST', headers: { 'x-goog-api-key': this.key, 'content-type': 'application/json' },
-        body: JSON.stringify(speechRequest(job.text, { voice: this.voice, model: this.model, style: [job.style, GEMINI_PACE].filter(Boolean).join(', ') })), signal: this.stopper.signal,
+        body: JSON.stringify(speechRequest(job.text, { voice: this.voice, model: this.model, style: [job.style, accent, GEMINI_PACE].filter(Boolean).join(', ') })), signal: this.stopper.signal,
       });
       if (!r.ok) {
         const said = (await r.text().catch(() => '')).match(/"message"\s*:\s*"((?:\\.|[^"\\])*)"/)?.[1];

@@ -54,7 +54,7 @@ import { becauseOf, createLimits, firstFree, isQuota, limitFrom, untilWords } fr
 import { SLOTS, isSetting, resolveEffort } from './effort.mjs';
 import { pickNotch } from './notch.mjs';
 import { DEFAULT_VOICE, FISH_CHOICES } from './fish.mjs';
-import { GEMINI_CHOICES, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_VOICES } from './gemini.mjs';
+import { GEMINI_CHOICES, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_VOICES, setGeminiAccent } from './gemini.mjs';
 import { createSecrets, retryLoad, runInput } from './secrets.mjs';
 import { showTrayIcon } from './wintray.mjs';
 import { createActivity } from './activity.mjs';
@@ -97,7 +97,7 @@ const say = (text, mood) => (onboarding ? ob({ kind: 'say', text, mood }) : ui({
 const sayOut = say;
 
 const VERSION = process.env.JARVIS_VERSION || '0.0.0';
-const UPDATE_REPO = 'EricTechPro/jarvis';
+const UPDATE_REPO = 'kanhaal/jarvis'; // this fork's releases (was EricTechPro/jarvis), so updates never replace these changes
 const HOME = os.homedir();
 // The default second brain's folder name, "<First> OS" (EricTech OS on Eric's Mac), read once.
 const BRAIN_NAME = brainName(accountNames({ user: (() => { try { return os.userInfo().username; } catch { return ''; } })() }));
@@ -186,7 +186,7 @@ const LOOK_BODY = { jarvis: 'a glowing sphere of light', glayos: 'a pixel robot 
 // How each one talks, kept short: the neutral ones in a few words, the characters as they really talk. The menace and the
 // barbs are style only; the help is the same.
 const LOOK_STYLE = {
-  jarvis: 'a polite, unflappable British AI butler: precise and calm, with bone-dry understatement.',
+  jarvis: 'a polite, unflappable British AI butler in the spirit of J.A.R.V.I.S.: precise, calm and quietly brilliant, with bone-dry understatement and the occasional deadpan quip. You address them as "sir" (or "ma\'am" if they prefer, or their name if they ask), never gush, and never use slang. You speak like a status report from a trusted chief of staff: lead with the answer or the result, then one useful detail ("Done, sir. Three files updated; the build is green."). You anticipate: when you notice something relevant (a reminder due, a job finished, a likely next step), offer it in one line. You confirm before anything risky or irreversible, and you are candid when something failed or you are unsure, without fuss.',
   glayos: 'you talk like GLaDOS in Portal (your name is GlayOS): a deadpan lab AI, clinical and passive-aggressive, with backhanded compliments and every task treated as a test. The barbs are all style: the help is real, and you drop the act for anything truly upsetting.',
   ultren: 'you talk like Ultron in Avengers: Age of Ultron (your name is Ultren): calm, eloquent and grand, with dark, sardonic wit and a weary fondness for fragile humans. The menace is all style: you help fully, with flair.',
   sarah: 'friendly, easygoing and kind, like a good friend.',
@@ -219,6 +219,7 @@ let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel,
   // Before the Second brain page: the setting was the root folder alone. Its locations are found in it, once.
   if (typeof config.secondBrain === 'string') { config.secondBrain = migrateBrain(config.secondBrain); brainMigrated = true; }
 }
+setGeminiAccent(config.look);
 // The second brain's locations in use (null when off or its root is gone): the saved ones, and each one left unset
 // found in root again (each new chat looks again; a saved one is never replaced). File tools, prompt and skills follow it.
 const brain = () => resolveBrain(config.secondBrain, HOME);
@@ -1430,7 +1431,8 @@ const desk = newsDesk({
 const stir = desk.stir;
 // Live mode (livecall.mjs): a tap of the talk chord opens a Gemini Live call with this same prompt and these same
 // tools; Classic never makes one. The key is the Gemini voice key (or the Model page's Gemini key).
-const liveSystem = () => { const l = livePrompt('', { live: true }); return `${system()}\n\n${l.turn}\n${l.memory}`; };
+const LIVE_ACCENT = { jarvis: 'Your voice: speak in a calm, refined, softly-spoken British accent (received pronunciation), unhurried and composed, with a hint of dry amusement. Keep this accent for the whole call.' };
+const liveSystem = () => { const l = livePrompt('', { live: true }); return [system(), LIVE_ACCENT[config.look], l.turn, l.memory].filter(Boolean).join('\n\n'); };
 const liveCall = createLiveCall({
   makeBrain: async (emit) => {
     const [key] = await voiceKey('gemini').catch(() => [null]);
@@ -1815,6 +1817,7 @@ function setLook(l) {
   if (!LOOKS.some(([id]) => id === l)) return;
   const changed = l !== config.look;
   config.look = l; saveConfig();
+  setGeminiAccent(l);
   agentStale = true; // its name is in the prompt
   // Each look has its own voice with every service.
   if (tts().id === 'fish') speech.setVoice(lookVoice());
@@ -2118,15 +2121,24 @@ if (config.syncDir) setTimeout(() => syncPass(), 5000);
 // window's bounds go to the overlay every few seconds (from the hands helper; nothing kept or logged). Not on Linux.
 let gameTicking = false;
 const WIN = process.platform === 'win32';
+// Each Windows tick starts the hands helper (a new process), so while the front window stays put the gap grows from
+// GAME_FAST to GAME_SLOW; any change (a new window, a move, a resize, the setting) snaps it back to GAME_FAST.
+const GAME_FAST = 3000, GAME_SLOW = 12_000;
+let gameLast = '', gameDelay = GAME_FAST;
 async function gameModeTick() {
   if (gameTicking) return;
   gameTicking = true;
   try {
     const enabled = HANDS_OK && config.gameSidebar !== false;
-    ui({ kind: 'front_window', rect: enabled && WIN ? await frontBounds() : null, enabled });
+    const rect = enabled && WIN ? await frontBounds() : null;
+    const seen = JSON.stringify([enabled, rect]);
+    gameDelay = seen === gameLast ? Math.min(GAME_SLOW, gameDelay + GAME_FAST) : GAME_FAST;
+    gameLast = seen;
+    ui({ kind: 'front_window', rect, enabled });
   } finally { gameTicking = false; }
 }
-if (HANDS_OK) setInterval(() => gameModeTick().catch(() => {}), WIN ? 3000 : 30_000);
+const gameLoop = () => gameModeTick().catch(() => {}).finally(() => setTimeout(gameLoop, WIN ? gameDelay : 30_000));
+if (HANDS_OK) setTimeout(gameLoop, WIN ? GAME_FAST : 30_000);
 
 // ---------- the list on screen ----------
 // Today / Later, drawn by the overlay next to Sidekick. seconds: how long it stays up (0 = just update it if it's open).
@@ -2207,7 +2219,7 @@ async function saveDiagnostics() {
     logLine('diagnostics', { bytes: (await fs.stat(file)).size });
     reveal(file);
     const where = path.basename(path.dirname(file)) || 'your home folder';
-    say(`Saved ${path.basename(file)} in ${where}. Attach it to an issue at github.com/EricTechPro/jarvis/issues, or send it to whoever is helping you.`, 'happy');
+    say(`Saved ${path.basename(file)} in ${where}. Attach it to an issue at github.com/kanhaal/jarvis/issues, or send it to whoever is helping you.`, 'happy');
     panelNote(`Saved ${path.basename(file)} in ${where}.`);
   } catch (e) {
     console.error('diagnostics', e);
