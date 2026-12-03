@@ -7,10 +7,11 @@ import { GEMINI_VOICES } from '../gemini.mjs';
 
 const src = (p) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8');
 
-// A fresh config, an old config with no field, or a hand-edited bad value is Classic.
-assert.equal(DEFAULT_VOICE_MODE, 'classic');
-assert.equal(voiceModeOf({}), 'classic');
-assert.equal(voiceModeOf({ voiceMode: 'banana' }), 'classic');
+// A fresh config, an old config with no field, or a hand-edited bad value is Live.
+assert.equal(DEFAULT_VOICE_MODE, 'live');
+assert.equal(voiceModeOf({}), 'live');
+assert.equal(voiceModeOf({ voiceMode: 'banana' }), 'live');
+assert.equal(voiceModeOf({ voiceMode: 'classic' }), 'classic');
 assert.equal(voiceModeOf({ voiceMode: 'live' }), 'live');
 assert.equal(DEFAULT_LIVE_MODEL, 'gemini-3.8-live');
 
