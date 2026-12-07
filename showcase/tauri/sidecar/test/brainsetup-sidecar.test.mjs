@@ -165,6 +165,31 @@ try {
     assert.equal(c.secondBrain.context, '', 'a different folder starts fresh');
     await s.stop();
   }
+
+  // Already set up with no second brain: the default one is made on the Desktop at start, once. Skipped or turned
+  // off before (autoBrain false): nothing is made.
+  {
+    const home = tmp(); homes.push(home);
+    const dir = path.join(home, 'Desktop', NAME);
+    const settings = path.join(home, 'data', 'Jarvis', 'Data', 'settings.json');
+    fs.mkdirSync(path.dirname(settings), { recursive: true });
+    fs.writeFileSync(settings, JSON.stringify({ onboarded: true }));
+    const s = start(home);
+    assert.equal((await s.hello()).brain.root, dir, 'made at start');
+    for (const f of ['AGENTS.md', '_context/index.md', 'projects/index.md']) assert.ok(fs.statSync(path.join(dir, f)).isFile(), `${f} is made`);
+    const c = await saved(s, (x) => x.secondBrain?.root === dir && x.autoBrain === false, 'saved, and not made again');
+    assert.equal(c.secondBrain.context, path.join(dir, '_context'));
+    await s.stop();
+
+    const home2 = tmp(); homes.push(home2);
+    const settings2 = path.join(home2, 'data', 'Jarvis', 'Data', 'settings.json');
+    fs.mkdirSync(path.dirname(settings2), { recursive: true });
+    fs.writeFileSync(settings2, JSON.stringify({ onboarded: true, autoBrain: false }));
+    const s2 = start(home2);
+    assert.equal((await s2.hello()).brain.root, null, 'turned off: none is made');
+    assert.ok(!fs.existsSync(path.join(home2, 'Desktop', NAME)), 'and no folder appears');
+    await s2.stop();
+  }
 } finally {
   for (const h of homes) fs.rmSync(h, { recursive: true, force: true });
 }

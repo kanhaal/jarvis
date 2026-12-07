@@ -129,6 +129,7 @@ const DEFAULT_KEYS = process.platform === 'win32'
 const DEFAULT_LOOK = 'jarvis';
 const DEFAULTS = {
   provider: null, model: null, sound: true, allowActions: false, skipAllow: false, voice: true,
+  autoBrain: true, // make the default second brain on the Desktop once, after setup (false once made, skipped or cleared)
   secondBrain: null, // the user's second brain (secondbrain.mjs): { root, raw, context, research, projects, agents }, '' = found in root; null = off
   heavy: { code: '', computer: '', web: '', draw: '', agents: '' }, // hybrid models: a model for each kind of heavy job ('provider:model'), '' = the default model (route.mjs)
   hybrid: false, // the master switch for hybrid models (a model per kind of job, or named in a request)
@@ -143,7 +144,7 @@ const DEFAULTS = {
   voiceMode: DEFAULT_VOICE_MODE, // how I talk: 'classic' (speech to text, the brain, text to speech) or 'live' (a Gemini Live call)
   liveVoice: null, // the Gemini Live voice (a prebuilt one); null follows the look's Gemini voice
   liveModel: DEFAULT_LIVE_MODEL, // the Gemini Live model
-  replies: 'text', // 'voice': spoken (with Fish Audio or Gemini) as well as shown
+  replies: 'voice', // 'voice': spoken (with Fish Audio or Gemini) as well as shown
   speechLang: 'auto', // the language talking is recognised in (macOS): 'auto' follows the Mac's language list, or a locale like 'ar-SA'
   tts: 'gemini', // which one speaks: 'gemini', 'fish' (Fish Audio) or 'voicestudio' (the VoiceStudio app on this computer)
   studioSpeak: 'short', // how much VoiceStudio says out loud: 'short', 'medium' or 'full' (it renders slower than real time)
@@ -234,6 +235,13 @@ let routed = null, defaultPick = null;
 let turnWords = ''; // what they said this turn, verbatim: attached to every handoff (route, agents)
 const saveConfig = () => writeJson(CONFIG_PATH, routed && defaultPick ? { ...config, provider: defaultPick.provider, model: defaultPick.model } : config, { backup: true });
 if (brainMigrated) saveConfig();
+// Set up but no second brain yet (and never skipped or turned off): the default one is made on the Desktop, once
+// (folders and starter files; nothing is written over). See makeDesktopBrain in secondbrain.mjs.
+if (config.onboarded && !config.secondBrain && config.autoBrain !== false) {
+  const r = makeDesktopBrain(HOME, BRAIN_NAME);
+  if (r.ok) config.secondBrain = r.locations;
+  config.autoBrain = false; saveConfig();
+}
 
 // ---------- spoken replies (Fish Audio, Gemini or VoiceStudio) ----------
 // The key is the user's own: in the Keychain (macOS), DPAPI-encrypted (Windows) or the desktop's keyring (Linux),
@@ -245,7 +253,7 @@ const TTS = {
   // On this computer: no key, never falls back to a paid service when it isn't running.
   voicestudio: { id: 'voicestudio', name: 'VoiceStudio', local: true },
 };
-const tts = () => TTS[config.tts] ?? TTS.fish;
+const tts = () => TTS[config.tts] ?? TTS.gemini;
 // Which have a key to speak with: 'own' (saved for the voice), 'shared' (Gemini only: the AI's Gemini key, from the
 // Model page, when no key was saved just for the voice) or false. For the one in use, speech.on says.
 const ttsKeys = { fish: false, gemini: false };
@@ -316,6 +324,9 @@ const voiceKeysLoaded = retryLoad(async () => {
     ttsKeys[t.id] = kind;
     if (k && t === tts() && !speech.on) speech.setKey(k);
   }
+  // Fish Audio picked (an older default) but never given a key, while a Gemini key is there: Gemini speaks instead,
+  // so the one free Google AI Studio key covers chat, Live and spoken replies.
+  if (config.tts === 'fish' && !ttsKeys.fish && ttsKeys.gemini) { config.tts = 'gemini'; saveConfig(); await useTts('gemini'); }
   menu();
 }, { onError: (e) => console.error('voice key', e.message) });
 
@@ -2687,7 +2698,7 @@ async function onMenu(id, via) {
     say(syncInfo.error ? `I couldn't sync there: ${syncInfo.error}` : 'Syncing. Set up the same folder on your other computer and your reminders and memory follow you.', syncInfo.error ? 'concerned' : 'happy');
   }
   // The second brain (its own page): Clear stops using it; choosing, saving and making one come as 'secondbrain' messages.
-  else if (id === 'secondbrainclear') { config.secondBrain = null; saveConfig(); agentStale = true; menu(); }
+  else if (id === 'secondbrainclear') { config.secondBrain = null; config.autoBrain = false; saveConfig(); agentStale = true; menu(); }
   else if (id === 'syncallow') { syncAllowOnce = true; await syncPass().catch(() => {}); }
   else if (id === 'syncstop') { config.syncDir = ''; syncKey = null; syncAllowOnce = false; if (config.syncKeySaved) { await secrets.delete(SYNC_KEY).catch(() => {}); config.syncKeySaved = false; } saveConfig(); syncInfo = { at: null, error: null }; menu(); say('Stopped syncing. Everything stays on this computer, and the folder copy is left as it was.', 'happy'); }
   else if (id === 'gamemode' && HANDS_OK) { config.gameSidebar = config.gameSidebar === false; saveConfig(); menu(); gameModeTick().catch(() => {}); }
@@ -2898,7 +2909,7 @@ function obState() {
 // it is (its locations found in it at each chat), or skip (nothing saved). Answered with kind 'brain'.
 function obBrain(m) {
   const done = (r) => { ob({ kind: 'brain', ...r }); obState(); };
-  if (m.choice === 'skip') return done({ ok: true, choice: 'skip' });
+  if (m.choice === 'skip') { config.autoBrain = false; saveConfig(); return done({ ok: true, choice: 'skip' }); }
   if (m.choice === 'desktop') {
     const r = makeDesktopBrain(HOME, BRAIN_NAME);
     if (!r.ok) return done({ ok: false, error: r.why });
