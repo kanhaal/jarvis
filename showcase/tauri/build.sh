@@ -45,4 +45,7 @@ if [ "$(uname)" = "Darwin" ] && [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
 fi
 # ./build.sh release --target <triple> builds for one target (used by the release workflow).
 MODE="${1:-}"; [ $# -gt 0 ] && shift
-if [ "$MODE" = "dev" ]; then cargo build; else cargo tauri build ${TAURI_BUNDLES:+--bundles $TAURI_BUNDLES} "$@"; fi
+# Signed update bundles need the updater key (TAURI_SIGNING_PRIVATE_KEY, a GitHub secret). Without it, a local release
+# build still works: it just makes no update bundle.
+NOSIGN=(); [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] || NOSIGN=(--config '{"bundle":{"createUpdaterArtifacts":false}}')
+if [ "$MODE" = "dev" ]; then cargo build; else cargo tauri build ${TAURI_BUNDLES:+--bundles $TAURI_BUNDLES} ${NOSIGN[@]+"${NOSIGN[@]}"} "$@"; fi

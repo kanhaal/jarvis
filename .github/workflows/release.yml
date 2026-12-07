@@ -1,6 +1,6 @@
 # Release: tag a version (e.g. `git tag v0.2.0 && git push origin v0.2.0`) or run it by hand.
 # Builds a macOS DMG (Apple silicon and Intel), a Windows installer and the Linux beta (AppImage, .deb and .rpm), then
-# attaches them to a draft GitHub release for you to review and publish. The Linux leg is allowed to fail: the release
+# attaches them to a GitHub release, published once the update feed (latest.json) is written. The Linux leg is allowed to fail: the release
 # goes out for macOS and Windows either way, just without Linux files. CI (ci.yml) builds and tests on Linux, macOS and
 # Windows for every push and pull request.
 #
@@ -44,7 +44,37 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The version this release gets. A tag push: the tag's. Run by hand: one past both tauri.conf.json's and the newest
+  # published release's, so every run is an update the installed app picks up (nothing to bump by hand).
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          CONF=$(node -p "require('./showcase/tauri/src-tauri/tauri.conf.json').version")
+          if [ "$GITHUB_EVENT_NAME" = push ] && [[ "$GITHUB_REF_NAME" == v* ]]; then
+            V="${GITHUB_REF_NAME#v}"
+          else
+            LAST=$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName // ""')
+            V=$(CONF="$CONF" LAST="$LAST" node -e '
+              const p = (s) => (String(s || "0.0.0").replace(/^v/, "").split(".").map(Number).concat([0, 0, 0])).slice(0, 3);
+              const [a, b] = [process.env.CONF, process.env.LAST].map(p);
+              const m = (a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) >= 0 ? a : b;
+              m[2]++; console.log(m.join("."));
+            '
+            )
+          fi
+          echo "Version: $V"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: version
     strategy:
       fail-fast: false
       matrix: ${{ (github.event_name == 'workflow_dispatch' && inputs.platform == 'windows') && fromJSON('{"include":[{"os":"windows-latest","target":"x86_64-pc-windows-msvc","bundles":"nsis"}]}') || fromJSON('{"include":[{"os":"macos-latest","target":"aarch64-apple-darwin","bundles":"app,dmg"},{"os":"macos-latest","target":"x86_64-apple-darwin","bundles":"app,dmg"},{"os":"windows-latest","target":"x86_64-pc-windows-msvc","bundles":"nsis"},{"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","bundles":"appimage,deb,rpm","beta":true}]}') }}
@@ -174,6 +204,11 @@ jobs:
             Write-Host "NSIS ready in $dir"
           } catch { Write-Host "Couldn't prefetch NSIS ($_); the bundler will download it itself." }
 
+      - name: Set the version
+        env:
+          V: ${{ needs.version.outputs.version }}
+        run: node -e 'const fs = require("fs"), p = "src-tauri/tauri.conf.json", j = JSON.parse(fs.readFileSync(p, "utf8")); j.version = process.env.V; fs.writeFileSync(p, JSON.stringify(j, null, 2) + "\n")'
+
       # build.sh copies the web files, bundles the sidecar, then runs `cargo tauri build`. On macOS, Tauri
       # signs with APPLE_SIGNING_IDENTITY (ad-hoc when there's no certificate) and notarizes with
       # APPLE_ID/APPLE_PASSWORD/APPLE_TEAM_ID. A missing secret arrives as an empty variable, which Tauri would still
@@ -290,13 +325,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VER=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          TAG="${GITHUB_REF_NAME}"
-          if [[ "$TAG" == v* ]]; then
-            [ "$TAG" = "v$VER" ] || { echo "::error::Tag $TAG doesn't match the version in tauri.conf.json ($VER)"; exit 1; }
-          else
-            TAG="v$VER"
-          fi
+          TAG="v${{ needs.version.outputs.version }}"
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "Jarvis $TAG" --generate-notes || true
           shopt -s nullglob
           B=src-tauri/target/${{ matrix.target }}/release/bundle
@@ -326,9 +355,10 @@ jobs:
           printf 'Uploading %s\n' "${files[@]}"
           gh release upload "$TAG" "${files[@]}" --clobber
 
+  # latest.json for the platforms this run built, then the release is published (the updater only sees published
+  # ones) and the feed's second address, the `updates` branch, is pointed at it.
   manifest:
-    needs: build
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'all' }}
+    needs: [version, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -337,8 +367,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VER=$(node -p "require('./showcase/tauri/src-tauri/tauri.conf.json').version")
-          TAG="${GITHUB_REF_NAME}"; [[ "$TAG" == v* ]] || TAG="v$VER"
+          VER="${{ needs.version.outputs.version }}"
+          TAG="v$VER"
           mkdir -p sigs
           gh release download "$TAG" -p '*.sig' -D sigs 2>/dev/null || true
           if [ -z "$(ls sigs)" ]; then
@@ -353,18 +383,28 @@ jobs:
             const sig = (f) => fs.readFileSync("sigs/" + f, "utf8").trim();
             const api = Object.fromEntries(JSON.parse(fs.readFileSync("assets.json", "utf8")).assets.map((a) => [a.name, a.apiUrl]));
             const link = (f) => { if (!api[f]) throw new Error(`${f} is not on the release`); return api[f]; };
-            const platforms = {
+            const all = {
               "darwin-aarch64": "Jarvis-macos-arm64.app.tar.gz",
               "darwin-x86_64": "Jarvis-macos-x64.app.tar.gz",
               "windows-x86_64": "Jarvis-windows-x64-setup.exe",
+              "linux-x86_64": "Jarvis-linux-x64.AppImage",
             };
-            // The Linux beta leg may have failed: its AppImage is listed only when it and its signature are there.
-            const linux = "Jarvis-linux-x64.AppImage";
-            if (api[linux] && fs.existsSync("sigs/" + linux + ".sig")) platforms["linux-x86_64"] = linux;
-            else console.log("No Linux AppImage on this release: latest.json leaves Linux out.");
+            // Only what this run built (a Windows-only run, or a failed Linux beta leg, leaves the rest out).
             const out = { version: VER, notes: `Jarvis ${VER}`, pub_date: new Date().toISOString(), platforms: {} };
-            for (const [k, f] of Object.entries(platforms)) out.platforms[k] = { signature: sig(f + ".sig"), url: link(f) };
+            for (const [k, f] of Object.entries(all)) {
+              if (api[f] && fs.existsSync("sigs/" + f + ".sig")) out.platforms[k] = { signature: sig(f + ".sig"), url: link(f) };
+              else console.log(`No signed ${f} on this release: latest.json leaves ${k} out.`);
+            }
+            if (!Object.keys(out.platforms).length) throw new Error("No signed update bundles on this release");
             fs.writeFileSync("latest.json", JSON.stringify(out, null, 2));
           '
           cat latest.json
           gh release upload "$TAG" latest.json --clobber
+          gh release edit "$TAG" --draft=false --latest
+          echo "Published $TAG: installed copies of Jarvis will offer it."
+          # The second address the updater reads (raw.githubusercontent.com), for when release links time out.
+          mkdir feed && cp latest.json feed/ && cd feed
+          git init -q -b updates
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" add latest.json
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Update feed: $TAG"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:updates

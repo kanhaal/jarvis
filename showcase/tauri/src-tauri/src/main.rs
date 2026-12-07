@@ -1692,10 +1692,9 @@ fn login_item(app: &AppHandle, set: Option<bool>) {
     to_sidecar(app, &json!({ "type": "login_item_status", "supported": supported, "on": on, "approval": approval }));
 }
 
-/// Update checks are off: upstream releases must never replace this build, and there is no signing key or feed.
-/// To turn them on, set this to true, register tauri_plugin_updater in main() and add plugins.updater
-/// (pubkey, endpoints) to tauri.conf.json.
-const UPDATES_ENABLED: bool = false;
+/// Update checks are on: the feed is kanhaal/jarvis's own (plugins.updater in tauri.conf.json), so only this fork's
+/// signed releases ever replace this build, never upstream's.
+const UPDATES_ENABLED: bool = true;
 
 /// Checks the signed update feed (latest.json on the newest GitHub release). With `install`, downloads,
 /// verifies the signature, swaps the app in place and restarts. Progress goes to the sidecar as update_status.
@@ -1720,7 +1719,9 @@ fn update(app: &AppHandle, install: bool) {
             }
             to_sidecar(&app, &m);
         };
-        let found = match app.updater() {
+        // The download links in latest.json go through the GitHub API, which serves the file itself only when asked
+        // for octet-stream (otherwise it answers with the asset's JSON).
+        let found = match app.updater_builder().header("Accept", "application/octet-stream").and_then(|b| b.build()) {
             Ok(u) => u.check().await,
             Err(e) => Err(e),
         };
@@ -1923,7 +1924,8 @@ fn main() {
             let app2 = app.clone();
             let _ = app.run_on_main_thread(move || second_launch(&app2, &args));
         }))
-        // The updater plugin isn't registered: updates are off (UPDATES_ENABLED) and there is no signing key or feed.
+        // Signed updates from this fork's releases (plugins.updater in tauri.conf.json; UPDATES_ENABLED).
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .manage(Sidecar(Mutex::new(None)))
         .manage(Roster(Mutex::new(vec!["sidekick".into()])))

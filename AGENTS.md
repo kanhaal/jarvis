@@ -28,10 +28,11 @@ cd .. && ./build.sh dev                 # web files + sidecar + debug `cargo bui
 
 There is no linter configured yet.
 
-Releases: bump the version in `tauri.conf.json`, `Cargo.toml` and `Cargo.lock`, then push a matching `v*` tag (or run
-`.github/workflows/release.yml` by hand). It builds a macOS DMG (Apple silicon and Intel), an unsigned Windows installer
-and the Linux beta (AppImage, .deb, .rpm, built on Ubuntu 24.04 because ONNX Runtime needs glibc 2.38) into a draft
-GitHub release. Mac builds are signed and notarized only when the Apple secrets are set, and ad-hoc signed otherwise.
+Releases: run `.github/workflows/release.yml` by hand (Windows only by default; it picks the next version itself, one
+past `tauri.conf.json` and the newest release), or bump the version in `tauri.conf.json`, `Cargo.toml` and `Cargo.lock`
+and push a matching `v*` tag. It builds a macOS DMG (Apple silicon and Intel), an unsigned Windows installer
+and the Linux beta (AppImage, .deb, .rpm, built on Ubuntu 24.04 because ONNX Runtime needs glibc 2.38) into a GitHub
+release, published once `latest.json` is written (installed copies then offer the update). Mac builds are signed and notarized only when the Apple secrets are set, and ad-hoc signed otherwise.
 The Linux leg may fail without stopping the release. Asset names carry no version (`Jarvis-macos-arm64.dmg`,
 `Jarvis-windows-x64-setup.exe`, ...) because the one-line installers `get.sh` (macOS, Linux) and `get.ps1` (Windows,
 stock PowerShell 5.1) download `releases/latest/download/<name>`. Keep the names in those scripts and in release.yml
