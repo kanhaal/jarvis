@@ -21,7 +21,13 @@ name: Release
 
 on:
   push:
+    branches: [main]
     tags: ['v*']
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'slides/**'
+      - '.github/**'
   workflow_dispatch:
     inputs:
       platform:
@@ -77,7 +83,7 @@ jobs:
     needs: version
     strategy:
       fail-fast: false
-      matrix: ${{ (github.event_name == 'workflow_dispatch' && inputs.platform == 'windows') && fromJSON('{"include":[{"os":"windows-latest","target":"x86_64-pc-windows-msvc","bundles":"nsis"}]}') || fromJSON('{"include":[{"os":"macos-latest","target":"aarch64-apple-darwin","bundles":"app,dmg"},{"os":"macos-latest","target":"x86_64-apple-darwin","bundles":"app,dmg"},{"os":"windows-latest","target":"x86_64-pc-windows-msvc","bundles":"nsis"},{"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","bundles":"appimage,deb,rpm","beta":true}]}') }}
+      matrix: ${{ ((github.event_name == 'workflow_dispatch' && inputs.platform == 'windows') || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && fromJSON('{"include":[{"os":"windows-latest","target":"x86_64-pc-windows-msvc","bundles":"nsis"}]}') || fromJSON('{"include":[{"os":"macos-latest","target":"aarch64-apple-darwin","bundles":"app,dmg"},{"os":"macos-latest","target":"x86_64-apple-darwin","bundles":"app,dmg"},{"os":"windows-latest","target":"x86_64-pc-windows-msvc","bundles":"nsis"},{"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","bundles":"appimage,deb,rpm","beta":true}]}') }}
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.beta == true }}
     timeout-minutes: 60
