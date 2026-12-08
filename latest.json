@@ -1,0 +1,11 @@
+{
+  "version": "0.2.14",
+  "notes": "Jarvis 0.2.14",
+  "pub_date": "2026-12-08T09:25:35.172Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRTGZyQnVKeUtGdFpVU2ZkbGUrYkZ3VUJtcitkZ2ZzZ2tjMzlJWUtsWk9yWkQ1WU1RT0tuZnZxQzJuRmFmMk9pWTZVOVdRcFpiUTJ0M0s0dHVEYWRNTWRKSU9wQWN1akFZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NzIxODk3CWZpbGU6SmFydmlzXzAuMi4xNF94NjQtc2V0dXAuZXhlCXZlcnNpb246MC4yLjE0CmlNVlhIeEhqdmpmazI3NUdqSHZHUTdYanpYR0dOSUpDckYwVlR2NC9ZN3lYMEMxVUZGY1ExcmJDQ1pNUUpZMDZQZ3J2aVNrRHkrajU3SjY0LzRhaUR3PT0K",
+      "url": "https://api.github.com/repos/kanhaal/jarvis/releases/assets/849711443"
+    }
+  }
+}
