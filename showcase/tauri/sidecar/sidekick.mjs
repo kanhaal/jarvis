@@ -1442,9 +1442,12 @@ const desk = newsDesk({
 const stir = desk.stir;
 // Live mode (livecall.mjs): a tap of the talk chord opens a Gemini Live call with this same prompt and these same
 // tools; Classic never makes one. The key is the Gemini voice key (or the Model page's Gemini key).
-const LIVE_ACCENT = { jarvis: 'Your voice: speak in a calm, refined, softly-spoken British accent (received pronunciation), unhurried and composed, with a hint of dry amusement. Keep this accent for the whole call.' };
+const LIVE_ACCENT = {
+  jarvis: `Voice & character: You are J.A.R.V.I.S. — speak in a crisp, refined, composed British male accent (posh Received Pronunciation, calm British butler AI). Keep this exact British accent on every single word for the whole call; never slip into an American accent. Speak clearly at a poised, confident pace — warm, intelligent, slightly formal, with understated dry wit. Address the user naturally as "sir" now and then where it fits, and use crisp British phrasing ("Very good, sir", "Right away", "Allow me", "At your service", "Shall I..."). Keep replies tight and sharp.`,
+};
 const liveSystem = () => { const l = livePrompt('', { live: true }); return [system(), LIVE_ACCENT[config.look], l.turn, l.memory].filter(Boolean).join('\n\n'); };
 const liveCall = createLiveCall({
+  ...(MAC ? {} : { cutIn: { rms: 0.14, holdMs: 220 } }),
   makeBrain: async (emit) => {
     const [key] = await voiceKey('gemini').catch(() => [null]);
     return createLiveBrain({ emit, key, model: config.liveModel || DEFAULT_LIVE_MODEL, voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId });
@@ -2385,7 +2388,7 @@ const speechLangId = () => (SPEECH_LANGS.includes(config.speechLang) ? config.sp
 let langInfo = null; // what the voice helper settled on for it: { id, engine, online }
 // Live mode on the Mac runs the helper even with Classic talking off: a call needs its chord and its mic, not the
 // speech model (in Live the helper has no takes; its wake word opens a call, live_wake).
-const liveTalk = () => MAC && voiceModeOf(config) === 'live';
+const liveTalk = () => voiceModeOf(config) === 'live';
 const voiceConfig = () => {
   send({ type: 'voice_config', enabled: VOICE_OK && (liveTalk() || (config.voice && voiceReady())), mute: config.muteWhileTalking !== false, sound: !!config.sound, wake: WAKE_OK && !!config.wakeWord, wakeName: config.wakeName || '', lang: MAC ? speechLangId() : 'auto', live: voiceModeOf(config) === 'live', ...(NEEDS_MODEL ? { model: MODEL_DIR } : {}) });
   // The native listening pill beside the cursor stays hidden while the notch capsule is where I appear.

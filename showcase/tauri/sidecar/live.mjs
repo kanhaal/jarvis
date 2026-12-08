@@ -74,7 +74,15 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
     outputAudioTranscription: {},
     contextWindowCompression: { slidingWindow: {} },
     sessionResumption: handle ? { handle } : {},
-    realtimeInputConfig: { automaticActivityDetection: { disabled: false } },
+    realtimeInputConfig: {
+      automaticActivityDetection: {
+        disabled: false,
+        startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
+        endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH',
+        prefixPaddingMs: 100,
+        silenceDurationMs: 400,
+      },
+    },
   });
 
   function onMessage(m) {

@@ -46,7 +46,27 @@ impl Resampler {
     }
 }
 
-/// Where captured audio goes: the take buffer (16 kHz mono) and level events.
+/// Standard base64 encoder (no external crate needed for PCM frames).
+pub fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+// 20 ms of 16 kHz 16-bit mono PCM (320 samples = 640 bytes), matching macOS livemic.swift.
+const LIVE_CHUNK_BYTES: usize = 640;
+
+/// Where captured audio goes: the take buffer (16 kHz mono) and level events, or streamed PCM frames in Live mode.
 pub struct Sink {
     buf: Arc<Mutex<Vec<f32>>>,
     tx: Sender<Ev>,
@@ -54,11 +74,17 @@ pub struct Sink {
     channels: usize,
     mono: Vec<f32>,
     out: Vec<f32>,
+    live: bool,
+    live_acc: Vec<u8>,
 }
 
 impl Sink {
     pub fn new(buf: Arc<Mutex<Vec<f32>>>, tx: Sender<Ev>) -> Self {
-        Sink { buf, tx, resampler: None, channels: 1, mono: Vec::new(), out: Vec::new() }
+        Sink { buf, tx, resampler: None, channels: 1, mono: Vec::new(), out: Vec::new(), live: false, live_acc: Vec::new() }
+    }
+
+    pub fn new_live(tx: Sender<Ev>) -> Self {
+        Sink { buf: Arc::new(Mutex::new(Vec::new())), tx, resampler: None, channels: 1, mono: Vec::new(), out: Vec::new(), live: true, live_acc: Vec::with_capacity(LIVE_CHUNK_BYTES * 2) }
     }
 
     fn start(&mut self, rate: u32, channels: usize) {
@@ -74,13 +100,25 @@ impl Sink {
         if self.mono.is_empty() {
             return;
         }
-        let rms = (self.mono.iter().map(|s| s * s).sum::<f32>() / self.mono.len() as f32).sqrt();
-        // Same scale as the Mac helper: about -55 dB is silence, -15 dB is loud speech.
-        let level = ((20.0 * rms.max(1e-7).log10() as f64 + 55.0) / 40.0).clamp(0.0, 1.0);
         self.out.clear();
         if let Some(r) = self.resampler.as_mut() {
             r.push(&self.mono, &mut self.out);
         }
+        if self.live {
+            for &s in &self.out {
+                let sample = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+                self.live_acc.extend_from_slice(&sample.to_le_bytes());
+            }
+            while self.live_acc.len() >= LIVE_CHUNK_BYTES {
+                let b64 = encode_base64(&self.live_acc[..LIVE_CHUNK_BYTES]);
+                self.live_acc.drain(..LIVE_CHUNK_BYTES);
+                let _ = self.tx.send(Ev::LivePcm(b64));
+            }
+            return;
+        }
+        let rms = (self.mono.iter().map(|s| s * s).sum::<f32>() / self.mono.len() as f32).sqrt();
+        // Same scale as the Mac helper: about -55 dB is silence, -15 dB is loud speech.
+        let level = ((20.0 * rms.max(1e-7).log10() as f64 + 55.0) / 40.0).clamp(0.0, 1.0);
         self.buf.lock().unwrap().extend_from_slice(&self.out);
         let _ = self.tx.send(Ev::Level(level));
     }
@@ -368,5 +406,22 @@ mod tests {
         let other = mic_problem(&Error::with_message(ErrorKind::BackendError, "boom"), true).expect("a failure");
         assert_eq!((other.reason, other.detail.as_str()), ("failed", "boom"));
         assert_eq!(open_failed(ErrorKind::Xrun.into()).reason, "failed", "nothing that stops opening is ignored");
+    }
+
+    #[test]
+    fn encodes_base64_and_streams_20ms_live_pcm_frames() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut sink = Sink::new_live(tx);
+        sink.start(16_000, 1);
+        sink.feed(&vec![0.5; 320]);
+        match rx.try_recv() {
+            Ok(Ev::LivePcm(b64)) => assert_eq!(b64.len(), LIVE_CHUNK_BYTES.div_ceil(3) * 4),
+            other => panic!("expected LivePcm frame, got {other:?}"),
+        }
+        assert!(rx.try_recv().is_err(), "exact 320 samples emits one 20ms frame");
     }
 }

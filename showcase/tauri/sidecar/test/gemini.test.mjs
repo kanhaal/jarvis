@@ -178,7 +178,7 @@ assert.equal(new Set(Object.values(GEMINI_LOOK_VOICES)).size, 6);
   const { v, calls } = run();
   v.open(); v.say('[warm] Systems online.');
   await tick();
-  assert.equal(calls[0].sent.input[0].content[0].annotations[0].style, `warm, ${GEMINI_LOOK_ACCENTS.jarvis}, speaking quickly`);
+  assert.equal(calls[0].sent.input[0].content[0].annotations[0].style, `warm, ${GEMINI_LOOK_ACCENTS.jarvis}`);
   v.abort();
   setGeminiAccent('sarah');
   assert.equal(geminiAccent(), null);

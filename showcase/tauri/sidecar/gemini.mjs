@@ -17,18 +17,17 @@ export const GEMINI_CHOICES = [
   { id: 'gemini-3.8-flash-tts', name: 'Flash', per10s: 0.00225 },
 ];
 export const GEMINI_RATE = 24000;
-// Played a little fast so the voice sits higher: 1.06 is about one semitone up (and 6% quicker).
-// ponytail: tape-style speed-up, pitch and tempo move together; a real pitch shifter if tempo must stay.
-export const GEMINI_PITCH = 1.06;
-// Left alone Gemini talks slowly. This goes on every sentence's style, after its mood: about 20% quicker (measured).
+// Natural pitch (1.0): keeps male voices like Charon rich and composed rather than pitched up.
+export const GEMINI_PITCH = 1.0;
+// Left alone Gemini talks slowly for unstyled voices. Applied when the look has no accent/delivery note of its own.
 export const GEMINI_PACE = 'speaking quickly';
-export const GEMINI_DEFAULT_VOICE = 'Kore';
+export const GEMINI_DEFAULT_VOICE = 'Charon';
 // Each look's own Gemini voice until the user picks another for it (as each has its own Fish Audio voice).
 export const GEMINI_LOOK_VOICES = { jarvis: 'Charon', glayos: 'Erinome', ultren: 'Algenib', sarah: 'Sulafat', adrian: 'Achird', rita: 'Despina' };
 // Each look's accent and delivery, added to every sentence's style (Gemini speech follows plain-language style notes).
 // An original voice direction, not a clone of any actor.
 export const GEMINI_LOOK_ACCENTS = {
-  jarvis: 'in a calm, refined, softly-spoken British accent (received pronunciation), composed and dryly amused',
+  jarvis: 'in a crisp, refined, composed British male accent (posh Received Pronunciation, calm British butler AI), articulate and measured, with subtle dry wit',
 };
 let accent = null;
 /** Sets the accent for the look in use (null or unknown look: none). */
@@ -139,7 +138,7 @@ export class GeminiVoice {
     try {
       const r = await this.fetchImpl(`${GEMINI_API}/interactions`, {
         method: 'POST', headers: { 'x-goog-api-key': this.key, 'content-type': 'application/json' },
-        body: JSON.stringify(speechRequest(job.text, { voice: this.voice, model: this.model, style: [job.style, accent, GEMINI_PACE].filter(Boolean).join(', ') })), signal: this.stopper.signal,
+        body: JSON.stringify(speechRequest(job.text, { voice: this.voice, model: this.model, style: [job.style, accent, accent ? null : GEMINI_PACE].filter(Boolean).join(', ') })), signal: this.stopper.signal,
       });
       if (!r.ok) {
         const said = (await r.text().catch(() => '')).match(/"message"\s*:\s*"((?:\\.|[^"\\])*)"/)?.[1];
