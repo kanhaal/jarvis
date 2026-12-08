@@ -36,6 +36,7 @@ Or grab the latest installer from [Releases](https://github.com/kanhaal/jarvis/r
 2. Paste it into Jarvis once during setup. That single key covers chat, Live voice, and spoken replies.
 3. Tap **Ctrl + Alt** (or **⌃ + ⌥** on macOS) to start or end a Live voice call.
 4. Your second brain folder (`<Name> OS` on your Desktop) is created automatically on first run.
+5. Example configs: [Live](docs/settings.live.example.json) · [Classic](docs/settings.classic.example.json).
 
 ## Features
 
