@@ -15,9 +15,13 @@ const ERRORS = {
   network: "I couldn't reach Gemini Live. Check the internet, or switch to Classic.",
   dropped: 'The Live call dropped. Switch to Classic to keep talking?',
   mic: "I can't use the microphone for the Live call. Switch to Classic?",
-  mic_permission: "macOS isn't letting me use the microphone for the Live call. Turn on Jarvis in the Privacy settings I just opened, or switch to Classic.",
 };
-export const liveErrorText = (reason) => ERRORS[reason] ?? ERRORS.dropped;
+const MIC_PERMISSION = {
+  darwin: "macOS isn't letting me use the microphone for the Live call. Turn on Jarvis in the Privacy settings I just opened, or switch to Classic.",
+  win32: "Windows isn't letting me use the microphone for the Live call. Turn on microphone access in the Privacy settings I just opened, or switch to Classic.",
+  other: "I don't have permission to use the microphone for the Live call. Check your system Privacy settings, or switch to Classic.",
+};
+export const liveErrorText = (reason, platform = process.platform) => (reason === 'mic_permission' ? (MIC_PERMISSION[platform] ?? MIC_PERMISSION.other) : (ERRORS[reason] ?? ERRORS.dropped));
 export const SWITCH_TO_CLASSIC = 'Switch to Classic';
 // ponytail: how long held draw marks wait for her voice before drawing anyway (a walkthrough step waiting for a click
 // gets no voice until after it). A guess: needs a calibration pass on a real call, with a real mic and speakers.
@@ -40,6 +44,13 @@ const frameLevel = (data) => {
   return { rms: n ? Math.sqrt(sum / n) : 0, ms: n / 16 };
 };
 
+// Cached silent 20 ms 16 kHz s16le mono PCM frame (640 bytes), used while the echo gate holds back speaker bleed.
+const ZERO_640 = Buffer.alloc(640).toString('base64');
+const silenceFor = (data) => {
+  const bytes = Buffer.byteLength(data, 'base64');
+  return bytes === 640 ? ZERO_640 : Buffer.alloc(bytes).toString('base64');
+};
+
 /**
  * makeBrain(emit): a Live brain for one call (async: the key is looked up first). ask: the app's yes/no card.
  * toClassic: switches the voice mode to Classic. anim(name): a tool's tag, as Classic shows it. hangUpHint: how to hang
@@ -47,9 +58,10 @@ const frameLevel = (data) => {
  * the way Classic starts one per message (per-turn Allows, freshness and the hold after send_agent). onEnd(messages,
  * why): at hang-up, what was said in the call as conversation messages (brain.mjs transcript's shape: his words, hers,
  * the tools and what they returned), for the memory pass Classic runs when a conversation ends; only when he said
- * enough (MIN_LEARN_CHARS), and never when the app quits.
+ * enough (MIN_LEARN_CHARS), and never when the app quits. echoGate: when true (non-macOS without hardware AEC),
+ * sends silent PCM while Jarvis is speaking unless sustained loud speech crosses cutIn.
  */
-export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () => null, hangUpHint = '', newTurn = () => {}, log = () => {}, inkStarted = () => {}, onEnd = () => {}, holdMs = DRAW_HOLD_MS, cutIn = CUT_IN, now = Date.now }) {
+export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () => null, hangUpHint = '', newTurn = () => {}, log = () => {}, inkStarted = () => {}, onEnd = () => {}, holdMs = DRAW_HOLD_MS, cutIn = CUT_IN, echoGate = false, echoTailMs = 350, now = Date.now }) {
   let brain = null, call = 0, capturing = false, opening = false;
   let ready = false, pending = []; // ready: the call is up; pending: crops waiting for it
   let turn = null; // her reply on screen: { shown, speech }
@@ -57,6 +69,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
   let speechId = null; // the reply audio playing now
   let playEnd = 0, wakeAfter = 0; // when her voice received so far ends playing; no wake opens a call before wakeAfter
   let cutId = null, loudMs = 0; // cutId: the reply he cut in on (its late audio is dropped); loudMs: how long he's been loud
+  const speaking = () => !!speechId || now() < playEnd + echoTailMs;
   // draw in the call: its lines are said by her after the tool answers, so its overlay segments are held here (by
   // tool call id) and released when her voice after that answer starts. answered: the answer went out.
   const held = new Map(); // id → { segs: [ui message], answered, timer }
@@ -98,6 +111,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
     ui({ kind: 'speech', stop: true });
     endTurn();
     speechId = null;
+    playEnd = 0;
     ui({ kind: 'live', state: 'closed' });
   };
 
@@ -133,6 +147,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
         flushDraws();
         ui({ kind: 'speech', stop: true });
         speechId = null;
+        playEnd = 0;
         endTurn();
         return;
       case 'caption':
@@ -231,14 +246,28 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
     fail,
     pcm(data) {
       if (!brain) return;
-      brain.pushAudio(data);
       const { rms, ms } = frameLevel(data);
       stats.ms += ms; stats.sq += rms * rms * ms; stats.peak = Math.max(stats.peak, rms);
+      if (echoGate && speaking()) {
+        loudMs = rms >= cutIn.rms ? loudMs + ms : 0;
+        if (loudMs >= cutIn.holdMs) {
+          // Sustained barge-in over the speakers: stop Jarvis, open the gate, and forward this frame.
+          loudMs = 0;
+          if (speechId) { cutId = speechId; speechId = null; }
+          playEnd = 0;
+          ui({ kind: 'speech', stop: true });
+          brain.pushAudio(data);
+          return;
+        }
+        brain.pushAudio(silenceFor(data));
+        return;
+      }
+      brain.pushAudio(data);
       if (!speechId) { loudMs = 0; return; }
       loudMs = rms >= cutIn.rms ? loudMs + ms : 0;
       if (loudMs < cutIn.holdMs) return;
       // He's talking over her: stop her now; Gemini's `interrupted` follows and ends the turn.
-      loudMs = 0; cutId = speechId; speechId = null;
+      loudMs = 0; cutId = speechId; speechId = null; playEnd = 0;
       ui({ kind: 'speech', stop: true });
     },
     pushImage(data, mimeType) { brain?.pushImage(data, mimeType); },

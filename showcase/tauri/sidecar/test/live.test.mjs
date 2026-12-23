@@ -275,4 +275,39 @@ const audio = (data) => ({ serverContent: { modelTurn: { parts: [{ inlineData: {
   assert.match(errs[0].message, /403/);
 }
 
+{ // Connect timeout: fails with network error, closes late socket if it resolves after timeout.
+  const out = [];
+  let lateClosed = false, resolveLate;
+  const connect = () => new Promise((res) => { resolveLate = res; });
+  const live = createLive({ connect, emit: (e) => out.push(e), key: 'k', model: 'm', voice: 'v', systemInstruction: '', connectTimeoutMs: 30 });
+  await live.start();
+  const err = out.find((e) => e.type === 'error');
+  assert.equal(err?.reason, 'network');
+  assert.match(err?.message, /Timed out/);
+  assert.equal(live.state, 'closed');
+  resolveLate({ close: () => { lateClosed = true; } });
+  await tick();
+  assert.equal(lateClosed, true, 'late socket after timeout is closed');
+}
+
+{ // Reconnect backoff: first retry runs immediately, second waits for retryDelayMs, and stop() cancels the timer.
+  const t = fakeTransport();
+  const out = [];
+  const live = createLive({
+    connect: t.connect, emit: (e) => out.push(e), key: 'k', model: 'm', voice: 'v', systemInstruction: '',
+    retryDelayMs: (n) => (n <= 1 ? 0 : 40),
+  });
+  await live.start();
+  t.calls[0].server({ sessionResumptionUpdate: { newHandle: 'h1', resumable: true } });
+  t.calls[0].drop(1011, '');
+  await tick();
+  assert.equal(t.calls.length, 2, 'first reconnect is immediate');
+  t.calls[1].drop(1011, '');
+  await tick();
+  assert.equal(t.calls.length, 2, 'second reconnect waits for backoff');
+  live.stop();
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(t.calls.length, 2, 'stop() cancels pending retry timer');
+}
+
 console.log('live ok');

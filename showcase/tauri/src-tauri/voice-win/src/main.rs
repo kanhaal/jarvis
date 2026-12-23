@@ -252,6 +252,8 @@ struct Voice {
     wake_words: usize,
     live_mode: bool,
     live_source: Option<audio::Source>,
+    model_dir: Option<PathBuf>,
+    engine_thread: Option<thread::JoinHandle<()>>,
     tx: Sender<Ev>,
     t0: Instant,
 }
@@ -302,9 +304,30 @@ impl Voice {
             wake_words: 0,
             live_mode: false,
             live_source: None,
+            model_dir: None,
+            engine_thread: None,
             tx,
             t0: Instant::now(),
         }
+    }
+
+    fn ensure_engine(&mut self) -> bool {
+        if self.engine.is_some() {
+            return true;
+        }
+        if self.engine_error.is_some() {
+            return false;
+        }
+        let Some(dir) = self.model_dir.clone() else {
+            return false;
+        };
+        if !model_present(&dir) {
+            return false;
+        }
+        let (jobs, handle) = spawn_engine(dir, self.tx.clone());
+        self.engine = Some(jobs);
+        self.engine_thread = Some(handle);
+        true
     }
 
     fn now(&self) -> f64 {
@@ -452,7 +475,7 @@ impl Voice {
             return; // the Live call opens its own mic via live_capture
         }
         // Start the mic now so the first word isn't lost (a shortcut cancels it a moment later).
-        if self.engine.is_some() && keys::mic_allowed() {
+        if self.ensure_engine() && keys::mic_allowed() {
             self.start_audio();
         }
     }
@@ -462,7 +485,7 @@ impl Voice {
         self.heard_at = now;
         self.voice_at = now;
         self.read_at = now;
-        if self.engine.is_none() {
+        if !self.ensure_engine() {
             let code = if self.engine_error.is_some() { "recognition" } else { "model_missing" };
             emit(json!({ "type": "error", "code": code, "message": self.engine_error.clone().unwrap_or_default() }));
             return self.cancel();
@@ -767,14 +790,14 @@ impl Voice {
 
     // Never asks for anything: wake listening starts only once the model is there and the mic is allowed.
     fn wake_allowed(&mut self, now: f64) -> bool {
-        if !self.wake_on || self.wake_hold || self.live_source.is_some() || self.engine.is_none() || now < self.wake_cooldown_until || now < self.wake_retry_at {
+        if !self.wake_on || self.wake_hold || self.live_source.is_some() || now < self.wake_cooldown_until || now < self.wake_retry_at {
             return false;
         }
         if !keys::mic_allowed() {
             self.wake_retry_at = now + 5.0;
             return false;
         }
-        true
+        self.ensure_engine()
     }
 
     fn start_wake(&mut self, now: f64) {
@@ -906,6 +929,10 @@ impl Voice {
                     log(&format!("mic: {}", id.as_deref().unwrap_or("default")));
                     *audio::CHOSEN.lock().unwrap() = id;
                     self.stop_wake(); // wake listening starts again on the new mic
+                    if self.live_source.is_some() {
+                        self.set_live_capture(false);
+                        self.set_live_capture(true);
+                    }
                 }
                 Some("wake") => self.set_wake(msg.get("on").and_then(Value::as_bool) == Some(true)),
                 Some("wake_name") => {
@@ -992,17 +1019,12 @@ fn main() {
     }
 
     let (tx, rx): (Sender<Ev>, Receiver<Ev>) = mpsc::channel();
-    let (engine, engine_thread) = match &model {
-        Some(dir) if model_present(dir) => {
-            let (jobs, handle) = spawn_engine(dir.clone(), tx.clone());
-            (Some(jobs), Some(handle))
-        }
-        _ => {
-            log("speech model not downloaded yet");
-            (None, None)
-        }
-    };
-    let mut voice = Voice::new(engine, arg(&args, "--test-audio").map(PathBuf::from), tx.clone());
+    let has_model = model.as_deref().is_some_and(model_present);
+    if !has_model {
+        log("speech model not downloaded yet");
+    }
+    let mut voice = Voice::new(None, arg(&args, "--test-audio").map(PathBuf::from), tx.clone());
+    voice.model_dir = model;
     if args.iter().any(|a| a == "--wake") {
         voice.set_wake(true);
     }
@@ -1020,7 +1042,7 @@ fn main() {
         let _ = stdin_tx.send(Ev::StdinClosed);
     });
 
-    emit(json!({ "type": "ready", "engine": "parakeet", "model": voice.engine.is_some() }));
+    emit(json!({ "type": "ready", "engine": "parakeet", "model": has_model }));
     loop {
         let quit = match rx.recv_timeout(Duration::from_millis(16)) {
             Ok(ev) => {
@@ -1040,6 +1062,7 @@ fn main() {
     }
     // Let the engine thread finish (a model still loading included) before exiting: tearing ONNX Runtime
     // down under it crashes.
+    let engine_thread = voice.engine_thread.take();
     drop(voice);
     if let Some(h) = engine_thread {
         let _ = h.join();
@@ -1341,6 +1364,50 @@ mod tests {
         assert!(v.live_source.is_some(), "live capture opens the stream");
         v.handle(Ev::Cmd(json!({ "cmd": "live_mode", "on": false })));
         assert!(!v.live_mode && v.live_source.is_none(), "leaving live mode stops capture");
+        let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn switching_mic_mid_call_reopens_live_capture() {
+        let (mut v, _jobs, wav) = voice();
+        v.engine = None;
+        v.handle(Ev::Cmd(json!({ "cmd": "live_mode", "on": true })));
+        v.handle(Ev::Cmd(json!({ "cmd": "live_capture", "on": true })));
+        assert!(v.live_source.is_some());
+        v.handle(Ev::Cmd(json!({ "cmd": "mic", "id": "USB Mic" })));
+        assert_eq!(audio::CHOSEN.lock().unwrap().as_deref(), Some("USB Mic"));
+        assert!(v.live_source.is_some(), "live capture reopens on the new mic");
+        // Clear global chosen mic so other tests see the default.
+        v.handle(Ev::Cmd(json!({ "cmd": "mic", "id": "" })));
+        v.handle(Ev::Cmd(json!({ "cmd": "live_capture", "on": false })));
+        let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn lazy_engine_skips_missing_model_and_live_mode_arm() {
+        let (mut v, _jobs, wav) = voice();
+        v.engine = None;
+        assert!(!v.ensure_engine(), "none model_dir does not load");
+        assert!(v.engine_thread.is_none());
+
+        let empty = std::env::temp_dir().join(format!("jarvis-voice-empty-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&empty);
+        v.model_dir = Some(empty.clone());
+        assert!(!v.ensure_engine(), "dir missing model files does not load");
+        assert!(v.engine_thread.is_none());
+        let _ = std::fs::remove_dir_all(&empty);
+
+        // Even with model files present, arm() in live_mode never triggers ensure_engine().
+        let fake = std::env::temp_dir().join(format!("jarvis-voice-fake-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&fake);
+        for f in ["vocab.txt", "encoder-model.int8.onnx", "decoder_joint-model.int8.onnx"] {
+            std::fs::write(fake.join(f), b"stub").expect("write stub");
+        }
+        v.model_dir = Some(fake.clone());
+        v.handle(Ev::Cmd(json!({ "cmd": "live_mode", "on": true })));
+        v.arm(1.0);
+        assert!(v.engine.is_none() && v.engine_thread.is_none(), "live mode arm never spawns Parakeet");
+        let _ = std::fs::remove_dir_all(&fake);
         let _ = std::fs::remove_file(wav);
     }
 }

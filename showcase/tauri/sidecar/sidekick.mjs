@@ -64,6 +64,7 @@ import { OLLAMA, connectLocal, contextNote, downNote, forgetLocal, isSmallModel,
 import { activityLogs, buildReport, redact, reportDir, reportName, reveal, run, scrubConfig, tail } from './diagnostics.mjs';
 import { detailsText, explain } from './errors.mjs';
 import { aboutJarvis } from './about.mjs';
+import { createUpdater } from './updates.mjs';
 import { whatsNewOnStart } from './whatsnew.mjs';
 import { createMcp, createMcpTools } from './mcp.mjs';
 import { createLiveBrain } from './livebrain.mjs';
@@ -1447,7 +1448,7 @@ const LIVE_ACCENT = {
 };
 const liveSystem = () => { const l = livePrompt('', { live: true }); return [system(), LIVE_ACCENT[config.look], l.turn, l.memory].filter(Boolean).join('\n\n'); };
 const liveCall = createLiveCall({
-  ...(MAC ? {} : { cutIn: { rms: 0.14, holdMs: 220 } }),
+  ...(MAC ? {} : { echoGate: true, cutIn: { rms: 0.14, holdMs: 220 } }),
   makeBrain: async (emit) => {
     const [key] = await voiceKey('gemini').catch(() => [null]);
     return createLiveBrain({ emit, key, model: config.liveModel || DEFAULT_LIVE_MODEL, voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId });
@@ -1830,7 +1831,9 @@ function openUrl(url) {
 function setLook(l) {
   if (!LOOKS.some(([id]) => id === l)) return;
   const changed = l !== config.look;
-  config.look = l; saveConfig();
+  config.look = l;
+  if (changed) config.liveVoice = null;
+  saveConfig();
   setGeminiAccent(l);
   agentStale = true; // its name is in the prompt
   // Each look has its own voice with every service.
@@ -1910,8 +1913,10 @@ const studioState = () => {
 };
 
 function setGeminiVoice(v) {
-  if (!GEMINI_VOICES.some((x) => x.id === v) || v === geminiVoice()) return;
-  config.geminiVoices = { ...config.geminiVoices, [config.look]: v }; saveConfig(); // this look's
+  if (!GEMINI_VOICES.some((x) => x.id === v) || (v === geminiVoice() && config.liveVoice === v)) return;
+  config.geminiVoices = { ...config.geminiVoices, [config.look]: v };
+  config.liveVoice = v;
+  saveConfig(); // this look's, and Live mode's voice
   if (tts().id === 'gemini') speech.setVoice(v);
   menu(); if (onboarding) obState();
   if (tts().id === 'gemini' && VOICE_ON()) speakLine('This is how I sound.');
@@ -1987,56 +1992,11 @@ function onLoginStatus(m) {
 }
 function setLogin(on) { login.asked = true; send({ type: 'login_item', on }); }
 
-// The app checks the signed feed and installs (Rust: update()); this side decides what to say and offers the menu item.
-// page: this copy can't replace itself (Linux, installed from a .deb or .rpm), so "install" opens the download page.
-const update = { available: null, told: null, manual: false, installing: false, checking: false, result: null, page: false, done: null };
-function checkUpdates(manual = false) {
-  update.manual = manual;
-  if (manual) { update.checking = true; update.result = null; panel(); }
-  send({ type: 'update', install: false });
-}
-function installUpdate() {
-  if (update.installing) return;
-  update.installing = true; menu();
-  send({ type: 'update', install: true });
-}
-function onUpdateStatus(m) {
-  logLine('update_status', { state: String(m.state ?? ''), ...(m.version ? { version: String(m.version) } : {}), manual: !!update.manual });
-  const manual = update.manual;
-  update.checking = false;
-  // A check in the background that fails says nothing, so it isn't kept as the last problem either.
-  const shown = manual || !!update.available;
-  const p = m.state !== 'error' ? null : shown ? problem('update', m.error) : explain('update', m.error);
-  update.result = m.state === 'off' ? { ok: true, off: true } : m.state === 'none' ? { ok: true, at: Date.now() } : p ? { ok: false, error: p.text, ...(shown ? linked(p) : {}) } : null;
-  panel();
-  if (m.state === 'off') {
-    update.available = null; update.manual = false; update.installing = false; menu();
-    if (manual) say('Updates are off in this build.', 'happy');
-  } else if (m.state === 'none') {
-    update.available = null; update.manual = false;
-    if (manual) say(`You're up to date (${VERSION}).`, 'happy');
-  } else if (m.state === 'available') {
-    update.available = m.version; update.page = !!m.page; update.manual = false; menu();
-    // Say it once per version; the menu item stays until it's installed.
-    if (manual || update.told !== m.version) {
-      update.told = m.version;
-      if (update.page) say(`Jarvis ${m.version} is out. Pick Get Jarvis ${m.version} in my ${TRAY} icon's menu for the download page.`, 'happy');
-      else say(`Jarvis ${m.version} is ready. ${LINUX ? `Open my ${TRAY} icon's menu` : `Click my ${TRAY} icon`} and pick Install and Restart. I'll be right back.`, 'happy');
-    }
-  } else if (m.state === 'page') {
-    update.installing = false; menu();
-    say(`I opened the download page for Jarvis ${m.version}. Install it the way you installed me.`, 'happy');
-  } else if (m.state === 'downloading') {
-    say(`Downloading Jarvis ${m.version}…`, 'determined');
-  } else if (m.state === 'installed') {
-    update.done = m.version; update.installing = false; panel();
-    say(`Installed ${m.version}. Restarting!`, 'happy');
-  } else if (m.state === 'error') {
-    update.installing = false; update.manual = false; menu();
-    if (shown) say(`${p.text} You can always grab it from github.com/${UPDATE_REPO}/releases.`, 'concerned');
-    else console.error('update check', String(m.error ?? 'unknown error').slice(0, 300));
-  }
-}
+const updater = createUpdater({ version: VERSION, repo: UPDATE_REPO, tray: TRAY, linux: LINUX, send, say, panel, menu, logLine, problem, explain, linked });
+const update = updater.state;
+const checkUpdates = updater.check;
+const installUpdate = updater.install;
+const onUpdateStatus = updater.onStatus;
 
 // ---------- focus mode (focus.mjs) ----------
 // A timed block: every CHECK_MS it looks at the window in front (app, title, address; never kept or logged) and, when
@@ -2363,7 +2323,7 @@ function panelState() {
     size: sizeNow(), sizes: SIZES,
     voiceMode: voiceModeOf(config), replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
     fishModel: config.fishModel, fishModels: FISH_CHOICES, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
-    geminiVoice: geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
+    geminiVoice: voiceModeOf(config) === 'live' ? liveVoiceOf(config, geminiVoice()) : geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
     studio: tts().local ? studioState() : null,
     voice: VOICE_OK ? {
@@ -2449,7 +2409,10 @@ function onVoice(m) {
   else if (m.type === 'voice_lang') { langInfo = { id: String(m.id ?? ''), engine: String(m.engine ?? ''), online: !!m.online }; logLine('speech_lang', langInfo); panel(); }
   else if (m.type === 'voice_error') {
     if (m.code === 'live_mic') {
-      if (m.reason === 'permission') openUrl(`x-apple.systempreferences:com.apple.preference.security?${PRIVACY.microphone}`);
+      if (m.reason === 'permission') {
+        if (MAC) openUrl(`x-apple.systempreferences:com.apple.preference.security?${PRIVACY.microphone}`);
+        else if (process.platform === 'win32') openUrl('ms-settings:privacy-microphone');
+      }
       if (m.message) problem('hearing', `live_mic: ${m.message}`);
       return liveCall.fail(m.reason === 'permission' ? 'mic_permission' : 'mic', m.reason);
     }
@@ -2536,7 +2499,7 @@ function switchVoiceMode(mode) {
 async function onMenu(id, via) {
   if (id === 'show') ui({ kind: 'summon', show: true });
   else if (id === 'ask') await typeToAsk();
-  else if (id === 'stop') { const cancelled = busy; if (busy) logLine('stopped', { by: via === 'esc' ? 'esc' : 'stop' }); endIntro(); controller?.abort(); speech.stop(); ink.stop(cancelled); }
+  else if (id === 'stop') { const cancelled = busy || liveCall.open; if (busy) logLine('stopped', { by: via === 'esc' ? 'esc' : 'stop' }); endIntro(); liveCall.hangUp(via === 'esc' ? 'esc' : 'stop'); controller?.abort(); speech.stop(); ink.stop(cancelled); }
   else if (id === 'new') {
     endIntro();
     freshSession('new'); menu();

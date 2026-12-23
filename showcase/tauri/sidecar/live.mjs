@@ -41,15 +41,21 @@ export const val = (x) => (typeof x === 'function' ? x() : x);
  * key, systemInstruction and tools may be values or functions (read again on every connect, so a reconnect gets
  * fresh context). connect defaults to the real Gemini socket for the key.
  */
-export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, systemInstruction = '', tools, connect }) {
-  let session = null, gen = 0, handle = null, stopped = true, tries = 0;
+export function createLive({
+  emit, key, model = DEFAULT_LIVE_MODEL, voice, systemInstruction = '', tools, connect,
+  connectTimeoutMs = 15000,
+  retryDelayMs = (attempt) => (attempt <= 1 ? 0 : Math.min(3000, 500 * 2 ** (attempt - 2))),
+}) {
+  let session = null, gen = 0, handle = null, stopped = true, tries = 0, retryTimer = null;
   let turn = 0, audioOut = false, heard = '', said = '';
   let userTurn = true; // the next words heard start a new turn of theirs
   const live = { state: 'closed' };
   const setState = (s) => { if (live.state !== s) { live.state = s; emit({ type: 'state', state: s }); } };
+  const clearRetry = () => { if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; } };
   // Hangs up: the session is closed and anything still arriving from it is ignored.
   const hangUp = () => {
     stopped = true; gen++;
+    clearRetry();
     try { session?.close(); } catch {}
     session = null;
   };
@@ -88,7 +94,7 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
   function onMessage(m) {
     tries = 0;
     if (m.sessionResumptionUpdate?.resumable && m.sessionResumptionUpdate.newHandle) handle = m.sessionResumptionUpdate.newHandle;
-    if (m.goAway) { if (handle) open(true); return; }
+    if (m.goAway) { if (handle) open(true, true); return; }
     if (userTurn && m.serverContent?.inputTranscription?.text) { userTurn = false; emit({ type: 'turn' }); }
     if (m.toolCall) {
       setState('thinking');
@@ -129,18 +135,13 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
     open(true);
   }
 
-  // Opens a connection (a resumption when resuming); the one before it, if any, is hung up and ignored from then on.
-  async function open(resuming) {
-    if (resuming && ++tries > RETRIES) return fail('dropped', 'The Live call kept dropping');
-    const g = ++gen, old = session;
+  async function connectNow(g) {
     let ready = false; // until connect() returns, a failure comes back as its error, not as a close
-    session = null;
-    try { old?.close(); } catch {}
-    if (!resuming) setState('connecting');
     const k = val(key);
     if (!k) return fail('key', 'No Gemini key: add one on the keys card');
+    let timer = null, timedOut = false;
     try {
-      const s = await (connect ?? geminiConnect(k))({
+      const pending = Promise.resolve().then(() => (connect ?? geminiConnect(k))({
         model,
         config: config(),
         callbacks: {
@@ -148,14 +149,43 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
           onerror: () => {}, // a close always follows; that's where it's handled
           onclose: (e) => { if (ready && g === gen && !stopped) onClose(e); },
         },
-      });
+      }));
+      pending.then((late) => { if (timedOut) { try { late?.close(); } catch {} } }, () => {});
+      const s = connectTimeoutMs > 0
+        ? await Promise.race([
+            pending,
+            new Promise((_, rej) => {
+              timer = setTimeout(() => { timedOut = true; rej(new Error('Timed out connecting to Gemini Live')); }, connectTimeoutMs);
+            }),
+          ])
+        : await pending;
       if (g !== gen || stopped) { try { s.close(); } catch {} return; }
       session = s; ready = true;
       setState('listening');
     } catch (err) {
       if (g !== gen || stopped) return;
       fail(reasonFor(err?.message) ?? 'network', err?.message);
+    } finally {
+      if (timer) clearTimeout(timer);
     }
+  }
+
+  // Opens a connection (a resumption when resuming); the one before it, if any, is hung up and ignored from then on.
+  async function open(resuming, immediate = false) {
+    clearRetry();
+    if (resuming && ++tries > RETRIES) return fail('dropped', 'The Live call kept dropping');
+    const g = ++gen, old = session;
+    session = null;
+    try { old?.close(); } catch {}
+    if (!resuming) setState('connecting');
+    if (resuming && !immediate) {
+      const delay = typeof retryDelayMs === 'function' ? retryDelayMs(tries) : Number(retryDelayMs) || 0;
+      if (delay > 0) {
+        retryTimer = setTimeout(() => { retryTimer = null; if (!stopped && g === gen) connectNow(g); }, delay);
+        return;
+      }
+    }
+    await connectNow(g);
   }
 
   const send = (fn, m) => { if (session && !stopped) session[fn](m); };

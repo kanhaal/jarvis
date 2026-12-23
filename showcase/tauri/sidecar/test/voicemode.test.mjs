@@ -79,4 +79,7 @@ assert.match(rl, /\$\('gvoice'\)\.value = state\.liveVoice/);
 assert.match(guide, /if \(replies\.live\(\)\) \{ state\.liveVoice = v; send\(\{ type: 'ob_livevoice', voice: v \}\); \}/);
 assert.match(page, /<p class="lead" id="voice-lead">/);
 assert.match(src('../../../onboarding/onboarding.css'), /\.rows\[hidden\] \{ display: none; \}/, 'Live hides the mic rows (a grid ignores hidden)');
+const sgv = side.slice(side.indexOf('function setGeminiVoice(v)'), side.indexOf('\n}\n', side.indexOf('function setGeminiVoice(v)')));
+assert.match(sgv, /config\.liveVoice = v;/, 'panel voice picker updates Live voice too');
+assert.match(side, /geminiVoice: voiceModeOf\(config\) === 'live' \? liveVoiceOf\(config, geminiVoice\(\)\) : geminiVoice\(\)/, 'panelState shows active Live voice');
 console.log('voice mode tests: passed');

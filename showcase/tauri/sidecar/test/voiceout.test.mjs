@@ -10,8 +10,9 @@ const chunk = Buffer.alloc(4410 * 2).toString('base64'); // 0.1 s at 44.1 kHz
 // A player with its own clock; starts: when each chunk was scheduled to play.
 function player(linux) {
   const clock = { t: 0 }, starts = [];
+  let ctxOpts = null;
   class AudioContext {
-    constructor() { this.state = 'running'; this.destination = {}; }
+    constructor(opts) { ctxOpts = opts; this.state = 'running'; this.destination = {}; }
     get currentTime() { return clock.t; }
     resume() {}
     createGain() { return { gain: { value: 1, cancelScheduledValues: noop, setValueAtTime: noop, linearRampToValueAtTime: noop }, connect: noop }; }
@@ -25,7 +26,7 @@ function player(linux) {
   const at = (t, id) => { clock.t = t; out.handle({ id, rate: 44100, pcm: chunk }); return starts.at(-1).at - t; };
   // Silence between chunks, from the nth one on.
   const gaps = (from) => { let g = 0; for (let i = from + 1; i < starts.length; i++) g += Math.max(0, starts[i].at - (starts[i - 1].at + starts[i - 1].d)); return g; };
-  return { out, at, gaps, starts };
+  return { out, at, gaps, starts, ctxOpts: () => ctxOpts };
 }
 const bursty = (p, id, t0) => { for (let i = 0; i < 40; i++) p.at(t0 + i * 0.1 + (i % 2 ? 0.25 : 0), id); };
 
@@ -57,5 +58,6 @@ const bursty = (p, id, t0) => { for (let i = 0; i < 40; i++) p.at(t0 + i * 0.1 +
     end = want + 0.1;
   }
   assert.equal(p.out.lead(), 0.12);
+  assert.equal(p.ctxOpts().sampleRate, undefined, 'uses native system sample rate');
 }
 console.log('voiceout tests: passed');

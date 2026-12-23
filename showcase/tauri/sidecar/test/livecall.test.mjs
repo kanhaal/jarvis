@@ -183,6 +183,8 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
 { // The mic card names the cause: a refused permission points to the Privacy settings, any other mic trouble stays general.
   assert.match(liveErrorText('mic_permission'), /Privacy settings/);
   assert.match(liveErrorText('mic_permission'), /Classic/);
+  assert.match(liveErrorText('mic_permission', 'win32'), /Windows.*Privacy settings/);
+  assert.match(liveErrorText('mic_permission', 'darwin'), /macOS.*Privacy settings/);
   assert.doesNotMatch(liveErrorText('mic'), /Privacy/);
 }
 
@@ -383,6 +385,7 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   assert.match(voiceRs, /Some\("live_wake"\) => Some\(json!\(\{ "type": "live_wake" \}\)\)/, 'Rust passes live_wake on to the sidecar');
   assert.match(src, /m\.type === 'live_hangup'\) \{ if \(!liveCall\.hangUp\(m\.via === 'esc' \? 'esc' : 'tap'\)\) ui\(\{ kind: 'live', state: 'closed' \}\); \}/,
     "the overlay's Esc hangs up through the same path, and with no call left (a respawned sidecar) it still tells the overlay the call is closed so Esc is let go");
+  assert.match(src, /id === 'stop'\) \{[^\n]*liveCall\.hangUp\(/, 'Stop hangs up an open Live call');
   // Live mode starts the helper even with Classic talking off (macOS, Windows and Linux all have a Live mic).
   assert.match(src, /const liveTalk = \(\) => voiceModeOf\(config\) === 'live';/);
   assert.match(src, /type: 'voice_config', enabled: VOICE_OK && \(liveTalk\(\) \|\| \(config\.voice && voiceReady\(\)\)\),/);

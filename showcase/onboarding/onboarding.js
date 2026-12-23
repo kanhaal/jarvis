@@ -167,14 +167,17 @@
     // Screen Recording only turns green after one test screenshot works: idle → checking → ok | failed.
     shot: 'idle',
     rows() {
-      // Windows: nothing to grant, but voice needs its speech model (downloaded once) and an unblocked mic.
+      // Windows/Linux: Live mode streams audio directly to Gemini, so only Classic needs the 670 MB Parakeet model.
       if (!isMac()) {
         const vm = state?.voiceModel;
         if (!state?.voice || !vm) return [];
-        return [
+        const rows = [
           { id: 'mic', title: 'Microphone', desc: this.sys.input === false ? 'No microphone found yet. Plug one in.' : 'So you can talk to me.', pane: 'privacy-microphone' },
-          { id: 'voice', title: 'My voice', desc: vm.status === 'error' ? vm.error : vm.status === 'downloading' ? `Downloading ${vm.size}. You can keep going.` : vm.status === 'ready' ? `Speech stays on ${thisPC()}.` : `One-time download, ${vm.size}. Speech stays on this PC.` },
         ];
+        if (ai.ver() !== 'live') {
+          rows.push({ id: 'voice', title: 'My voice', desc: vm.status === 'error' ? vm.error : vm.status === 'downloading' ? `Downloading ${vm.size}. You can keep going.` : vm.status === 'ready' ? `Speech stays on ${thisPC()}.` : `One-time download, ${vm.size}. Speech stays on this PC.` });
+        }
+        return rows;
       }
       return [
         { id: 'mic', title: 'Microphone', desc: 'So you can talk to me.', pane: 'Privacy_Microphone' },
@@ -244,7 +247,7 @@
     render() {
       const list = $('perm-rows');
       const rows = this.rows();
-      $('perm-lead').textContent = isMac() ? 'Only used when you ask me something.' : rows.length ? `One download so I can hear you. Your voice never leaves ${thisPC()}.` : 'Nothing to allow here. Just one choice below.';
+      $('perm-lead').textContent = isMac() ? 'Only used when you ask me something.' : rows.some((r) => r.id === 'voice') ? `One download so I can hear you. Your voice never leaves ${thisPC()}.` : rows.length ? 'Just check your microphone below — Live mode handles speech in real time.' : 'Nothing to allow here. Just one choice below.';
       const firstPending = rows.find((r) => this.status(r.id) !== 'granted');
       list.replaceChildren(...rows.map((r) => {
         const st = this.status(r.id);
@@ -1200,7 +1203,7 @@
     },
     // The talk keys answer too: hold, speak, let go.
     voiceHint() {
-      const can = !!(state?.voice && state.keys && (isMac() || state.voiceModel?.status === 'ready'));
+      const can = !!(state?.voice && state.keys && (isMac() || state.voiceMode === 'live' || state.voiceModel?.status === 'ready'));
       $('chat-talk').hidden = !can;
       if (can) $('chat-talk-keys').replaceChildren(capsEl(capsFor(state.keys.talk)));
     },
@@ -1385,7 +1388,7 @@
     if (!reduced.matches) { sidekick.vanish('materialize'); await wait(700); }
     if (MODE === 'chat') return invoke('guide_close');
     send({ type: 'ob_done' });
-    const canTalk = state?.voice && state.keys && (isMac() || state.voiceModel?.status === 'ready');
+    const canTalk = state?.voice && state.keys && (isMac() || state.voiceMode === 'live' || state.voiceModel?.status === 'ready');
     const talk = canTalk ? capsFor(state.keys.talk).join(isMac() ? '' : '+') : null;
     const where = isMac() ? 'click my icon up here' : isLinux() ? "open my tray icon's menu" : 'click my icon down here';
     const how = bind() ? 'Press your talk shortcut to talk' : `Hold ${talk} to talk`;
@@ -1475,9 +1478,9 @@
       // &tts=gemini&gemini=1: Gemini as the voice, its key saved.
       replies: q.get('replies') === 'voice' ? 'voice' : 'text', fishKey: q.get('fish') === '1',
       bind: q.get('session') === 'wayland' ? Object.fromEntries(['summon', 'talk', 'ask', 'list', 'panel'].map((k) => [k, `'/home/sam/Apps/Jarvis 0.1.33.AppImage' --${k}`])) : null,
-      // &voicemode=live: Live picked in an earlier run (the Gemini key field shows straight away).
-      voiceMode: q.get('voicemode') === 'live' ? 'live' : 'classic',
-      tts: q.get('tts') === 'fish' ? 'fish' : 'gemini', geminiKey: q.get('gemini') === '1', geminiVoice: 'Kore', liveVoice: 'Kore',
+      // &voicemode=classic: Classic picked in an earlier run.
+      voiceMode: q.get('voicemode') === 'classic' ? 'classic' : 'live',
+      tts: q.get('tts') === 'fish' ? 'fish' : 'gemini', geminiKey: q.get('gemini') === '1', geminiVoice: 'Charon', liveVoice: 'Charon',
       geminiVoices: [['Zephyr', 'Bright'], ['Puck', 'Upbeat'], ['Charon', 'Informative'], ['Kore', 'Firm']].map(([id, style]) => ({ id, style })),
       keys: q.get('platform') === 'win32' ? { talk: ['control', 'option'], write: ['control', 'shift'], summon: 'Control+Shift+KeyS', snap: 'Control+Shift+KeyA' } : { talk: ['control', 'option'], write: win ? ['control', 'shift'] : ['option', 'command'], summon: 'Control+Alt+KeyS', snap: 'Control+Alt+KeyA' }, connected: null,
       voiceModel: win ? { status: q.get('model') || 'missing', done: q.get('model') === 'downloading' ? 281601575 : 0, total: 670479942, error: q.get('model') === 'error' ? 'Download failed. Check your internet.' : null, size: '670 MB' } : null,

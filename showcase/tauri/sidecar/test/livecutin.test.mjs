@@ -83,5 +83,48 @@ const setup = async () => {
   call.hangUp();
 }
 
+{ // Echo gate (Windows/Linux): speaker bleed sends silent PCM while Jarvis speaks, sustained loud barge-in opens it,
+  // and once now passes playEnd + echoTailMs, normal audio flows straight through again.
+  let clock = 1000;
+  const t = fakeTransport();
+  const uis = [];
+  const call = createLiveCall({
+    makeBrain: async (emit) => createLiveBrain({ emit, connect: t.connect, key: 'k', tools: [], system: () => 'You are Jarvis.' }),
+    ui: (m) => uis.push(m), send: () => {}, ask: async () => null, toClassic: () => {},
+    echoGate: true, echoTailMs: 350, cutIn: { rms: 0.14, holdMs: 60 }, now: () => clock,
+  });
+  await call.toggle();
+  await until(() => t.calls.length === 1);
+  const s = t.calls[0];
+  const sentAudio = () => s.sent.filter((m) => m.realtime?.audio).map((m) => m.realtime.audio.data);
+  const isZero = (b64) => Buffer.from(b64, 'base64').every((b) => b === 0);
+
+  s.server(her(Buffer.alloc(2400 * 2).toString('base64'))); // 100 ms of 24 kHz audio -> playEnd = 1100
+  const bleed = frame(0.05); // below cutIn.rms (0.14)
+  call.pcm(bleed);
+  assert.equal(sentAudio().length, 1);
+  assert.equal(isZero(sentAudio()[0]), true, 'bleed while speaking is replaced with silence');
+  assert.ok(!uis.some((m) => m.kind === 'speech' && m.stop), 'bleed does not stop playback');
+
+  // Sustained loud barge-in (3 x 21 ms = 63 ms >= 60 ms) stops playback and forwards real audio.
+  const loud = frame(0.3);
+  call.pcm(loud); call.pcm(loud); call.pcm(loud);
+  assert.equal(isZero(sentAudio().at(-2)), true, 'before holdMs, still muted');
+  assert.equal(sentAudio().at(-1), loud, 'barge-in forwards real frame');
+  assert.ok(uis.some((m) => m.kind === 'speech' && m.stop), 'barge-in stops playback');
+
+  // New reply finishes playing; during echoTailMs bleed stays muted, after tail it flows raw again.
+  s.server({ serverContent: { interrupted: true } });
+  s.server(her(Buffer.alloc(2400 * 2).toString('base64'))); // playEnd = 1100
+  s.server({ serverContent: { turnComplete: true } });
+  clock = 1200; // within 350 ms tail (1100 + 350 = 1450)
+  call.pcm(bleed);
+  assert.equal(isZero(sentAudio().at(-1)), true, 'echo tail stays muted');
+  clock = 1500; // past echoTailMs
+  call.pcm(bleed);
+  assert.equal(sentAudio().at(-1), bleed, 'after echo tail, real audio flows again');
+  call.hangUp();
+}
+
 console.log('live cut-in tests passed');
 process.exit(0);
