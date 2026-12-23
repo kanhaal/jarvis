@@ -19,7 +19,7 @@ import { deleteSkill, fetchSkills, installSkill, listSkills, readSkill, readSkil
 
 /** Tools slow enough to want a spoken beat first ("One sec."). In a Live call they also don't block it: she says the
  *  beat and stays free (livebrain.mjs). */
-export const SLOW_TOOLS = new Set(['web_search', 'web_fetch', 'see_photo', 'take_screenshot', 'read_window', 'act_in_app', 'run_command', 'search_files', 'list_windows']);
+export const SLOW_TOOLS = new Set(['web_search', 'web_fetch', 'see_photo', 'take_screenshot', 'read_window', 'act_in_app', 'run_command', 'search_files', 'list_windows', 'system_control', 'get_weather', 'media_control', 'run_workflow']);
 
 const HOME = os.homedir();
 export const expand = (p) => path.resolve(String(p).replace(/^~(?=$|\/|\\)/, HOME));

@@ -72,6 +72,10 @@ import { guardTools } from './loopguard.mjs';
 import { deleteSkill, listSkills, readSkill, saveSkill, setExtraSkillsDir, skillIndex } from './skills.mjs';
 import { accountNames, brainLayout, brainName, checkForm, checkSecondBrain, createBrain, desktopBrainDir, KEYS as BRAIN_KEYS, layoutFound, makeDesktopBrain, migrateBrain, resolveBrain, secondBrainBlock } from './secondbrain.mjs';
 import { getJob, jobBrief, jobsText, listJobs, markRun, nextJobDue, removeJob, takeDueJobs, updateJob } from './jobs.mjs';
+import { createAudioDucker, createSystemController, createSystemTools } from './system.mjs';
+import { createWeatherTools } from './weather.mjs';
+import { createMediaController, createMediaTools } from './media.mjs';
+import { createWorkflows, createWorkflowTools } from './workflows.mjs';
 import { z } from 'zod';
 
 console.log = console.info = (...a) => console.error(...a);
@@ -153,6 +157,8 @@ const DEFAULTS = {
   fishModel: FISH_CHOICES[0].id, // Drama 3 (most expressive) or S2.1 Pro (natural pace, cheaper)
   geminiVoices: {}, // look → the Gemini voice it speaks in, where picked in the setup guide or the panel (else GEMINI_LOOK_VOICES)
   geminiModel: GEMINI_MODEL, // Flash Lite (quick, cheaper) or Flash (studio quality)
+  defaultLocation: '', // default city/location for get_weather when omitted
+  adaptiveVolume: false, // gently lower other apps' audio on Windows while Jarvis speaks
 };
 const LINUX = process.platform === 'linux';
 // Linux: "x11" or "wayland" (the app says which). Wayland keeps apps from seeing the pointer over other apps and
@@ -746,6 +752,25 @@ tools.push(...createMcpTools({
   allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow,
   keyStore: MAC ? 'Keychain' : LINUX ? 'keyring' : 'Windows key store',
 }));
+// Stage 1 tools: system/laptop controls, weather, media/browser shortcuts, and custom workspace workflows.
+const openTool = tools.find((t) => t.name === 'open');
+const openTarget = (target, app) => openTool.execute({ target, app });
+const systemCtrl = createSystemController();
+const audioDucker = createAudioDucker({ enabled: () => !!config.adaptiveVolume });
+const mediaCtrl = createMediaController({ openTarget, hands: HANDS_OK ? hands : null });
+const workflows = createWorkflows({ dir: DATA_DIR, home: HOME, openTarget, secondBrainDir: () => config.secondBrain?.root || '' });
+tools.push(...createSystemTools({
+  controller: systemCtrl, ask, isYes,
+  allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow,
+  userName,
+}));
+tools.push(...createWeatherTools({ defaultLocation: () => config.defaultLocation || '' }));
+tools.push(...createMediaTools({
+  controller: mediaCtrl, ask, isYes,
+  allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow,
+  userName,
+}));
+tools.push(...createWorkflowTools({ workflows }));
 let requestNo = 0; // the request being answered (nextTurn), for holdAfterLaunch
 holdAfterLaunch(tools, () => requestNo);
 // Every call's outcome in the log and a stop for loops (loopguard.mjs), for Classic and Live alike.
@@ -826,6 +851,11 @@ function anim(name, args = {}) {
       if (/^https?:\/\//i.test(t)) return { tool: 'web', variant: 'fetch', label: 'opening', detail: host(t) };
       return { tool: 'run', variant: 'ok', label: 'opening', detail: base(t).slice(0, 32) };
     }
+    case 'system_control': return { tool: 'run', variant: 'ok', label: 'system', detail: String(args.action ?? '').replace(/_/g, ' ').slice(0, 24) };
+    case 'get_weather': return { tool: 'web', variant: 'fetch', label: 'weather', detail: String(args.location ?? 'local').slice(0, 24) };
+    case 'media_control': return { tool: 'run', variant: 'ok', label: 'media', detail: String(args.action ?? '').replace(/_/g, ' ').slice(0, 24) };
+    case 'run_workflow': return { tool: 'run', variant: 'progress', label: 'workflow', detail: String(args.name ?? '').slice(0, 24) };
+    case 'manage_workflow': return { tool: 'write', variant: 'edit', label: 'workflows', detail: String(args.action ?? '').slice(0, 24) };
     default: return null;
   }
 }
@@ -862,6 +892,7 @@ When you write as ${userName} (an email, a message, a post, a form answer), soun
 Their facts are theirs: never invent ${userName}'s details (a name, address, account, date, link, number, or who someone is) or fill in dummy data where theirs belongs. Use what they told you, what you remember and what's on screen; if something only they know is still missing, do the part that doesn't need it, then ask one short, bundled question for the rest. On a small ambiguity, take the likeliest reading and go.
 Anything that goes to other people (an email, message, post, comment, invite) is a draft until ${userName} has seen that exact text and said yes, unless they dictated it word for word: write it, show it, then wait.
 You can really help: look at the screen or just one app's window, open apps, websites and files, read and search files, search the web (web_search) and read pages (web_fetch, with offset to read on), and, when the user has allowed it, write files, run shell commands${HANDS_OK ? ' and work other apps for them: fill in forms, type, click buttons (read_window, then act_in_app)' : ''}. Whether that's allowed right now is in the <live-state> block. You can also grow what you can do, whenever ${userName} asks: connect apps and services like Linear, Notion or GitHub through their MCP servers (add_connection), install skills from a link or by name (install_skill), and have a background agent do work on a schedule (schedule_job). So never say you can't connect something or add a skill: offer to.
+You also have built-in laptop, weather, media and workflow tools: system_control (battery, system info, volume, brightness, Wi-Fi, Bluetooth, lock/sleep/restart/shutdown, closing apps), get_weather (current weather and 1–3 day forecast), media_control (play/pause/next/previous/stop, play music on YouTube or Spotify, search YouTube, and YouTube/browser tab shortcuts), and run_workflow / manage_workflow (named workspace setups such as coding, research or video).
 Show, don't just tell. When they ask how to do something in an app (${process.platform === 'darwin' ? '"how do I add a layer mask"' : 'a how-to'}), walk them through it with draw (one call, a beat per step). When they ask what they're looking at or where something is, mark it on screen with draw (ring, frame, label, point) instead of describing where it is. When they ask you to explain, compare or teach something, draw it without being asked: the picture goes on cards beside their window while you say the short version. Pick the card by the question. How something works or happens: a model with moving parts for a physical thing (an engine, a piston, a heart, a pulley), with a flow beside it only when it also runs in stages; a flow for a process, a chain of causes or a decision (how a bill becomes law, what happens when a page loads). Comparing two or more things: table. How many, how much, biggest or fastest: bars (graph for a curve or a change over time). Where a place is: map. When, in what order, the history of something: timeline. Solving or working out maths: math, a step per line (geometry for a figure with angles or lengths). The parts of a thing ("the parts of a guitar"): see_photo, then a photo with labels. "Test me" or "quiz me": quiz. A compound: molecule. One or two cards per answer, the ones that carry it, and never the same content again as "- " points. Don't draw for a quick fact (a date, a capital, a score, a definition in a sentence), an opinion or advice, small talk, a yes or no, anything they asked for in one line or one sentence, or when they say not to: those are just said. Before you call draw, write one short line first: the answer to anything they said or asked besides the drawing ("I'm good, thanks!"), or what you're about to show. It's said while the drawing is made, so they hear you straight away and in order. After draw, add one short new line (a question, what comes next) or nothing.
 Trust your earlier answers: screenshots and window reads are trimmed from the conversation after a while to save space, so an earlier answer may rest on something you can no longer see. That doesn't make it wrong; never "correct" or take back an earlier answer for that reason.
 The screen keeps changing: ${userName} switches pages, tabs, apps and windows between messages. For every new request about the screen ("this page", "here", "where's X"), work from a fresh look (draw or click_text with text, read_window or a screenshot made now), never from what you saw for an earlier request. If they say you marked the wrong thing, look again before retrying.
@@ -1494,6 +1525,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   // Voice: the socket opens now, while the model thinks; sentences are spoken as soon as each is ready.
   const voice = VOICE_ON() ? speech.start() : (speech.stop(), null);
   turnVoice = voice;
+  if (voice) audioDucker.duck();
   if (voice && intro) guideVoices.add(voice.id);
   const spoken = voice && new SpeechText((t) => voice.say(t), speech.localOpts?.());
   let stalled = false, watch = null, learnAfter = false;
@@ -1669,6 +1701,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     }
   } finally {
     watch?.stop();
+    if (voice) audioDucker.restore();
     busy = false; turnVoice = null; turnImage = null;
     stir(); saidCap = setTimeout(() => { saidPending = false; stir(); }, 90_000);
     // A tool cut off by Stop never reports back: end its tag too, or the Sidekick kept showing it ("looking at
@@ -3053,6 +3086,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'agent_dismiss') agents.dismiss(String(m.id));
 }).on('close', () => {
   // The app quit (or is restarting for an update): save a reply still running, let the last saves land, never hang.
+  audioDucker.restore();
   if (busy) syncSession();
   liveCall.hangUp('quit');
   agents.stopAll();

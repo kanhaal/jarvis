@@ -1,0 +1,609 @@
+// System and laptop controls (battery, system info, volume, brightness, Wi-Fi, Bluetooth, power, closing apps)
+// plus non-blocking Windows adaptive audio ducking while Jarvis speaks. Every action goes through safety.mjs first,
+// and dynamic inputs are passed via environment variables or execFile argument arrays (never interpolated into scripts).
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { z } from 'zod';
+import { ASK, BLOCK, checkSystemAction } from './safety.mjs';
+import { run } from './tools.mjs';
+
+const clamp = (n, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, Math.round(n)));
+
+const formatUptime = (seconds) => {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const d = Math.floor(total / 86400);
+  const h = Math.floor((total % 86400) / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  return `${d}d ${h}h ${m}m`;
+};
+
+const toGb = (bytes) => (Number(bytes || 0) / (1024 ** 3)).toFixed(1);
+
+// Windows Core Audio COM interop for master volume & mute. Reads JARVIS_VOL_ACTION and JARVIS_VOL_LEVEL from env.
+const WIN_VOLUME_SCRIPT = [
+  'Add-Type -TypeDefinition @"',
+  'using System;',
+  'using System.Runtime.InteropServices;',
+  '[Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
+  'interface IAudioEndpointVolume {',
+  '  int f(); int g(); int h(); int i();',
+  '  int SetMasterVolumeLevelScalar(float fLevel, ref Guid pguidEventContext);',
+  '  int j();',
+  '  int GetMasterVolumeLevelScalar(out float pfLevel);',
+  '  int k(); int l(); int m(); int n();',
+  '  int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, ref Guid pguidEventContext);',
+  '  int GetMute(out bool pbMute);',
+  '}',
+  '[Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
+  'interface IMMDevice { int Activate(ref Guid id, int clsCtx, IntPtr actParams, out IAudioEndpointVolume aev); }',
+  '[Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
+  'interface IMMDeviceEnumerator { int f(); int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice endpoint); }',
+  '[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator {}',
+  'public class JarvisVol {',
+  '  static IAudioEndpointVolume GetVol() {',
+  '    var e = (IMMDeviceEnumerator)new MMDeviceEnumerator();',
+  '    IMMDevice d; Marshal.ThrowExceptionForHR(e.GetDefaultAudioEndpoint(0, 1, out d));',
+  '    var iid = typeof(IAudioEndpointVolume).GUID;',
+  '    IAudioEndpointVolume v; Marshal.ThrowExceptionForHR(d.Activate(ref iid, 23, IntPtr.Zero, out v));',
+  '    return v;',
+  '  }',
+  '  public static float Get() { float l; Marshal.ThrowExceptionForHR(GetVol().GetMasterVolumeLevelScalar(out l)); return l; }',
+  '  public static void Set(float l) { var g = Guid.Empty; Marshal.ThrowExceptionForHR(GetVol().SetMasterVolumeLevelScalar(l, ref g)); }',
+  '  public static bool GetMute() { bool m; Marshal.ThrowExceptionForHR(GetVol().GetMute(out m)); return m; }',
+  '  public static void SetMute(bool m) { var g = Guid.Empty; Marshal.ThrowExceptionForHR(GetVol().SetMute(m, ref g)); }',
+  '}',
+  '"@',
+  '$a = $env:JARVIS_VOL_ACTION',
+  '$cur = [int][Math]::Round([JarvisVol]::Get() * 100)',
+  '$muted = [bool][JarvisVol]::GetMute()',
+  'if ($a -eq "up") { $cur = [Math]::Min(100, $cur + 10); [JarvisVol]::Set($cur / 100.0) }',
+  'elseif ($a -eq "down") { $cur = [Math]::Max(0, $cur - 10); [JarvisVol]::Set($cur / 100.0) }',
+  'elseif ($a -eq "set") { $cur = [Math]::Max(0, [Math]::Min(100, [int]$env:JARVIS_VOL_LEVEL)); [JarvisVol]::Set($cur / 100.0) }',
+  'elseif ($a -eq "mute") { [JarvisVol]::SetMute($true); $muted = $true }',
+  'elseif ($a -eq "unmute") { [JarvisVol]::SetMute($false); $muted = $false }',
+  'elseif ($a -eq "toggle_mute") { $muted = -not $muted; [JarvisVol]::SetMute($muted) }',
+  '@{ level = [int][Math]::Round([JarvisVol]::Get() * 100); muted = [bool][JarvisVol]::GetMute() } | ConvertTo-Json -Compress',
+].join('\n');
+
+const WIN_BATTERY_SCRIPT = 'Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object EstimatedChargeRemaining,BatteryStatus,EstimatedRunTime | ConvertTo-Json -Compress';
+
+const WIN_BRIGHTNESS_SCRIPT = [
+  '$b = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue | Select-Object -First 1',
+  'if (-not $b) { Write-Output \'{"supported":false}\'; exit 0 }',
+  '$cur = [int]$b.CurrentBrightness',
+  '$a = $env:JARVIS_BRIGHT_ACTION',
+  'if ($a -eq "get") { @{ supported = $true; level = $cur } | ConvertTo-Json -Compress; exit 0 }',
+  '$target = if ($a -eq "up") { [Math]::Min(100, $cur + 10) } elseif ($a -eq "down") { [Math]::Max(0, $cur - 10) } else { [Math]::Max(0, [Math]::Min(100, [int]$env:JARVIS_BRIGHT_LEVEL)) }',
+  'Invoke-CimMethod -InputObject (Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop | Select-Object -First 1) -MethodName WmiSetBrightness -Arguments @{ Timeout = 1; Brightness = [byte]$target } | Out-Null',
+  '@{ supported = $true; level = $target } | ConvertTo-Json -Compress',
+].join('\n');
+
+const WIN_WIFI_SET_SCRIPT = [
+  '$a = Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceDescription -match "Wi-Fi|Wireless|802\\.11|WLAN" -or $_.Name -match "Wi-Fi|Wireless|WLAN" } | Select-Object -First 1',
+  'if (-not $a) { [Console]::Error.WriteLine("No Wi-Fi adapter found."); exit 1 }',
+  'if ($env:JARVIS_NET_ACTION -eq "on") { Enable-NetAdapter -Name $a.Name -Confirm:$false -ErrorAction Stop }',
+  'else { Disable-NetAdapter -Name $a.Name -Confirm:$false -ErrorAction Stop }',
+  'Write-Output $a.Name',
+].join('\n');
+
+const WIN_BT_STATUS_SCRIPT = 'Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue | Select-Object -First 5 Status,FriendlyName | ConvertTo-Json -Compress';
+
+const WIN_BT_SET_SCRIPT = [
+  'Add-Type -AssemblyName System.Runtime.WindowsRuntime',
+  '$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq "AsTask" -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq "IAsyncOperation`1" })[0]',
+  'function Await($op, $t) { $m = $asTask.MakeGenericMethod($t); $task = $m.Invoke($null, @($op)); $task.Wait(-1) | Out-Null; $task.Result }',
+  '[Windows.Devices.Radios.Radio,Windows.System.Devices,ContentType=WindowsRuntime] | Out-Null',
+  '[Windows.Devices.Radios.RadioState,Windows.System.Devices,ContentType=WindowsRuntime] | Out-Null',
+  '$radios = Await ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]])',
+  '$bt = $radios | Where-Object { $_.Kind -eq "Bluetooth" } | Select-Object -First 1',
+  'if (-not $bt) { [Console]::Error.WriteLine("No Bluetooth radio found."); exit 1 }',
+  '$want = if ($env:JARVIS_BT_ACTION -eq "on") { [Windows.Devices.Radios.RadioState]::On } else { [Windows.Devices.Radios.RadioState]::Off }',
+  'Await ($bt.SetStateAsync($want)) ([Windows.Devices.Radios.RadioAccessStatus]) | Out-Null',
+  'Write-Output $env:JARVIS_BT_ACTION',
+].join('\n');
+
+const WIN_CLOSE_APP_SCRIPT = [
+  '$target = [string]$env:JARVIS_APP',
+  '$base = $target -replace "\\.(exe|app)$", ""',
+  '$procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq $base -or ($_.MainWindowTitle -and $_.MainWindowTitle -like ("*" + $target + "*")) })',
+  'if ($procs.Count -eq 0) { Write-Output \'{"closed":0,"found":false}\'; exit 0 }',
+  '$closed = 0',
+  'foreach ($p in $procs) { if ($p.CloseMainWindow()) { $closed++ } }',
+  '@{ closed = $closed; found = $true; count = $procs.Count } | ConvertTo-Json -Compress',
+].join('\n');
+
+const WIN_DUCK_SCRIPT = [
+  'Add-Type -TypeDefinition @"',
+  'using System;',
+  'using System.Collections.Generic;',
+  'using System.Runtime.InteropServices;',
+  '[Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
+  'interface ISimpleAudioVolume { int SetMasterVolume(float fLevel, ref Guid ctx); int GetMasterVolume(out float fLevel); int SetMute(bool bMute, ref Guid ctx); int GetMute(out bool bMute); }',
+  '[Guid("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
+  'interface IAudioSessionControl2 { int a(); int b(); int c(); int d(); int e(); int f(); int g(); int h(); int i(); int j(); int k(); int GetProcessId(out uint pid); int l(); int m(); }',
+  '[Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
+  'interface IAudioSessionEnumerator { int GetCount(out int count); int GetSession(int i, out IAudioSessionControl2 s); }',
+  '[Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
+  'interface IAudioSessionManager2 { int a(); int b(); int c(); int d(); int e(); int GetSessionEnumerator(out IAudioSessionEnumerator en); }',
+  '[Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
+  'interface IMMDevice { int Activate(ref Guid id, int clsCtx, IntPtr p, out IAudioSessionManager2 m); }',
+  '[Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
+  'interface IMMDeviceEnumerator { int f(); int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice d); }',
+  '[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator {}',
+  'public class JarvisDuck {',
+  '  static IAudioSessionEnumerator GetEnum() {',
+  '    var e = (IMMDeviceEnumerator)new MMDeviceEnumerator(); IMMDevice d; e.GetDefaultAudioEndpoint(0, 1, out d);',
+  '    var iid = typeof(IAudioSessionManager2).GUID; IAudioSessionManager2 m; d.Activate(ref iid, 23, IntPtr.Zero, out m);',
+  '    IAudioSessionEnumerator en; m.GetSessionEnumerator(out en); return en;',
+  '  }',
+  '  public static Dictionary<uint, float> Duck(uint ownPid, float level) {',
+  '    var saved = new Dictionary<uint, float>(); var en = GetEnum(); int count = 0; en.GetCount(out count);',
+  '    var g = Guid.Empty;',
+  '    for (int i = 0; i < count; i++) {',
+  '      IAudioSessionControl2 s; en.GetSession(i, out s); if (s == null) continue;',
+  '      uint pid = 0; s.GetProcessId(out pid); if (pid == 0 || pid == ownPid) continue;',
+  '      var v = s as ISimpleAudioVolume; if (v == null) continue;',
+  '      float cur = 1f; v.GetMasterVolume(out cur);',
+  '      if (cur > level) { saved[pid] = cur; v.SetMasterVolume(level, ref g); }',
+  '    }',
+  '    return saved;',
+  '  }',
+  '  public static void Restore(Dictionary<uint, float> saved) {',
+  '    var en = GetEnum(); int count = 0; en.GetCount(out count); var g = Guid.Empty;',
+  '    for (int i = 0; i < count; i++) {',
+  '      IAudioSessionControl2 s; en.GetSession(i, out s); if (s == null) continue;',
+  '      uint pid = 0; s.GetProcessId(out pid);',
+  '      var v = s as ISimpleAudioVolume; if (v == null) continue;',
+  '      float orig; if (saved.TryGetValue(pid, out orig)) v.SetMasterVolume(orig, ref g);',
+  '    }',
+  '  }',
+  '}',
+  '"@',
+  '$mode = $env:JARVIS_DUCK_MODE',
+  'if ($mode -eq "duck") {',
+  '  $map = [JarvisDuck]::Duck([uint32]$env:JARVIS_OWN_PID, [float]$env:JARVIS_DUCK_LEVEL)',
+  '  $out = @{}; foreach ($k in $map.Keys) { $out[[string]$k] = $map[$k] }',
+  '  $out | ConvertTo-Json -Compress',
+  '} else {',
+  '  $raw = $env:JARVIS_DUCK_SAVED | ConvertFrom-Json',
+  '  $dict = New-Object "System.Collections.Generic.Dictionary[uint32,float]"',
+  '  foreach ($p in $raw.PSObject.Properties) { $dict[[uint32]$p.Name] = [float]$p.Value }',
+  '  [JarvisDuck]::Restore($dict)',
+  '  Write-Output "ok"',
+  '}',
+].join('\n');
+
+const parseJson = (text) => {
+  const s = String(text ?? '').trim();
+  if (!s) return null;
+  try { return JSON.parse(s); } catch {
+    const last = s.split('\n').pop()?.trim();
+    try { return JSON.parse(last); } catch { return null; }
+  }
+};
+
+export function createSystemController({
+  exec = run,
+  platform = process.platform,
+  readFile = fs.readFileSync,
+  readdir = fs.readdirSync,
+  osInfo,
+} = {}) {
+  const info = () => osInfo ?? {
+    hostname: os.hostname(),
+    platform,
+    release: os.release(),
+    arch: os.arch(),
+    cpus: os.cpus(),
+    totalmem: os.totalmem(),
+    freemem: os.freemem(),
+    uptime: os.uptime(),
+  };
+
+  async function systemInfo() {
+    const i = info();
+    const cpuCount = i.cpus?.length ?? 0;
+    const cpuModel = i.cpus?.[0]?.model?.trim() || 'Unknown CPU';
+    return {
+      hostname: i.hostname,
+      platform: i.platform,
+      release: i.release,
+      arch: i.arch,
+      cpuCount,
+      cpuModel,
+      totalRamGb: toGb(i.totalmem),
+      freeRamGb: toGb(i.freemem),
+      uptime: formatUptime(i.uptime),
+      text: `${i.hostname} (${i.platform} ${i.release}, ${i.arch}) — ${cpuCount}x ${cpuModel}, ${toGb(i.freemem)}/${toGb(i.totalmem)} GB RAM free, uptime ${formatUptime(i.uptime)}.`,
+    };
+  }
+
+  async function battery() {
+    if (platform === 'win32') {
+      const r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_BATTERY_SCRIPT]);
+      if (r.err && !r.stdout.trim()) throw new Error(r.stderr.trim() || 'Could not read battery status.');
+      const parsed = parseJson(r.stdout);
+      const b = Array.isArray(parsed) ? parsed[0] : parsed;
+      if (!b || b.EstimatedChargeRemaining == null) {
+        return { hasBattery: false, percent: null, charging: null, status: 'ac', minutesRemaining: null, text: 'No battery detected (running on AC power).' };
+      }
+      const percent = clamp(Number(b.EstimatedChargeRemaining));
+      const code = Number(b.BatteryStatus);
+      const charging = [2, 6, 7, 8, 9].includes(code);
+      const status = charging ? 'charging' : code === 3 ? 'full' : 'discharging';
+      const mins = Number(b.EstimatedRunTime);
+      const minutesRemaining = !charging && Number.isFinite(mins) && mins > 0 && mins < 100_000 ? Math.round(mins) : null;
+      const tail = minutesRemaining != null ? `, about ${minutesRemaining} min remaining` : '';
+      return { hasBattery: true, percent, charging, status, minutesRemaining, text: `Battery is at ${percent}% (${status}${tail}).` };
+    }
+    if (platform === 'darwin') {
+      const r = await exec('pmset', ['-g', 'batt']);
+      if (r.err) throw new Error(r.stderr.trim() || 'Could not read battery status.');
+      const m = /(\d+)%;\s*([^;]+)(?:;\s*(\d+:\d+))?/i.exec(r.stdout);
+      if (!m) return { hasBattery: false, percent: null, charging: null, status: 'ac', minutesRemaining: null, text: 'No battery detected (running on AC power).' };
+      const percent = clamp(Number(m[1]));
+      const status = m[2].trim().toLowerCase();
+      const charging = /charg|ac attached/i.test(status) && !/discharg/i.test(status);
+      let minutesRemaining = null;
+      if (m[3]) {
+        const [hh, mm] = m[3].split(':').map(Number);
+        minutesRemaining = hh * 60 + mm;
+      }
+      return { hasBattery: true, percent, charging, status, minutesRemaining, text: `Battery is at ${percent}% (${status}).` };
+    }
+    // Linux: read /sys/class/power_supply/BAT*
+    const base = '/sys/class/power_supply';
+    let entries = [];
+    try { entries = readdir(base); } catch { entries = []; }
+    const bat = entries.find((e) => /^BAT/i.test(e));
+    if (!bat) return { hasBattery: false, percent: null, charging: null, status: 'ac', minutesRemaining: null, text: 'No battery detected (running on AC power).' };
+    const percent = clamp(Number(String(readFile(path.join(base, bat, 'capacity'), 'utf8')).trim()));
+    let status = 'unknown';
+    try { status = String(readFile(path.join(base, bat, 'status'), 'utf8')).trim().toLowerCase(); } catch { /* optional */ }
+    const charging = status === 'charging';
+    return { hasBattery: true, percent, charging, status, minutesRemaining: null, text: `Battery is at ${percent}% (${status}).` };
+  }
+
+  async function volume(op = 'get', level) {
+    if (platform === 'win32') {
+      const env = { ...process.env, JARVIS_VOL_ACTION: op, JARVIS_VOL_LEVEL: level == null ? '' : String(clamp(level)) };
+      const r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_VOLUME_SCRIPT], { env });
+      if (r.err) throw new Error(r.stderr.trim() || 'Could not control Windows volume.');
+      const data = parseJson(r.stdout);
+      if (!data) throw new Error('Unexpected response from Windows volume control.');
+      return { level: data.level, muted: !!data.muted, text: data.muted ? `Volume is muted (${data.level}%).` : `Volume is at ${data.level}%.` };
+    }
+    if (platform === 'darwin') {
+      if (op === 'get') {
+        const r = await exec('osascript', ['-e', 'get volume settings']);
+        if (r.err) throw new Error(r.stderr.trim() || 'Could not read volume.');
+        const lvl = /output volume:(\d+)/i.exec(r.stdout);
+        const muted = /output muted:true/i.test(r.stdout);
+        const v = lvl ? clamp(Number(lvl[1])) : 0;
+        return { level: v, muted, text: muted ? `Volume is muted (${v}%).` : `Volume is at ${v}%.` };
+      }
+      if (op === 'set') {
+        const v = clamp(level);
+        const r = await exec('osascript', ['-e', `set volume output volume ${v}`]);
+        if (r.err) throw new Error(r.stderr.trim() || 'Could not set volume.');
+        return { level: v, muted: false, text: `Volume set to ${v}%.` };
+      }
+      if (op === 'up' || op === 'down') {
+        const cur = await volume('get');
+        return volume('set', clamp(cur.level + (op === 'up' ? 10 : -10)));
+      }
+      if (op === 'mute' || op === 'unmute' || op === 'toggle_mute') {
+        const muted = op === 'mute' ? true : op === 'unmute' ? false : !(await volume('get')).muted;
+        const r = await exec('osascript', ['-e', `set volume output muted ${muted ? 'true' : 'false'}`]);
+        if (r.err) throw new Error(r.stderr.trim() || 'Could not toggle mute.');
+        return { muted, text: muted ? 'Volume muted.' : 'Volume unmuted.' };
+      }
+    }
+    // Linux: wpctl first, pactl fallback
+    const wp = async (args) => exec('wpctl', args);
+    const parseWp = (out) => {
+      const m = /Volume:\s*([\d.]+)/i.exec(out);
+      return { level: m ? clamp(Number(m[1]) * 100) : null, muted: /MUTED/i.test(out) };
+    };
+    if (op === 'get') {
+      let r = await wp(['get-volume', '@DEFAULT_AUDIO_SINK@']);
+      if (!r.err) {
+        const d = parseWp(r.stdout);
+        return { ...d, text: d.muted ? `Volume is muted (${d.level}%).` : `Volume is at ${d.level}%.` };
+      }
+      r = await exec('pactl', ['get-sink-volume', '@DEFAULT_SINK@']);
+      if (r.err) throw new Error(r.stderr.trim() || 'Could not read volume (need wpctl or pactl).');
+      const m = /(\d+)%/.exec(r.stdout);
+      const lvl = m ? clamp(Number(m[1])) : 0;
+      return { level: lvl, muted: false, text: `Volume is at ${lvl}%.` };
+    }
+    let r;
+    if (op === 'set') r = await wp(['set-volume', '@DEFAULT_AUDIO_SINK@', `${clamp(level)}%`]);
+    else if (op === 'up') r = await wp(['set-volume', '-l', '1', '@DEFAULT_AUDIO_SINK@', '10%+']);
+    else if (op === 'down') r = await wp(['set-volume', '@DEFAULT_AUDIO_SINK@', '10%-']);
+    else if (op === 'mute') r = await wp(['set-mute', '@DEFAULT_AUDIO_SINK@', '1']);
+    else if (op === 'unmute') r = await wp(['set-mute', '@DEFAULT_AUDIO_SINK@', '0']);
+    else r = await wp(['set-mute', '@DEFAULT_AUDIO_SINK@', 'toggle']);
+    if (!r.err) return volume('get');
+    // pactl fallback
+    if (op === 'set') r = await exec('pactl', ['set-sink-volume', '@DEFAULT_SINK@', `${clamp(level)}%`]);
+    else if (op === 'up') r = await exec('pactl', ['set-sink-volume', '@DEFAULT_SINK@', '+10%']);
+    else if (op === 'down') r = await exec('pactl', ['set-sink-volume', '@DEFAULT_SINK@', '-10%']);
+    else if (op === 'mute') r = await exec('pactl', ['set-sink-mute', '@DEFAULT_SINK@', '1']);
+    else if (op === 'unmute') r = await exec('pactl', ['set-sink-mute', '@DEFAULT_SINK@', '0']);
+    else r = await exec('pactl', ['set-sink-mute', '@DEFAULT_SINK@', 'toggle']);
+    if (r.err) throw new Error(r.stderr.trim() || 'Could not change volume (need wpctl or pactl).');
+    return { text: `Volume updated (${op.replace('_', ' ')}).` };
+  }
+
+  async function brightness(op = 'get', level) {
+    if (platform === 'win32') {
+      const env = { ...process.env, JARVIS_BRIGHT_ACTION: op, JARVIS_BRIGHT_LEVEL: level == null ? '' : String(clamp(level)) };
+      const r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_BRIGHTNESS_SCRIPT], { env });
+      if (r.err && !r.stdout.trim()) throw new Error(r.stderr.trim() || 'Could not control brightness.');
+      const data = parseJson(r.stdout);
+      if (!data || data.supported === false) {
+        return { supported: false, text: 'Hardware brightness control is not exposed by this display.' };
+      }
+      return { supported: true, level: data.level, text: `Brightness is at ${data.level}%.` };
+    }
+    if (platform === 'darwin') {
+      if (op === 'get') {
+        const r = await exec('brightness', ['-l']);
+        if (r.err) return { supported: false, text: 'Brightness control on macOS requires the brightness CLI tool.' };
+        const m = /brightness\s+([\d.]+)/i.exec(r.stdout);
+        const lvl = m ? clamp(Number(m[1]) * 100) : null;
+        return { supported: lvl != null, level: lvl, text: lvl != null ? `Brightness is at ${lvl}%.` : 'Could not read display brightness.' };
+      }
+      const cur = await brightness('get');
+      if (!cur.supported) return cur;
+      const target = op === 'up' ? clamp(cur.level + 10) : op === 'down' ? clamp(cur.level - 10) : clamp(level);
+      const r = await exec('brightness', [String((target / 100).toFixed(2))]);
+      if (r.err) throw new Error(r.stderr.trim() || 'Could not set brightness.');
+      return { supported: true, level: target, text: `Brightness set to ${target}%.` };
+    }
+    // Linux: brightnessctl
+    if (op === 'get') {
+      const r = await exec('brightnessctl', ['-m']);
+      if (r.err) return { supported: false, text: 'Hardware brightness control is unavailable (brightnessctl missing or unsupported display).' };
+      const m = /,(\d+)%,/.exec(r.stdout);
+      const lvl = m ? clamp(Number(m[1])) : null;
+      return { supported: lvl != null, level: lvl, text: lvl != null ? `Brightness is at ${lvl}%.` : 'Could not parse brightness.' };
+    }
+    const arg = op === 'up' ? '+10%' : op === 'down' ? '10%-' : `${clamp(level)}%`;
+    const r = await exec('brightnessctl', ['set', arg]);
+    if (r.err) return { supported: false, text: 'Hardware brightness control is unavailable (brightnessctl missing or unsupported display).' };
+    return brightness('get');
+  }
+
+  async function wifi(op = 'status') {
+    if (platform === 'win32') {
+      if (op === 'status') {
+        const r = await exec('netsh', ['wlan', 'show', 'interfaces']);
+        if (r.err) throw new Error(r.stderr.trim() || 'Could not read Wi-Fi status.');
+        const state = /^\s*State\s*:\s*(.+)$/im.exec(r.stdout)?.[1]?.trim() || 'unknown';
+        const ssid = /^\s*SSID\s*:\s*(.+)$/im.exec(r.stdout)?.[1]?.trim() || '';
+        const text = ssid ? `Wi-Fi is ${state} (${ssid}).` : `Wi-Fi is ${state}.`;
+        return { state, ssid, text };
+      }
+      const r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_WIFI_SET_SCRIPT], {
+        env: { ...process.env, JARVIS_NET_ACTION: op },
+      });
+      if (r.err) throw new Error(r.stderr.trim() || `Could not turn Wi-Fi ${op}.`);
+      return { state: op, text: `Wi-Fi turned ${op}.` };
+    }
+    if (platform === 'darwin') {
+      const args = op === 'status' ? ['-getairportpower', 'Wi-Fi'] : ['-setairportpower', 'Wi-Fi', op];
+      const r = await exec('networksetup', args);
+      if (r.err) throw new Error(r.stderr.trim() || 'Could not control Wi-Fi.');
+      return { state: op === 'status' ? r.stdout.trim() : op, text: op === 'status' ? r.stdout.trim() : `Wi-Fi turned ${op}.` };
+    }
+    const args = op === 'status' ? ['radio', 'wifi'] : ['radio', 'wifi', op];
+    const r = await exec('nmcli', args);
+    if (r.err) throw new Error(r.stderr.trim() || 'Could not control Wi-Fi (nmcli unavailable).');
+    const state = op === 'status' ? r.stdout.trim() : op;
+    return { state, text: `Wi-Fi is ${state}.` };
+  }
+
+  async function bluetooth(op = 'status') {
+    if (platform === 'win32') {
+      if (op === 'status') {
+        const r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_BT_STATUS_SCRIPT]);
+        if (r.err) throw new Error(r.stderr.trim() || 'Could not read Bluetooth status.');
+        const data = parseJson(r.stdout);
+        const list = Array.isArray(data) ? data : data ? [data] : [];
+        if (!list.length) return { state: 'unavailable', text: 'No Bluetooth device detected.' };
+        const on = list.some((d) => String(d.Status).toLowerCase() === 'ok');
+        return { state: on ? 'on' : 'off', text: `Bluetooth is ${on ? 'on' : 'off'}.` };
+      }
+      const r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_BT_SET_SCRIPT], {
+        env: { ...process.env, JARVIS_BT_ACTION: op },
+      });
+      if (r.err) throw new Error(r.stderr.trim() || `Could not turn Bluetooth ${op}.`);
+      return { state: op, text: `Bluetooth turned ${op}.` };
+    }
+    if (platform === 'darwin') {
+      if (op === 'status') {
+        let r = await exec('blueutil', ['-p']);
+        if (!r.err) {
+          const on = r.stdout.trim() === '1';
+          return { state: on ? 'on' : 'off', text: `Bluetooth is ${on ? 'on' : 'off'}.` };
+        }
+        r = await exec('system_profiler', ['SPBluetoothDataType']);
+        if (r.err) throw new Error(r.stderr.trim() || 'Could not check Bluetooth status.');
+        const m = /State:\s*(\w+)/i.exec(r.stdout);
+        const state = m ? m[1].toLowerCase() : 'unknown';
+        return { state, text: `Bluetooth is ${state}.` };
+      }
+      const r = await exec('blueutil', ['-p', op === 'on' ? '1' : '0']);
+      if (r.err) throw new Error('Toggling Bluetooth on macOS requires blueutil.');
+      return { state: op, text: `Bluetooth turned ${op}.` };
+    }
+    if (op === 'status') {
+      const r = await exec('rfkill', ['list', 'bluetooth']);
+      if (r.err) throw new Error(r.stderr.trim() || 'Could not read Bluetooth status.');
+      const blocked = /Soft blocked:\s*yes|Hard blocked:\s*yes/i.test(r.stdout);
+      return { state: blocked ? 'off' : 'on', text: `Bluetooth is ${blocked ? 'off' : 'on'}.` };
+    }
+    const r = await exec('bluetoothctl', ['power', op]);
+    if (r.err) throw new Error(r.stderr.trim() || `Could not turn Bluetooth ${op}.`);
+    return { state: op, text: `Bluetooth turned ${op}.` };
+  }
+
+  async function power(op) {
+    let r;
+    if (platform === 'win32') {
+      if (op === 'lock') r = await exec('rundll32.exe', ['user32.dll,LockWorkStation']);
+      else if (op === 'sleep') r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false)"]);
+      else if (op === 'restart') r = await exec('shutdown', ['/r', '/t', '5']);
+      else if (op === 'shutdown') r = await exec('shutdown', ['/s', '/t', '5']);
+    } else if (platform === 'darwin') {
+      if (op === 'lock') r = await exec('pmset', ['displaysleepnow']);
+      else if (op === 'sleep') r = await exec('pmset', ['sleepnow']);
+      else if (op === 'restart') r = await exec('osascript', ['-e', 'tell application "System Events" to restart']);
+      else if (op === 'shutdown') r = await exec('osascript', ['-e', 'tell application "System Events" to shut down']);
+    } else {
+      if (op === 'lock') r = await exec('loginctl', ['lock-session']);
+      else if (op === 'sleep') r = await exec('systemctl', ['suspend']);
+      else if (op === 'restart') r = await exec('systemctl', ['reboot']);
+      else if (op === 'shutdown') r = await exec('systemctl', ['poweroff']);
+    }
+    if (!r) throw new Error(`Unknown power action "${op}".`);
+    if (r.err) throw new Error(r.stderr.trim() || `Could not ${op} this computer.`);
+    return { text: op === 'lock' ? 'Screen locked.' : `${op[0].toUpperCase() + op.slice(1)} initiated.` };
+  }
+
+  async function closeApp(app) {
+    const name = String(app ?? '').trim();
+    if (platform === 'win32') {
+      const r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_CLOSE_APP_SCRIPT], {
+        env: { ...process.env, JARVIS_APP: name },
+      });
+      if (r.err) throw new Error(r.stderr.trim() || `Could not close ${name}.`);
+      const data = parseJson(r.stdout) ?? { found: false, closed: 0 };
+      if (!data.found) return { found: false, closed: 0, text: `${name} doesn't appear to be running.` };
+      return { found: true, closed: data.closed, text: `Asked ${data.closed} window(s) of ${name} to close.` };
+    }
+    if (platform === 'darwin') {
+      const r = await exec('osascript', ['-e', 'tell application (system attribute "JARVIS_APP") to quit'], {
+        env: { ...process.env, JARVIS_APP: name },
+      });
+      if (r.err) throw new Error(r.stderr.trim() || `Could not quit ${name}.`);
+      return { found: true, closed: 1, text: `Asked ${name} to quit.` };
+    }
+    let r = await exec('wmctrl', ['-c', name]);
+    if (!r.err) return { found: true, closed: 1, text: `Asked ${name} to close.` };
+    r = await exec('pkill', ['-TERM', '-x', name]);
+    if (r.err) return { found: false, closed: 0, text: `${name} doesn't appear to be running.` };
+    return { found: true, closed: 1, text: `Sent close signal to ${name}.` };
+  }
+
+  return { systemInfo, battery, volume, brightness, wifi, bluetooth, power, closeApp };
+}
+
+/** Ref-counted, non-blocking audio session ducker for Windows so other media dims while Jarvis speaks. */
+export function createAudioDucker({
+  enabled = () => false,
+  exec = run,
+  platform = process.platform,
+  duckLevel = 0.25,
+  ownPid = process.pid,
+} = {}) {
+  let depth = 0;
+  let saved = null;
+  let inFlight = null;
+
+  const restoreSaved = () => {
+    if (!saved || !Object.keys(saved).length) { saved = null; return; }
+    const snapshot = saved;
+    saved = null;
+    Promise.resolve(exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_DUCK_SCRIPT], {
+      env: { ...process.env, JARVIS_DUCK_MODE: 'restore', JARVIS_DUCK_SAVED: JSON.stringify(snapshot) },
+    })).catch(() => {});
+  };
+
+  function duck() {
+    if (!enabled() || platform !== 'win32') return false;
+    depth++;
+    if (depth > 1) return true;
+    const p = Promise.resolve(exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_DUCK_SCRIPT], {
+      env: { ...process.env, JARVIS_DUCK_MODE: 'duck', JARVIS_OWN_PID: String(ownPid), JARVIS_DUCK_LEVEL: String(duckLevel) },
+    }))
+      .then((r) => {
+        const parsed = r && !r.err ? parseJson(r.stdout) : null;
+        if (parsed && typeof parsed === 'object') {
+          saved = parsed;
+          if (depth === 0) restoreSaved();
+        }
+      })
+      .catch(() => {})
+      .finally(() => { if (inFlight === p) inFlight = null; });
+    inFlight = p;
+    return true;
+  }
+
+  function restore() {
+    if (depth === 0) {
+      if (saved) restoreSaved();
+      return false;
+    }
+    depth = Math.max(0, depth - 1);
+    if (depth === 0 && !inFlight) restoreSaved();
+    return true;
+  }
+
+  return {
+    duck,
+    restore,
+    active: () => depth > 0,
+    dispose() { depth = 0; restoreSaved(); },
+  };
+}
+
+export function createSystemTools({
+  controller = createSystemController(),
+  ask,
+  isYes,
+  allowActions = () => false,
+  skipAllow = () => false,
+  userName = 'the user',
+} = {}) {
+  return [{
+    name: 'system_control',
+    description: 'Check battery or system info, control volume and screen brightness, check or toggle Wi-Fi and Bluetooth, lock/sleep/restart/shutdown, or politely close an app.',
+    parameters: z.object({
+      action: z.enum([
+        'battery', 'system_info',
+        'volume_get', 'volume_up', 'volume_down', 'volume_set', 'volume_mute', 'volume_unmute', 'volume_toggle_mute',
+        'brightness_get', 'brightness_up', 'brightness_down', 'brightness_set',
+        'wifi_status', 'wifi_on', 'wifi_off',
+        'bluetooth_status', 'bluetooth_on', 'bluetooth_off',
+        'lock', 'sleep', 'restart', 'shutdown', 'close_app',
+      ]),
+      level: z.number().int().min(0).max(100).optional(),
+      app: z.string().optional(),
+    }),
+    execute: async ({ action, level, app }, ctx) => {
+      const v = checkSystemAction({ action, level, app });
+      if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
+      if (v.level === ASK) {
+        if (!allowActions()) {
+          throw new Error(`Allow actions is off, so I can't run ${action}. Ask ${userName} to turn on Allow actions in Settings.`);
+        }
+        if (v.always || !skipAllow()) {
+          const ans = await ask({ placeholder: v.reason, choices: ['Allow', "Don't allow"] }, ctx?.signal);
+          if (!isYes(ans)) throw new Error(`${userName} said no, so I didn't run ${action}.`);
+        }
+      }
+      if (action === 'battery') return (await controller.battery()).text;
+      if (action === 'system_info') return (await controller.systemInfo()).text;
+      if (action.startsWith('volume_')) return (await controller.volume(action.slice('volume_'.length), level)).text;
+      if (action.startsWith('brightness_')) return (await controller.brightness(action.slice('brightness_'.length), level)).text;
+      if (action.startsWith('wifi_')) return (await controller.wifi(action.slice('wifi_'.length))).text;
+      if (action.startsWith('bluetooth_')) return (await controller.bluetooth(action.slice('bluetooth_'.length))).text;
+      if (action === 'close_app') return (await controller.closeApp(app)).text;
+      return (await controller.power(action)).text;
+    },
+  }];
+}

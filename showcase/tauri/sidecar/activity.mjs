@@ -43,6 +43,20 @@ export function describe(name, args = {}) {
       const what = /^https?:\/\//i.test(t) ? host(t) : short(base(t));
       return [`Opening ${what}`, `Opened ${what}`];
     }
+    case 'system_control': {
+      const a = String(args.action ?? '');
+      if (a === 'battery') return ['Checking battery', 'Checked battery'];
+      if (a.startsWith('volume_')) return ['Adjusting volume', 'Adjusted volume'];
+      if (a.startsWith('brightness_')) return ['Adjusting brightness', 'Adjusted brightness'];
+      if (a.startsWith('wifi_')) return ['Checking Wi-Fi', 'Updated Wi-Fi'];
+      if (a.startsWith('bluetooth_')) return ['Checking Bluetooth', 'Updated Bluetooth'];
+      if (a === 'close_app') return [`Closing ${short(args.app || 'an app')}`, `Closed ${short(args.app || 'an app')}`];
+      return ['Running a system control', 'Updated system setting'];
+    }
+    case 'get_weather': return ['Checking the weather', 'Checked the weather'];
+    case 'media_control': return ['Controlling media', 'Controlled media'];
+    case 'run_workflow': return [`Running ${short(args.name || 'workflow')}`, `Ran ${short(args.name || 'workflow')}`];
+    case 'manage_workflow': return ['Updating workflows', 'Updated workflows'];
     default: return null;
   }
 }

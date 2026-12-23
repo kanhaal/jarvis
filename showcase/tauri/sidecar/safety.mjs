@@ -639,3 +639,127 @@ export function checkMcpCall({ name, annotations } = {}) {
   if (a.readOnlyHint === true) return verdict(SAFE);
   return { ...verdict(ASK, "The server doesn't say it only reads."), always: false };
 }
+
+// ---------- system controls ----------
+
+export const SYSTEM_PROTECTED_PROCS = new Set([
+  'wininit', 'csrss', 'lsass', 'smss', 'services', 'svchost', 'winlogon', 'dwm', 'system', 'explorer',
+  'kernel_task', 'launchd', 'windowserver', 'loginwindow',
+  'systemd', 'init',
+  'jarvis', 'jarvis-voice', 'jarvis-hands',
+]);
+
+export const SYSTEM_ACTIONS = {
+  safe: new Set([
+    'battery', 'system_info',
+    'volume_get', 'volume_up', 'volume_down', 'volume_set', 'volume_mute', 'volume_unmute', 'volume_toggle_mute',
+    'brightness_get', 'brightness_up', 'brightness_down', 'brightness_set',
+    'wifi_status', 'bluetooth_status',
+  ]),
+  ask: new Set(['wifi_on', 'wifi_off', 'bluetooth_on', 'bluetooth_off', 'lock', 'close_app']),
+  alwaysAsk: new Set(['sleep', 'restart', 'shutdown']),
+};
+
+/** System/laptop control action safety check: SAFE, ASK (with always flag), or BLOCK. */
+export function checkSystemAction({ action, level, app } = {}) {
+  const act = String(action ?? '').trim();
+  const known = SYSTEM_ACTIONS.safe.has(act) || SYSTEM_ACTIONS.ask.has(act) || SYSTEM_ACTIONS.alwaysAsk.has(act);
+  if (!act || !known) return verdict(BLOCK, 'Unknown system action.');
+  if (act === 'volume_set' || act === 'brightness_set') {
+    if (typeof level !== 'number' || !Number.isFinite(level) || level < 0 || level > 100) {
+      return verdict(BLOCK, 'Level must be a number from 0 to 100.');
+    }
+    return verdict(SAFE);
+  }
+  if (act === 'close_app') {
+    const name = String(app ?? '').trim();
+    if (!name || name.length > 80 || /[;&|`$<>\n\r\\/]/.test(name)) {
+      return verdict(BLOCK, 'Invalid app name.');
+    }
+    const base = name.toLowerCase().replace(/\.(exe|app)$/i, '');
+    if (SYSTEM_PROTECTED_PROCS.has(base)) {
+      return verdict(BLOCK, `${name} is a protected system process, so I won't close it.`);
+    }
+    return { ...verdict(ASK, `Close ${name}? Unsaved work could be lost.`), always: false };
+  }
+  if (SYSTEM_ACTIONS.alwaysAsk.has(act)) {
+    return { ...verdict(ASK, `${act[0].toUpperCase() + act.slice(1)} this computer?`), always: true };
+  }
+  if (act === 'lock') return { ...verdict(ASK, 'Lock the screen?'), always: false };
+  if (act === 'wifi_on' || act === 'wifi_off' || act === 'bluetooth_on' || act === 'bluetooth_off') {
+    return { ...verdict(ASK, `Turn ${act.replace('_', ' ')}?`), always: false };
+  }
+  return verdict(SAFE);
+}
+
+// ---------- media & browser controls ----------
+
+const MEDIA_SAFE_ACTIONS = new Set([
+  'play_pause', 'next', 'previous', 'stop',
+  'play_music', 'youtube_play', 'youtube_search',
+  'youtube_mute', 'youtube_fullscreen', 'youtube_captions', 'youtube_seek_forward', 'youtube_seek_backward',
+  'browser_new_tab', 'browser_next_tab', 'browser_prev_tab', 'browser_reopen_tab',
+  'browser_refresh', 'browser_back', 'browser_forward', 'browser_zoom_in', 'browser_zoom_out',
+  'browser_fullscreen', 'browser_private_window',
+]);
+
+/** Media playback, music search, YouTube and browser shortcut check: SAFE, ASK (with always flag), or BLOCK. */
+export function checkMediaAction({ action, service, query } = {}) {
+  const act = String(action ?? '').trim();
+  if (act === 'browser_close_tab') {
+    return { ...verdict(ASK, 'Close the current browser tab?'), always: false };
+  }
+  if (!act || !MEDIA_SAFE_ACTIONS.has(act)) return verdict(BLOCK, 'Unknown media action.');
+  if (act === 'play_music') {
+    const svc = service == null || service === '' ? 'youtube' : String(service).trim().toLowerCase();
+    if (svc !== 'spotify' && svc !== 'youtube') return verdict(BLOCK, 'Service must be youtube or spotify.');
+  }
+  if (act === 'play_music' || act === 'youtube_play' || act === 'youtube_search') {
+    const q = String(query ?? '').trim();
+    if (!q || q.length > 300 || /[\x00-\x1f\x7f]/.test(q)) {
+      return verdict(BLOCK, 'Query must be non-empty plain text up to 300 characters.');
+    }
+  }
+  return verdict(SAFE);
+}
+
+// ---------- workspace workflows ----------
+
+export const WORKFLOW_NAME = /^[a-z0-9][a-z0-9 _-]{0,39}$/i;
+
+/** Workspace workflow check: validates name, step count (1-12), and every step target via checkUrl/checkOpen. */
+export function checkWorkflow({ name, steps = [] } = {}, home) {
+  const wfName = String(name ?? '').trim();
+  if (!WORKFLOW_NAME.test(wfName)) {
+    return verdict(BLOCK, 'Workflow name must be 1 to 40 letters, digits, spaces, dashes or underscores.');
+  }
+  if (!Array.isArray(steps) || steps.length < 1 || steps.length > 12) {
+    return verdict(BLOCK, 'A workflow needs between 1 and 12 steps.');
+  }
+  for (const step of steps) {
+    const kind = String(step?.kind ?? '').trim();
+    const target = String(step?.target ?? '').trim();
+    if (kind === 'url') {
+      const v = checkUrl(target);
+      if (v.level === BLOCK) return v;
+    } else if (kind === 'app') {
+      if (!target || /[/\\\x00-\x1f]/.test(target)) return verdict(BLOCK, `"${target}" isn't a valid app name.`);
+      const v = checkOpen(target, home);
+      if (v.level !== SAFE) return verdict(BLOCK, v.reason || `"${target}" isn't allowed.`);
+    } else if (kind === 'folder') {
+      if (!/^(?:~|\/|[a-z]:\\)/i.test(target)) return verdict(BLOCK, 'Folder steps must use a full path (starting with ~, /, or a drive letter).');
+      const v = checkOpen(target, home);
+      if (v.level !== SAFE) return verdict(BLOCK, v.reason || `"${target}" isn't allowed.`);
+    } else {
+      return verdict(BLOCK, `Unknown workflow step kind "${kind}".`);
+    }
+    if (step?.app != null && String(step.app).trim() !== '') {
+      const appName = String(step.app).trim();
+      if (/[/\\\x00-\x1f]/.test(appName) || checkOpen(appName, home).level !== SAFE) {
+        return verdict(BLOCK, `"${appName}" isn't a valid app name.`);
+      }
+    }
+  }
+  return verdict(SAFE);
+}
+

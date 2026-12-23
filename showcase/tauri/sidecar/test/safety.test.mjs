@@ -1,6 +1,6 @@
 // The safety rules: what runs on its own, what needs a yes, what never runs. Run: npm test
 import assert from 'node:assert/strict';
-import { ASK, BLOCK, SAFE, checkDrawAction, checkLink, checkOpen, checkRead, checkUrl, checkWrite, classifyCommand, isPrivateAddress, isYes, splitCommand } from '../safety.mjs';
+import { ASK, BLOCK, SAFE, checkDrawAction, checkLink, checkMediaAction, checkOpen, checkRead, checkSystemAction, checkUrl, checkWorkflow, checkWrite, classifyCommand, isPrivateAddress, isYes, splitCommand } from '../safety.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
@@ -606,3 +606,105 @@ console.log('safety loophole tests: passed');
   if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
   console.log('safety (read-only tree) tests: passed');
 }
+
+// System controls: safe reads/audio/brightness, invalid levels, protected processes, shell chars, ASK vs alwaysAsk.
+{
+  cases('system action', checkSystemAction, [
+    [{ action: 'battery' }, SAFE],
+    [{ action: 'system_info' }, SAFE],
+    [{ action: 'volume_get' }, SAFE],
+    [{ action: 'volume_set', level: 0 }, SAFE],
+    [{ action: 'volume_set', level: 50 }, SAFE],
+    [{ action: 'volume_set', level: 100 }, SAFE],
+    [{ action: 'volume_set', level: -1 }, BLOCK],
+    [{ action: 'volume_set', level: 101 }, BLOCK],
+    [{ action: 'volume_set', level: Number.NaN }, BLOCK],
+    [{ action: 'volume_set' }, BLOCK],
+    [{ action: 'brightness_set', level: 80 }, SAFE],
+    [{ action: 'brightness_set', level: 120 }, BLOCK],
+    [{ action: 'wifi_status' }, SAFE],
+    [{ action: 'bluetooth_status' }, SAFE],
+    [{ action: 'wifi_on' }, ASK],
+    [{ action: 'wifi_off' }, ASK],
+    [{ action: 'bluetooth_on' }, ASK],
+    [{ action: 'bluetooth_off' }, ASK],
+    [{ action: 'lock' }, ASK],
+    [{ action: 'sleep' }, ASK],
+    [{ action: 'restart' }, ASK],
+    [{ action: 'shutdown' }, ASK],
+    [{ action: 'close_app', app: 'Notepad' }, ASK],
+    [{ action: 'close_app', app: 'explorer' }, BLOCK],
+    [{ action: 'close_app', app: 'lsass.exe' }, BLOCK],
+    [{ action: 'close_app', app: 'jarvis' }, BLOCK],
+    [{ action: 'close_app', app: 'systemd' }, BLOCK],
+    [{ action: 'close_app', app: 'notepad; calc' }, BLOCK],
+    [{ action: 'close_app', app: '../notepad' }, BLOCK],
+    [{ action: 'close_app', app: '' }, BLOCK],
+    [{ action: 'bogus_action' }, BLOCK],
+    [{}, BLOCK],
+  ]);
+  assert.equal(checkSystemAction({ action: 'close_app', app: 'Notepad' }).always, false);
+  assert.equal(checkSystemAction({ action: 'lock' }).always, false);
+  assert.equal(checkSystemAction({ action: 'wifi_off' }).always, false);
+  assert.equal(checkSystemAction({ action: 'bluetooth_off' }).always, false);
+  assert.equal(checkSystemAction({ action: 'sleep' }).always, true);
+  assert.equal(checkSystemAction({ action: 'restart' }).always, true);
+  assert.equal(checkSystemAction({ action: 'shutdown' }).always, true);
+  if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
+  console.log('safety (system controls) tests: passed');
+}
+
+// Media & browser controls: safe playback/search/tabs, ASK on close tab, BLOCK invalid action/service/query.
+{
+  cases('media action', checkMediaAction, [
+    [{ action: 'play_pause' }, SAFE],
+    [{ action: 'next' }, SAFE],
+    [{ action: 'previous' }, SAFE],
+    [{ action: 'stop' }, SAFE],
+    [{ action: 'play_music', service: 'spotify', query: 'lofi beats' }, SAFE],
+    [{ action: 'play_music', service: 'youtube', query: 'ambient synth' }, SAFE],
+    [{ action: 'play_music', query: 'piano jazz' }, SAFE],
+    [{ action: 'play_music', service: 'apple', query: 'jazz' }, BLOCK],
+    [{ action: 'youtube_play', query: 'classical guitar' }, SAFE],
+    [{ action: 'youtube_search', query: 'rust async' }, SAFE],
+    [{ action: 'youtube_search', query: '   ' }, BLOCK],
+    [{ action: 'youtube_search', query: 'bad\nquery' }, BLOCK],
+    [{ action: 'youtube_search', query: 'a'.repeat(301) }, BLOCK],
+    [{ action: 'browser_new_tab' }, SAFE],
+    [{ action: 'browser_close_tab' }, ASK],
+    [{ action: 'unknown_media' }, BLOCK],
+    [{}, BLOCK],
+  ]);
+  assert.equal(checkMediaAction({ action: 'browser_close_tab' }).always, false);
+  if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
+  console.log('safety (media controls) tests: passed');
+}
+
+// Workspace workflows: valid steps, bad names, step count bounds, private/file URLs, scripts, secrets, traversal.
+{
+  const wf = (input) => checkWorkflow(input, HOME);
+  const validSteps = [
+    { kind: 'app', target: 'Visual Studio Code' },
+    { kind: 'url', target: 'https://github.com' },
+    { kind: 'folder', target: '~/Documents' },
+  ];
+  cases('workflow', wf, [
+    [{ name: 'coding', steps: validSteps }, SAFE],
+    [{ name: 'Morning Setup 1', steps: [{ kind: 'url', target: 'https://example.com', app: 'Safari' }] }, SAFE],
+    [{ name: 'bad/name', steps: validSteps }, BLOCK],
+    [{ name: '', steps: validSteps }, BLOCK],
+    [{ name: 'empty', steps: [] }, BLOCK],
+    [{ name: 'too-many', steps: Array.from({ length: 13 }, () => ({ kind: 'url', target: 'https://example.com' })) }, BLOCK],
+    [{ name: 'local-url', steps: [{ kind: 'url', target: 'http://127.0.0.1:8080' }] }, BLOCK],
+    [{ name: 'file-url', steps: [{ kind: 'url', target: 'file:///etc/passwd' }] }, BLOCK],
+    [{ name: 'script-path', steps: [{ kind: 'folder', target: '~/bad.sh' }] }, BLOCK],
+    [{ name: 'secret-path', steps: [{ kind: 'folder', target: '~/.ssh/id_rsa' }] }, BLOCK],
+    [{ name: 'rel-folder', steps: [{ kind: 'folder', target: 'Documents' }] }, BLOCK],
+    [{ name: 'traversal-app', steps: [{ kind: 'app', target: '../cmd' }] }, BLOCK],
+    [{ name: 'bad-kind', steps: [{ kind: 'exec', target: 'whoami' }] }, BLOCK],
+    [{ name: 'bad-in-app', steps: [{ kind: 'url', target: 'https://example.com', app: '../evil' }] }, BLOCK],
+  ]);
+  if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
+  console.log('safety (workflows) tests: passed');
+}
+

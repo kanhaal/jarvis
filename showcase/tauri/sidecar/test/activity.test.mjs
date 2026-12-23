@@ -53,4 +53,15 @@ a.start('5', 'web_search', {}); a.stopped(); assert.equal(a.doing(), null);
   assert.equal(b.doing(), null);
   assert.deepEqual(b.stopped(), [], 'nothing left after');
 }
+assert.deepEqual(describe('system_control', { action: 'battery' }), ['Checking battery', 'Checked battery']);
+assert.deepEqual(describe('system_control', { action: 'volume_set', level: 40 }), ['Adjusting volume', 'Adjusted volume']);
+assert.deepEqual(describe('system_control', { action: 'brightness_up' }), ['Adjusting brightness', 'Adjusted brightness']);
+assert.deepEqual(describe('system_control', { action: 'wifi_status' }), ['Checking Wi-Fi', 'Updated Wi-Fi']);
+assert.deepEqual(describe('system_control', { action: 'bluetooth_off' }), ['Checking Bluetooth', 'Updated Bluetooth']);
+assert.deepEqual(describe('system_control', { action: 'close_app', app: 'Spotify' }), ['Closing Spotify', 'Closed Spotify']);
+assert.deepEqual(describe('system_control', { action: 'lock' }), ['Running a system control', 'Updated system setting']);
+assert.deepEqual(describe('get_weather', { location: 'secret address' }), ['Checking the weather', 'Checked the weather']);
+assert.deepEqual(describe('media_control', { action: 'play_pause' }), ['Controlling media', 'Controlled media']);
+assert.deepEqual(describe('run_workflow', { name: 'coding' }), ['Running coding', 'Ran coding']);
+assert.deepEqual(describe('manage_workflow', { action: 'save' }), ['Updating workflows', 'Updated workflows']);
 console.log('activity tests: passed');
