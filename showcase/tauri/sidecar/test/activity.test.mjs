@@ -71,4 +71,10 @@ assert.deepEqual(describe('google_workspace', { action: 'sheets_read' }), ['Chec
 assert.deepEqual(describe('google_workspace', { action: 'tasks_list' }), ['Checking Tasks', 'Used Tasks']);
 assert.deepEqual(describe('google_workspace', { action: 'configure' }), ['Connecting Google Workspace', 'Updated Google Workspace']);
 assert.deepEqual(describe('background_events', { action: 'list' }), ['Checking background alerts', 'Checked background alerts']);
+assert.deepEqual(describe('contacts', { action: 'find', query: 'Alice', phone: '+97312345678' }), ['Checking contacts', 'Updated contacts']);
+assert.deepEqual(describe('send_whatsapp', { action: 'send', to: 'Alice', message: 'secret text' }), ['Sending a WhatsApp message', 'Sent a WhatsApp message']);
+assert.deepEqual(describe('send_whatsapp', { action: 'draft', to: 'Alice', message: 'hi' }), ['Opening WhatsApp', 'Updated WhatsApp']);
+assert.deepEqual(describe('telegram_bot', { action: 'start' }), ['Updating Telegram bot', 'Updated Telegram bot']);
+assert.deepEqual(describe('trigger_webhook', { name: 'n8n-flow', payload: '{"secret":1}' }), ['Triggering n8n-flow', 'Triggered n8n-flow']);
+assert.deepEqual(describe('manage_webhook', { action: 'server_start' }), ['Updating webhooks', 'Updated webhooks']);
 console.log('activity tests: passed');

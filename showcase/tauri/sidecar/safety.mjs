@@ -103,6 +103,17 @@ export function redactArgs(name, args = {}) {
     }
     return out;
   }
+  if (name === 'send_whatsapp') return { ...args, message: len(args.message) };
+  if (name === 'contacts') {
+    const out = { ...args };
+    for (const k of ['phone', 'email', 'whatsapp', 'telegram', 'notes']) {
+      if (k in out && out[k] !== undefined) out[k] = len(out[k]);
+    }
+    return out;
+  }
+  if (name === 'trigger_webhook') {
+    return args.payload !== undefined ? { ...args, payload: len(typeof args.payload === 'string' ? args.payload : JSON.stringify(args.payload)) } : args;
+  }
   return args;
 }
 /** A tool call's 'tool' line in the activity log, the same for Classic and Live: its arguments through redactArgs. */
@@ -858,6 +869,88 @@ export function checkWorkspaceAction({ action, to, subject, threadId, docId, fil
     return { ...verdict(ASK, `Add Google Task "${String(title).trim().slice(0, 80)}"?`), always: false };
   }
   return verdict(SAFE);
+}
+
+// ---------- contacts, whatsapp, telegram & webhooks ----------
+
+export const WHATSAPP_TOKEN_SECRET = 'whatsapp-token';
+export const WHATSAPP_PHONE_SECRET = 'whatsapp-phone-id';
+export const TELEGRAM_TOKEN_SECRET = 'telegram-bot-token';
+export const WEBHOOK_TOKEN_SECRET = 'jarvis-webhook-token';
+
+/** Normalize a phone/WhatsApp number (7 to 15 digits, optional leading +). Returns '' when invalid. */
+export function normalizePhone(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s || /[a-zA-Z\x00-\x1f\x7f]/.test(s)) return '';
+  const hasPlus = s.startsWith('+');
+  const digits = s.replace(/[\s\-().+]/g, '');
+  if (!/^\d{7,15}$/.test(digits)) return '';
+  if (s.includes('+') && !hasPlus) return '';
+  return hasPlus ? `+${digits}` : digits;
+}
+
+/** WhatsApp draft/send safety check: direct send always asks even when Skip Allow is on. */
+export function checkWhatsappAction({ mode = 'draft', phone, recipient, message } = {}) {
+  const m = String(mode ?? 'draft').trim();
+  if (m !== 'draft' && m !== 'send') return verdict(BLOCK, 'WhatsApp mode must be draft or send.');
+  if (!normalizePhone(phone)) return verdict(BLOCK, 'A valid phone number (7 to 15 digits with country code) is required.');
+  const text = String(message ?? '').trim();
+  if (!text || text.length > 4096 || text.includes('\x00')) {
+    return verdict(BLOCK, 'Message must be non-empty text up to 4096 characters.');
+  }
+  const preview = text.replace(/\s+/g, ' ').slice(0, 80);
+  const who = String(recipient || phone).trim().slice(0, 60);
+  if (m === 'send') {
+    return { ...verdict(ASK, `Send WhatsApp message to ${who}: "${preview}"?`), always: true };
+  }
+  return { ...verdict(ASK, `Open WhatsApp draft to ${who}: "${preview}"?`), always: false };
+}
+
+/** Fail-closed Telegram chat allowlist check: empty list or unknown ID is always blocked. */
+export function checkTelegramAccess(chatId, allowedChatIds = []) {
+  const id = String(chatId ?? '').trim();
+  if (!/^-?\d{1,20}$/.test(id)) return verdict(BLOCK, 'Invalid Telegram chat ID.');
+  const allowed = (Array.isArray(allowedChatIds) ? allowedChatIds : [])
+    .map((x) => String(x ?? '').trim())
+    .filter((x) => /^-?\d{1,20}$/.test(x));
+  if (!allowed.length) return verdict(BLOCK, 'No Telegram chat IDs are allowlisted yet.');
+  if (!allowed.includes(id)) return verdict(BLOCK, `Telegram chat ${id} is not in the allowed list.`);
+  return verdict(SAFE);
+}
+
+export const WEBHOOK_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/i;
+
+/** Webhook URL check: https public hosts, or http/https on localhost/127.0.0.1/[::1] for local n8n. */
+export function checkWebhookUrl(url) {
+  let u;
+  try { u = new URL(String(url ?? '').trim()); } catch {
+    return verdict(BLOCK, "That isn't a valid webhook URL.");
+  }
+  if (u.username || u.password) return verdict(BLOCK, 'Webhook URLs with passwords in them are blocked.');
+  const local = LOCAL_HOST.test(u.hostname);
+  if (local) {
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+      return verdict(BLOCK, 'Local webhook URLs must use http or https.');
+    }
+    return verdict(SAFE);
+  }
+  if (u.protocol !== 'https:') return verdict(BLOCK, 'Remote webhook URLs must use https.');
+  const host = u.hostname.replace(/^\[|\]$/g, '');
+  if (PRIVATE_HOST.test(u.hostname) || ((/^[\d.]+$/.test(host) || host.includes(':')) && isPrivateAddress(host))) {
+    return verdict(BLOCK, `${u.hostname} is on your local network; only public https servers or localhost.`);
+  }
+  return verdict(SAFE);
+}
+
+/** Outgoing webhook trigger safety check: validates name + URL, then returns ASK. */
+export function checkWebhookTrigger({ name, url } = {}) {
+  const n = String(name ?? '').trim();
+  if (!WEBHOOK_NAME.test(n)) {
+    return verdict(BLOCK, 'Webhook name must be 1 to 32 letters, digits, dashes or underscores.');
+  }
+  const uv = checkWebhookUrl(url);
+  if (uv.level === BLOCK) return uv;
+  return { ...verdict(ASK, `Trigger webhook "${n}" (${new URL(String(url).trim()).origin})?`), always: false };
 }
 
 

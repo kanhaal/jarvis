@@ -67,6 +67,11 @@ export function describe(name, args = {}) {
       return ['Connecting Google Workspace', 'Updated Google Workspace'];
     }
     case 'background_events': return ['Checking background alerts', 'Checked background alerts'];
+    case 'contacts': return ['Checking contacts', 'Updated contacts'];
+    case 'send_whatsapp': return args.action === 'send' ? ['Sending a WhatsApp message', 'Sent a WhatsApp message'] : ['Opening WhatsApp', 'Updated WhatsApp'];
+    case 'telegram_bot': return ['Updating Telegram bot', 'Updated Telegram bot'];
+    case 'trigger_webhook': return [`Triggering ${short(args.name || 'webhook')}`, `Triggered ${short(args.name || 'webhook')}`];
+    case 'manage_webhook': return ['Updating webhooks', 'Updated webhooks'];
     default: return null;
   }
 }

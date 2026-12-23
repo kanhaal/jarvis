@@ -80,6 +80,10 @@ import { createWorkspaceClient, createWorkspaceTools } from './workspace.mjs';
 import { createBackgroundMonitor, createMonitorTools } from './monitor.mjs';
 import { createConnectivityMonitor, isNetworkError } from './connectivity.mjs';
 import { createFeedbackLoop } from './feedback.mjs';
+import { createContacts, createContactsTools } from './contacts.mjs';
+import { createWhatsappClient, createWhatsappTools } from './whatsapp.mjs';
+import { createTelegramBridge, createTelegramTools } from './telegram.mjs';
+import { createWebhookServer, createWebhookTools, createWebhooks } from './webhooks.mjs';
 import { z } from 'zod';
 
 console.log = console.info = (...a) => console.error(...a);
@@ -166,6 +170,10 @@ const DEFAULTS = {
   backgroundMonitor: true, // proactive battery, calendar, email, and active-window monitoring
   interruptThreshold: 8, // minimum importance score (0-10) to proactively interrupt
   offlineFailover: true, // automatically fall back to a local model when offline
+  telegramEnabled: false, // run Telegram remote bot polling on startup when token is saved
+  telegramAllowedChats: [], // allowlisted numeric Telegram chat IDs (fail-closed)
+  webhookServer: false, // start localhost-only incoming webhook server on startup
+  webhookPort: 5678, // port for localhost-only incoming webhook server
 };
 const LINUX = process.platform === 'linux';
 // Linux: "x11" or "wayland" (the app says which). Wayland keeps apps from seeing the pointer over other apps and
@@ -825,6 +833,58 @@ tools.push(...createWorkspaceTools({
   keyStore: MAC ? 'Keychain' : LINUX ? 'keyring' : 'Windows key store',
 }));
 tools.push(...createMonitorTools({ monitor }));
+// Stage 3: fuzzy contacts manager, WhatsApp drafts/Cloud API, Telegram remote bot, and n8n/webhook bridge.
+const runSilentCommand = (cmd) => enqueue(String(cmd), { silent: true });
+const contacts = createContacts({ dir: DATA_DIR });
+const whatsapp = createWhatsappClient({ secrets, openTarget });
+whatsapp.init().catch(() => {});
+const telegram = createTelegramBridge({
+  secrets,
+  allowedChats: () => config.telegramAllowedChats ?? [],
+  onCommand: (text) => runSilentCommand(text),
+  onStatus: async () => {
+    const net = connectivity.status();
+    const ms = monitor.status();
+    return `Jarvis ${VERSION} (${net.mode}) | model: ${modelName(config.model)} | alerts: ${ms.stored} active | workspace: ${workspace.configured() ? 'connected' : 'off'}`;
+  },
+  onBrief: async () => {
+    const open = commitmentsText();
+    return open ? `Open commitments:\n${open}` : 'No open commitments right now.';
+  },
+  onEvents: async () => {
+    const list = monitor.getEvents({ minImportance: 4 });
+    return list.length ? list.map((e) => `- (${e.source}, ${e.importance}/10) ${e.title}`).join('\n') : 'No unread background alerts.';
+  },
+  onStop: async () => { if (busy) interruptQuietly('telegram stop'); },
+  log: (kind, data) => logLine(kind, data),
+});
+const webhooks = createWebhooks({ dir: DATA_DIR });
+const webhookServer = createWebhookServer({
+  secrets,
+  port: () => config.webhookPort ?? 5678,
+  onCommand: (cmd) => runSilentCommand(cmd),
+  log: (kind, data) => logLine(kind, data),
+});
+tools.push(...createContactsTools({ contacts }));
+tools.push(...createWhatsappTools({
+  client: whatsapp, contacts, ask, isYes, userName,
+  allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow,
+  keyStore: MAC ? 'Keychain' : LINUX ? 'keyring' : 'Windows key store',
+}));
+tools.push(...createTelegramTools({
+  bridge: telegram,
+  getAllowed: () => config.telegramAllowedChats ?? [],
+  setAllowed: (ids) => { config.telegramAllowedChats = ids; saveConfig(); },
+  setEnabled: (on) => { config.telegramEnabled = !!on; saveConfig(); },
+  ask, isYes, userName,
+  keyStore: MAC ? 'Keychain' : LINUX ? 'keyring' : 'Windows key store',
+}));
+tools.push(...createWebhookTools({
+  webhooks, server: webhookServer,
+  setServerEnabled: (on) => { config.webhookServer = !!on; saveConfig(); },
+  ask, isYes, userName,
+  allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow,
+}));
 let requestNo = 0; // the request being answered (nextTurn), for holdAfterLaunch
 holdAfterLaunch(tools, () => requestNo);
 // Every call's outcome in the log and a stop for loops (loopguard.mjs), for Classic and Live alike.
@@ -912,6 +972,11 @@ function anim(name, args = {}) {
     case 'manage_workflow': return { tool: 'write', variant: 'edit', label: 'workflows', detail: String(args.action ?? '').slice(0, 24) };
     case 'google_workspace': return { tool: 'web', variant: 'fetch', label: 'workspace', detail: String(args.action ?? '').replace(/_/g, ' ').slice(0, 24) };
     case 'background_events': return { tool: 'read', variant: 'search', label: 'alerts', detail: String(args.action ?? '').slice(0, 24) };
+    case 'contacts': return { tool: 'read', variant: 'search', label: 'contacts', detail: String(args.action ?? '').slice(0, 24) };
+    case 'send_whatsapp': return { tool: 'write', variant: 'edit', label: 'whatsapp', detail: String(args.action ?? '').replace(/_/g, ' ').slice(0, 24) };
+    case 'telegram_bot': return { tool: 'web', variant: 'fetch', label: 'telegram', detail: String(args.action ?? '').replace(/_/g, ' ').slice(0, 24) };
+    case 'trigger_webhook': return { tool: 'web', variant: 'fetch', label: 'webhook', detail: String(args.name ?? '').slice(0, 24) };
+    case 'manage_webhook': return { tool: 'write', variant: 'edit', label: 'webhooks', detail: String(args.action ?? '').replace(/_/g, ' ').slice(0, 24) };
     default: return null;
   }
 }
@@ -948,7 +1013,7 @@ When you write as ${userName} (an email, a message, a post, a form answer), soun
 Their facts are theirs: never invent ${userName}'s details (a name, address, account, date, link, number, or who someone is) or fill in dummy data where theirs belongs. Use what they told you, what you remember and what's on screen; if something only they know is still missing, do the part that doesn't need it, then ask one short, bundled question for the rest. On a small ambiguity, take the likeliest reading and go.
 Anything that goes to other people (an email, message, post, comment, invite) is a draft until ${userName} has seen that exact text and said yes, unless they dictated it word for word: write it, show it, then wait.
 You can really help: look at the screen or just one app's window, open apps, websites and files, read and search files, search the web (web_search) and read pages (web_fetch, with offset to read on), and, when the user has allowed it, write files, run shell commands${HANDS_OK ? ' and work other apps for them: fill in forms, type, click buttons (read_window, then act_in_app)' : ''}. Whether that's allowed right now is in the <live-state> block. You can also grow what you can do, whenever ${userName} asks: connect apps and services like Linear, Notion or GitHub through their MCP servers (add_connection), install skills from a link or by name (install_skill), and have a background agent do work on a schedule (schedule_job). So never say you can't connect something or add a skill: offer to.
-You also have built-in laptop, weather, media and workflow tools: system_control (battery, system info, volume, brightness, Wi-Fi, Bluetooth, lock/sleep/restart/shutdown, closing apps), get_weather (current weather and 1–3 day forecast), media_control (play/pause/next/previous/stop, play music on YouTube or Spotify, search YouTube, and YouTube/browser tab shortcuts), and run_workflow / manage_workflow (named workspace setups such as coding, research or video), plus google_workspace (Gmail, Calendar, Drive, Docs, Sheets and Tasks via the Apps Script bridge) and background_events (proactive alerts and recent active window context).
+You also have built-in laptop, weather, media and workflow tools: system_control (battery, system info, volume, brightness, Wi-Fi, Bluetooth, lock/sleep/restart/shutdown, closing apps), get_weather (current weather and 1–3 day forecast), media_control (play/pause/next/previous/stop, play music on YouTube or Spotify, search YouTube, and YouTube/browser tab shortcuts), and run_workflow / manage_workflow (named workspace setups such as coding, research or video), plus google_workspace (Gmail, Calendar, Drive, Docs, Sheets and Tasks via the Apps Script bridge), background_events (proactive alerts and recent active window context), contacts (fuzzy contact lookup), send_whatsapp (wa.me drafts or Meta Cloud API), telegram_bot (remote bot with chat allowlist), and trigger_webhook / manage_webhook (n8n and external webhooks).
 Show, don't just tell. When they ask how to do something in an app (${process.platform === 'darwin' ? '"how do I add a layer mask"' : 'a how-to'}), walk them through it with draw (one call, a beat per step). When they ask what they're looking at or where something is, mark it on screen with draw (ring, frame, label, point) instead of describing where it is. When they ask you to explain, compare or teach something, draw it without being asked: the picture goes on cards beside their window while you say the short version. Pick the card by the question. How something works or happens: a model with moving parts for a physical thing (an engine, a piston, a heart, a pulley), with a flow beside it only when it also runs in stages; a flow for a process, a chain of causes or a decision (how a bill becomes law, what happens when a page loads). Comparing two or more things: table. How many, how much, biggest or fastest: bars (graph for a curve or a change over time). Where a place is: map. When, in what order, the history of something: timeline. Solving or working out maths: math, a step per line (geometry for a figure with angles or lengths). The parts of a thing ("the parts of a guitar"): see_photo, then a photo with labels. "Test me" or "quiz me": quiz. A compound: molecule. One or two cards per answer, the ones that carry it, and never the same content again as "- " points. Don't draw for a quick fact (a date, a capital, a score, a definition in a sentence), an opinion or advice, small talk, a yes or no, anything they asked for in one line or one sentence, or when they say not to: those are just said. Before you call draw, write one short line first: the answer to anything they said or asked besides the drawing ("I'm good, thanks!"), or what you're about to show. It's said while the drawing is made, so they hear you straight away and in order. After draw, add one short new line (a question, what comes next) or nothing.
 Trust your earlier answers: screenshots and window reads are trimmed from the conversation after a while to save space, so an earlier answer may rest on something you can no longer see. That doesn't make it wrong; never "correct" or take back an earlier answer for that reason.
 The screen keeps changing: ${userName} switches pages, tabs, apps and windows between messages. For every new request about the screen ("this page", "here", "where's X"), work from a fresh look (draw or click_text with text, read_window or a screenshot made now), never from what you saw for an earlier request. If they say you marked the wrong thing, look again before retrying.
@@ -976,6 +1041,8 @@ const livePrompt = (context = '', { live = false } = {}) => {
   const extraLive = [
     !connectivity.status().online ? '- Network: offline (using local model when available).' : '',
     workspace.configured() ? '- Google Workspace: connected (Gmail, Calendar, Drive, Docs, Sheets, Tasks via google_workspace).' : '',
+    telegram.status().running ? `- Telegram bot: running (${telegram.status().allowedCount} allowed chat ID(s)).` : '',
+    webhookServer.status().running ? `- Incoming webhook server: running at ${webhookServer.status().endpoint}.` : '',
     pref ? `- Learned preferences: ${pref}.` : '',
   ].filter(Boolean).join('\n');
   const turn = `Live state (current as of this moment):
@@ -1172,10 +1239,10 @@ let credsBaseUrl;
 
 // One run at a time: a new request waits for (or interrupts) the current one. Folding waits until none is left.
 let queued = 0;
-function enqueue(text, { interrupt = false, image = null, note = '', byVoice = false, listenAfter = false, news = null } = {}) {
+function enqueue(text, { interrupt = false, image = null, note = '', byVoice = false, listenAfter = false, news = null, silent = false } = {}) {
   if (interrupt && busy) interruptQuietly('new request');
   queued++;
-  running = running.then(() => prompt(text, image, note, byVoice, news, listenAfter)).catch((e) => console.error('prompt', e))
+  running = running.then(() => prompt(text, image, note, byVoice, news, listenAfter, silent)).catch((e) => console.error('prompt', e))
     .finally(() => { if (--queued === 0) maybeCompact(); });
   return running;
 }
@@ -1557,7 +1624,7 @@ const liveCall = createLiveCall({
 });
 // news: the agent ids this system turn passes on.
 const snoozeListenOn = () => VOICE_OK && !!config.voice && !!config.snoozeListen && voiceReady() && !intro;
-async function prompt(text, image = null, note = '', byVoice = false, news = null, listenAfter = false) {
+async function prompt(text, image = null, note = '', byVoice = false, news = null, listenAfter = false, silent = false) {
   // What they said, word for word, for the handoffs below (a heavy model, a background agent). System lines aren't theirs.
   turnWords = news || intro || String(text).startsWith('(') ? '' : String(text);
   nextMessageLearn(turnWords);
@@ -1570,7 +1637,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   const notReady = await readyAgent();
   // Told once its turn starts, however it goes: the corner and the live state still have the result, so no retries.
   desk.started(news);
-  if (notReady) return say(notReady, 'concerned');
+  if (notReady) { if (!silent) say(notReady, 'concerned'); return notReady; }
   busy = true; quiet = false; autoTurn = null;
   saidPending = true; clearTimeout(saidCap); stir();
   holdWake(true);
@@ -1585,12 +1652,12 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   let hatching = agentish;
   const hatchOff = () => { if (hatching) { hatching = false; ui({ kind: 'agents', e: { type: 'hatch_off' } }); } };
   // Voice: the socket opens now, while the model thinks; sentences are spoken as soon as each is ready.
-  const voice = VOICE_ON() ? speech.start() : (speech.stop(), null);
+  const voice = !silent && VOICE_ON() ? speech.start() : (speech.stop(), null);
   turnVoice = voice;
   if (voice) audioDucker.duck();
   if (voice && intro) guideVoices.add(voice.id);
   const spoken = voice && new SpeechText((t) => voice.say(t), speech.localOpts?.());
-  let stalled = false, watch = null, learnAfter = false;
+  let stalled = false, watch = null, learnAfter = false, outText = '';
   try {
     // Voice: a short first line before a tool ("On it, checking Paris.") is a beat: it's spoken, but not
     // shown, so the card or bubble starts with the answer. It shows after all if no tool follows.
@@ -1739,6 +1806,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     const listen = !stalled && !controller.signal.aborted && ((byVoice && autoListenOn() && listensAfter(lastReply, config.listenEvery)) || (listenAfter && snoozeListenOn())) ? { turn, speech: voice?.id ?? null } : null;
     autoTurn = listen ? turn : null;
     ui({ kind: 'agent', e: stalled ? { type: 'error', message: stallMessage(), speech: voice?.id ?? null } : { type: 'done', speech: voice?.id ?? null, ...(listen ? { listen } : {}) } });
+    outText = stalled ? stallMessage() : (plain(lastReply) || lastReply);
     if (!stalled && !controller.signal.aborted && config.provider !== 'local') connectivity.reportSuccess();
     logUsage({ ...use, ms: Date.now() - use.t });
     learnAfter = !config.lite && shouldLearn({ on: config.learnSkills !== false, okTools: learn.ok, errors: learn.bad, aborted: stalled || controller.signal.aborted, system: !turnWords, saved: learn.saved });
@@ -1758,13 +1826,14 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       limits.mark(lim.kind === 'missing' ? `${config.provider}:${config.model}` : config.provider, lim.until, lim.kind);
       logLine('limit', { provider: config.provider, model: config.model, kind: lim.kind, until: lim.until });
       if (retryCount < 2 && firstFree(chainOrder(), limits).pick) {
-        retryNext = { text, image, note, byVoice, listenAfter, news, info: { text, from: modelName(config.model), untilText: untilWords(lim.until), kind: lim.kind, count: retryCount + 1 } };
+        retryNext = { text, image, note, byVoice, listenAfter, news, silent, info: { text, from: modelName(config.model), untilText: untilWords(lim.until), kind: lim.kind, count: retryCount + 1 } };
       }
     }
     if (retryNext) ui({ kind: 'agent', e: { type: 'done' } });
     else if (controller.signal.aborted && quiet) ui({ kind: 'agent', e: { type: 'done' } });
     else {
       const msg = stalled ? stallMessage() : controller.signal.aborted ? 'Okay, stopping.' : aloud(problem('reply', err, { who: PROVIDER_LABELS[config.provider] }));
+      outText = msg;
       console.error('prompt failed', err);
       ui({ kind: 'agent', e: { type: 'error', message: msg, speech: voice?.id ?? null } });
     }
@@ -1786,8 +1855,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   }
   if (retryNext) {
     const r = retryNext; retryNext = null; retryInfo = r.info;
+    if (r.silent) return prompt(r.text, r.image, r.note, r.byVoice, r.news, r.listenAfter, true);
     enqueue(r.text, { image: r.image, note: r.note, byVoice: r.byVoice, listenAfter: r.listenAfter, news: r.news });
   }
+  return outText;
 }
 const STALL_MS = 120_000;
 const stallMessage = () => `${PROVIDER_LABELS[config.provider] ?? 'The AI'} stopped answering for two minutes, so I gave up on that one. Ask me again?`;
@@ -3263,6 +3334,8 @@ function scheduleJobs() {
 scheduleJobs();
 monitor.start();
 connectivity.start();
+telegram.init().then((ok) => { if (ok && config.telegramEnabled) telegram.start(); }).catch(() => {});
+if (config.webhookServer) webhookServer.start().catch((e) => console.error('webhook server', e));
 // Saved connections come up a moment after launch, so their tools are ready when first asked for.
 if (mcp.status().some((s) => s.enabled)) setTimeout(() => mcp.ready().then(() => panel(), (e) => console.error('mcp', e)), 5000).unref?.();
 

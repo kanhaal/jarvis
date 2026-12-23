@@ -1,6 +1,6 @@
 // The safety rules: what runs on its own, what needs a yes, what never runs. Run: npm test
 import assert from 'node:assert/strict';
-import { ASK, BLOCK, SAFE, WORKSPACE_SECRET_NAME, checkDrawAction, checkLink, checkMediaAction, checkOpen, checkRead, checkSystemAction, checkUrl, checkWorkflow, checkWorkspaceAction, checkWorkspaceUrl, checkWrite, classifyCommand, isPrivateAddress, isYes, redactArgs, splitCommand } from '../safety.mjs';
+import { ASK, BLOCK, SAFE, TELEGRAM_TOKEN_SECRET, WEBHOOK_TOKEN_SECRET, WHATSAPP_PHONE_SECRET, WHATSAPP_TOKEN_SECRET, WORKSPACE_SECRET_NAME, checkDrawAction, checkLink, checkMediaAction, checkOpen, checkRead, checkSystemAction, checkTelegramAccess, checkUrl, checkWebhookTrigger, checkWebhookUrl, checkWhatsappAction, checkWorkflow, checkWorkspaceAction, checkWorkspaceUrl, checkWrite, classifyCommand, isPrivateAddress, isYes, normalizePhone, redactArgs, splitCommand } from '../safety.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
@@ -769,5 +769,67 @@ console.log('safety loophole tests: passed');
   assert.equal(red.action, 'gmail_send');
   if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
   console.log('safety (google workspace) tests: passed');
+}
+
+// Contacts, WhatsApp, Telegram & Webhooks safety checks.
+{
+  for (const key of [WHATSAPP_TOKEN_SECRET, WHATSAPP_PHONE_SECRET, TELEGRAM_TOKEN_SECRET, WEBHOOK_TOKEN_SECRET]) {
+    assert.match(key, /^[a-z0-9-]{1,40}$/, `secret key ${key} matches secrets.mjs NAME pattern`);
+  }
+  assert.equal(normalizePhone('+973 (3912) 3456'), '+97339123456');
+  assert.equal(normalizePhone('973-3912-3456'), '97339123456');
+  assert.equal(normalizePhone('12345'), '');
+  assert.equal(normalizePhone('abc1234567'), '');
+  assert.equal(normalizePhone('123+4567890'), '');
+
+  cases('whatsapp action', checkWhatsappAction, [
+    [{ mode: 'draft', phone: '+97339123456', message: 'On my way' }, ASK],
+    [{ mode: 'send', phone: '+97339123456', message: 'On my way' }, ASK],
+    [{ mode: 'delete', phone: '+97339123456', message: 'hi' }, BLOCK],
+    [{ mode: 'send', phone: 'bad', message: 'hi' }, BLOCK],
+    [{ mode: 'send', phone: '+97339123456', message: '   ' }, BLOCK],
+    [{ mode: 'send', phone: '+97339123456', message: 'a'.repeat(4097) }, BLOCK],
+  ]);
+  assert.equal(checkWhatsappAction({ mode: 'draft', phone: '+97339123456', message: 'hi' }).always, false);
+  assert.equal(checkWhatsappAction({ mode: 'send', phone: '+97339123456', message: 'hi' }).always, true);
+
+  // Telegram allowlist is strictly fail-closed.
+  assert.equal(checkTelegramAccess('123456', []).level, BLOCK);
+  assert.equal(checkTelegramAccess('123456', ['999999']).level, BLOCK);
+  assert.equal(checkTelegramAccess('not-an-id', ['not-an-id']).level, BLOCK);
+  assert.equal(checkTelegramAccess('123456', ['123456']).level, SAFE);
+  assert.equal(checkTelegramAccess('-1001234567890', ['-1001234567890']).level, SAFE);
+
+  cases('webhook url', checkWebhookUrl, [
+    ['https://hooks.example.com/jarvis', SAFE],
+    ['http://localhost:5679/webhook/test', SAFE],
+    ['http://127.0.0.1:5679/webhook/test', SAFE],
+    ['http://[::1]:5679/webhook/test', SAFE],
+    ['http://hooks.example.com/jarvis', BLOCK],
+    ['https://192.168.1.50/hook', BLOCK],
+    ['https://169.254.169.254/latest/meta-data', BLOCK],
+    ['https://user:pass@hooks.example.com/hook', BLOCK],
+    ['file:///etc/passwd', BLOCK],
+    ['not-a-url', BLOCK],
+  ]);
+  assert.equal(checkWebhookTrigger({ name: 'n8n-flow', url: 'https://hooks.example.com/a' }).level, ASK);
+  assert.equal(checkWebhookTrigger({ name: 'n8n-flow', url: 'https://hooks.example.com/a' }).always, false);
+  assert.equal(checkWebhookTrigger({ name: 'bad/name', url: 'https://hooks.example.com/a' }).level, BLOCK);
+  assert.equal(checkWebhookTrigger({ name: 'ok', url: 'http://example.com/a' }).level, BLOCK);
+
+  const waRed = redactArgs('send_whatsapp', { action: 'send', to: 'Sam', message: 'secret hello' });
+  assert.equal(waRed.message, '[12 chars]');
+  const cRed = redactArgs('contacts', { action: 'add', name: 'Sam', phone: '+97312345678', email: 'a@b.com', whatsapp: '+97312345678', telegram: '@sam', notes: 'vip' });
+  assert.equal(cRed.phone, '[12 chars]');
+  assert.equal(cRed.email, '[7 chars]');
+  assert.equal(cRed.whatsapp, '[12 chars]');
+  assert.equal(cRed.telegram, '[4 chars]');
+  assert.equal(cRed.notes, '[3 chars]');
+  assert.equal(cRed.name, 'Sam');
+  const whRed = redactArgs('trigger_webhook', { name: 'n8n', payload: '{"token":"abc"}' });
+  assert.equal(whRed.payload, '[15 chars]');
+
+  if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
+  console.log('safety (comms & webhooks) tests: passed');
 }
 
