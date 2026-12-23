@@ -1,6 +1,6 @@
 // The safety rules: what runs on its own, what needs a yes, what never runs. Run: npm test
 import assert from 'node:assert/strict';
-import { ASK, BLOCK, SAFE, checkDrawAction, checkLink, checkMediaAction, checkOpen, checkRead, checkSystemAction, checkUrl, checkWorkflow, checkWrite, classifyCommand, isPrivateAddress, isYes, splitCommand } from '../safety.mjs';
+import { ASK, BLOCK, SAFE, WORKSPACE_SECRET_NAME, checkDrawAction, checkLink, checkMediaAction, checkOpen, checkRead, checkSystemAction, checkUrl, checkWorkflow, checkWorkspaceAction, checkWorkspaceUrl, checkWrite, classifyCommand, isPrivateAddress, isYes, redactArgs, splitCommand } from '../safety.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
@@ -706,5 +706,68 @@ console.log('safety loophole tests: passed');
   ]);
   if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
   console.log('safety (workflows) tests: passed');
+}
+
+// Google Workspace: URL validation, action tiers, alwaysAsk, secret name format, and log redaction.
+{
+  assert.match(WORKSPACE_SECRET_NAME, /^[a-z0-9-]{1,40}$/, 'secret key matches secrets.mjs NAME pattern');
+  cases('workspace url', checkWorkspaceUrl, [
+    ['https://script.google.com/macros/s/AKfycbx123_abc-def/exec', SAFE],
+    ['https://script.google.com/a/macros/example.com/s/AKfycbx123/exec', SAFE],
+    ['http://script.google.com/macros/s/AKfycbx123/exec', BLOCK],
+    ['https://user:pass@script.google.com/macros/s/AKfycbx123/exec', BLOCK],
+    ['https://evil.com/macros/s/AKfycbx123/exec', BLOCK],
+    ['https://script.google.com/macros/s/AKfycbx123/dev', BLOCK],
+    ['http://127.0.0.1:8080/exec', BLOCK],
+    ['not-a-url', BLOCK],
+  ]);
+  cases('workspace action', checkWorkspaceAction, [
+    [{ action: 'test' }, SAFE],
+    [{ action: 'gmail_list_unread' }, SAFE],
+    [{ action: 'gmail_search' }, SAFE],
+    [{ action: 'gmail_summarize' }, SAFE],
+    [{ action: 'gmail_detect_urgent' }, SAFE],
+    [{ action: 'calendar_get_events' }, SAFE],
+    [{ action: 'drive_list_files' }, SAFE],
+    [{ action: 'drive_read_doc', docId: 'abc' }, SAFE],
+    [{ action: 'drive_read_doc' }, BLOCK],
+    [{ action: 'sheets_read', spreadsheetId: 's1' }, SAFE],
+    [{ action: 'sheets_read' }, BLOCK],
+    [{ action: 'tasks_list' }, SAFE],
+    [{ action: 'gmail_draft_reply', threadId: 't1' }, ASK],
+    [{ action: 'gmail_draft_reply' }, BLOCK],
+    [{ action: 'calendar_create_event', title: 'Sync', startTime: '2026-12-23T10:00Z', endTime: '2026-12-23T11:00Z' }, ASK],
+    [{ action: 'calendar_create_event', title: 'Sync' }, BLOCK],
+    [{ action: 'drive_create_doc', title: 'Notes' }, ASK],
+    [{ action: 'drive_rename_file', fileId: 'f1' }, ASK],
+    [{ action: 'drive_rename_file' }, BLOCK],
+    [{ action: 'drive_move_file', fileId: 'f1', targetFolderId: 'd1' }, ASK],
+    [{ action: 'drive_move_file', fileId: 'f1' }, BLOCK],
+    [{ action: 'sheets_write', spreadsheetId: 's1' }, ASK],
+    [{ action: 'sheets_append', spreadsheetId: 's1' }, ASK],
+    [{ action: 'sheets_write' }, BLOCK],
+    [{ action: 'tasks_create', title: 'Buy milk' }, ASK],
+    [{ action: 'tasks_create' }, BLOCK],
+    [{ action: 'gmail_send', to: 'alice@example.com', subject: 'Hello' }, ASK],
+    [{ action: 'gmail_send', to: 'not-an-email' }, BLOCK],
+    [{ action: 'gmail_send', to: 'alice@example.com\nbcc:evil@x.com' }, BLOCK],
+    [{ action: 'drive_delete_file', fileId: 'f1' }, ASK],
+    [{ action: 'drive_delete_file' }, BLOCK],
+    [{ action: 'bogus_ws' }, BLOCK],
+    [{}, BLOCK],
+  ]);
+  assert.equal(checkWorkspaceAction({ action: 'gmail_send', to: 'alice@example.com' }).always, true);
+  assert.equal(checkWorkspaceAction({ action: 'drive_delete_file', fileId: 'f1' }).always, true);
+  assert.equal(checkWorkspaceAction({ action: 'calendar_create_event', title: 'Sync', startTime: 'a', endTime: 'b' }).always, false);
+  assert.equal(checkWorkspaceAction({ action: 'gmail_draft_reply', threadId: 't1' }).always, false);
+  const red = redactArgs('google_workspace', { action: 'gmail_send', to: 'a@b.com', body: 'secret body', replyText: 'rep', content: 'doc', description: 'desc', values: [['x', 'y']] });
+  assert.equal(red.body, '[11 chars]');
+  assert.equal(red.replyText, '[3 chars]');
+  assert.equal(red.content, '[3 chars]');
+  assert.equal(red.description, '[4 chars]');
+  assert.equal(red.values, '[11 chars]');
+  assert.equal(red.action, 'gmail_send');
+  if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
+  console.log('safety (google workspace) tests: passed');
 }
 

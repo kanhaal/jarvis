@@ -76,6 +76,10 @@ import { createAudioDucker, createSystemController, createSystemTools } from './
 import { createWeatherTools } from './weather.mjs';
 import { createMediaController, createMediaTools } from './media.mjs';
 import { createWorkflows, createWorkflowTools } from './workflows.mjs';
+import { createWorkspaceClient, createWorkspaceTools } from './workspace.mjs';
+import { createBackgroundMonitor, createMonitorTools } from './monitor.mjs';
+import { createConnectivityMonitor, isNetworkError } from './connectivity.mjs';
+import { createFeedbackLoop } from './feedback.mjs';
 import { z } from 'zod';
 
 console.log = console.info = (...a) => console.error(...a);
@@ -159,6 +163,9 @@ const DEFAULTS = {
   geminiModel: GEMINI_MODEL, // Flash Lite (quick, cheaper) or Flash (studio quality)
   defaultLocation: '', // default city/location for get_weather when omitted
   adaptiveVolume: false, // gently lower other apps' audio on Windows while Jarvis speaks
+  backgroundMonitor: true, // proactive battery, calendar, email, and active-window monitoring
+  interruptThreshold: 8, // minimum importance score (0-10) to proactively interrupt
+  offlineFailover: true, // automatically fall back to a local model when offline
 };
 const LINUX = process.platform === 'linux';
 // Linux: "x11" or "wayland" (the app says which). Wayland keeps apps from seeing the pointer over other apps and
@@ -592,10 +599,18 @@ const runnableSpec = (p, id) => canRun(p, id) || (p === 'local' && !!signedIn.ge
 const modelName = (id) => getModel(id)?.name ?? id;
 const pickOf = (provider, model, slot) => ({ provider, model, spec: `${provider}:${model}`, slot });
 const defaultSpecPick = () => { const d = defaultPick ?? { provider: config.provider, model: config.model }; return pickOf(d.provider, d.model, 'default'); };
+const firstLocalPick = () => {
+  const m = runnable('local')[0];
+  return m ? pickOf('local', m.id, 'offline') : null;
+};
 /** The default, then the backups they set, in order: the models a request falls back through. */
 function chainOrder() {
   const out = [defaultSpecPick()];
   if (config.backups) (config.fallbacks ?? []).slice(0, 2).forEach((s, i) => { const h = parseSpec(s); if (h && runnableSpec(h.provider, h.model)) out.push(pickOf(h.provider, h.model, `backup${i + 1}`)); });
+  if (config.offlineFailover !== false) {
+    const loc = firstLocalPick();
+    if (loc && !out.some((x) => x.spec === loc.spec)) out.push(loc);
+  }
   return out;
 }
 const slotOf = (spec) => chainOrder().find((c) => c.spec === spec)?.slot ?? JOB_KINDS.find((j) => parseSpec(config.heavy?.[j.kind])?.spec === spec)?.kind ?? null;
@@ -649,6 +664,10 @@ function routeForTurn(text) {
       want = pickOf(stickyPick.provider, stickyPick.model, stickyPick.slot); why = stickyPick.why ?? 'job';
       kindLabel = JOB_KINDS.find((j) => j.kind === want.slot)?.label ?? 'heavy';
     }
+  }
+  if (typeof connectivity !== 'undefined' && !connectivity.status().online && config.offlineFailover !== false && dflt.provider !== 'local' && want?.provider !== 'local') {
+    const loc = firstLocalPick();
+    if (loc) { want = loc; why = 'unavailable'; }
   }
   if (want) want.slot = want.slot ?? slotOf(want.spec);
   const { pick, skipped } = firstFree([want, ...chainOrder()], limits);
@@ -771,6 +790,41 @@ tools.push(...createMediaTools({
   userName,
 }));
 tools.push(...createWorkflowTools({ workflows }));
+// Stage 2: Google Workspace bridge, feedback learning loop, connectivity detector, and proactive background monitor.
+const workspace = createWorkspaceClient({ secrets });
+workspace.init().catch(() => {});
+const feedback = createFeedbackLoop({ dir: DATA_DIR });
+let lastActionForFeedback = null;
+const connectivity = createConnectivityMonitor({
+  onChange: ({ online, mode }) => {
+    logLine('connectivity', { online, mode });
+    if (!online && config.offlineFailover !== false && firstLocalPick()) {
+      say('Connection dropped — switching to your local model for now.', 'concerned');
+    } else if (online && routed?.slot === 'offline') {
+      routeBack();
+    }
+  },
+});
+const monitor = createBackgroundMonitor({
+  enabled: () => config.backgroundMonitor !== false,
+  interruptThreshold: () => config.interruptThreshold ?? 8,
+  thresholdOffset: (src) => feedback.thresholdOffsetFor(src),
+  isQuiet: () => busy || liveCall.open || !!focusBlock,
+  onInterrupt: (event, suggestion) => {
+    lastActionForFeedback = { target: event.source, category: 'alert', at: Date.now() };
+    logLine('monitor_interrupt', { source: event.source, importance: event.importance });
+    say(suggestion, event.source === 'battery' ? 'concerned' : 'remind');
+  },
+  system: systemCtrl,
+  workspace,
+  frontNow: HANDS_OK ? frontData : null,
+});
+tools.push(...createWorkspaceTools({
+  client: workspace, ask, isYes, userName,
+  allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow,
+  keyStore: MAC ? 'Keychain' : LINUX ? 'keyring' : 'Windows key store',
+}));
+tools.push(...createMonitorTools({ monitor }));
 let requestNo = 0; // the request being answered (nextTurn), for holdAfterLaunch
 holdAfterLaunch(tools, () => requestNo);
 // Every call's outcome in the log and a stop for loops (loopguard.mjs), for Classic and Live alike.
@@ -856,6 +910,8 @@ function anim(name, args = {}) {
     case 'media_control': return { tool: 'run', variant: 'ok', label: 'media', detail: String(args.action ?? '').replace(/_/g, ' ').slice(0, 24) };
     case 'run_workflow': return { tool: 'run', variant: 'progress', label: 'workflow', detail: String(args.name ?? '').slice(0, 24) };
     case 'manage_workflow': return { tool: 'write', variant: 'edit', label: 'workflows', detail: String(args.action ?? '').slice(0, 24) };
+    case 'google_workspace': return { tool: 'web', variant: 'fetch', label: 'workspace', detail: String(args.action ?? '').replace(/_/g, ' ').slice(0, 24) };
+    case 'background_events': return { tool: 'read', variant: 'search', label: 'alerts', detail: String(args.action ?? '').slice(0, 24) };
     default: return null;
   }
 }
@@ -892,7 +948,7 @@ When you write as ${userName} (an email, a message, a post, a form answer), soun
 Their facts are theirs: never invent ${userName}'s details (a name, address, account, date, link, number, or who someone is) or fill in dummy data where theirs belongs. Use what they told you, what you remember and what's on screen; if something only they know is still missing, do the part that doesn't need it, then ask one short, bundled question for the rest. On a small ambiguity, take the likeliest reading and go.
 Anything that goes to other people (an email, message, post, comment, invite) is a draft until ${userName} has seen that exact text and said yes, unless they dictated it word for word: write it, show it, then wait.
 You can really help: look at the screen or just one app's window, open apps, websites and files, read and search files, search the web (web_search) and read pages (web_fetch, with offset to read on), and, when the user has allowed it, write files, run shell commands${HANDS_OK ? ' and work other apps for them: fill in forms, type, click buttons (read_window, then act_in_app)' : ''}. Whether that's allowed right now is in the <live-state> block. You can also grow what you can do, whenever ${userName} asks: connect apps and services like Linear, Notion or GitHub through their MCP servers (add_connection), install skills from a link or by name (install_skill), and have a background agent do work on a schedule (schedule_job). So never say you can't connect something or add a skill: offer to.
-You also have built-in laptop, weather, media and workflow tools: system_control (battery, system info, volume, brightness, Wi-Fi, Bluetooth, lock/sleep/restart/shutdown, closing apps), get_weather (current weather and 1–3 day forecast), media_control (play/pause/next/previous/stop, play music on YouTube or Spotify, search YouTube, and YouTube/browser tab shortcuts), and run_workflow / manage_workflow (named workspace setups such as coding, research or video).
+You also have built-in laptop, weather, media and workflow tools: system_control (battery, system info, volume, brightness, Wi-Fi, Bluetooth, lock/sleep/restart/shutdown, closing apps), get_weather (current weather and 1–3 day forecast), media_control (play/pause/next/previous/stop, play music on YouTube or Spotify, search YouTube, and YouTube/browser tab shortcuts), and run_workflow / manage_workflow (named workspace setups such as coding, research or video), plus google_workspace (Gmail, Calendar, Drive, Docs, Sheets and Tasks via the Apps Script bridge) and background_events (proactive alerts and recent active window context).
 Show, don't just tell. When they ask how to do something in an app (${process.platform === 'darwin' ? '"how do I add a layer mask"' : 'a how-to'}), walk them through it with draw (one call, a beat per step). When they ask what they're looking at or where something is, mark it on screen with draw (ring, frame, label, point) instead of describing where it is. When they ask you to explain, compare or teach something, draw it without being asked: the picture goes on cards beside their window while you say the short version. Pick the card by the question. How something works or happens: a model with moving parts for a physical thing (an engine, a piston, a heart, a pulley), with a flow beside it only when it also runs in stages; a flow for a process, a chain of causes or a decision (how a bill becomes law, what happens when a page loads). Comparing two or more things: table. How many, how much, biggest or fastest: bars (graph for a curve or a change over time). Where a place is: map. When, in what order, the history of something: timeline. Solving or working out maths: math, a step per line (geometry for a figure with angles or lengths). The parts of a thing ("the parts of a guitar"): see_photo, then a photo with labels. "Test me" or "quiz me": quiz. A compound: molecule. One or two cards per answer, the ones that carry it, and never the same content again as "- " points. Don't draw for a quick fact (a date, a capital, a score, a definition in a sentence), an opinion or advice, small talk, a yes or no, anything they asked for in one line or one sentence, or when they say not to: those are just said. Before you call draw, write one short line first: the answer to anything they said or asked besides the drawing ("I'm good, thanks!"), or what you're about to show. It's said while the drawing is made, so they hear you straight away and in order. After draw, add one short new line (a question, what comes next) or nothing.
 Trust your earlier answers: screenshots and window reads are trimmed from the conversation after a while to save space, so an earlier answer may rest on something you can no longer see. That doesn't make it wrong; never "correct" or take back an earlier answer for that reason.
 The screen keeps changing: ${userName} switches pages, tabs, apps and windows between messages. For every new request about the screen ("this page", "here", "where's X"), work from a fresh look (draw or click_text with text, read_window or a screenshot made now), never from what you saw for an earlier request. If they say you marked the wrong thing, look again before retrying.
@@ -916,8 +972,14 @@ const livePrompt = (context = '', { live = false } = {}) => {
   const facts = pickFacts(context, 40), total = listFacts().length;
   if (!live) lastFactIds = facts.map((f) => f.id);
   const open = commitmentsText(), done = doneTodayText(), working = agents.liveText(), scheduled = jobsText(fmtWhen), learned = skillIndex(), linked = mcp.liveText();
+  const pref = feedback.preferenceSummary();
+  const extraLive = [
+    !connectivity.status().online ? '- Network: offline (using local model when available).' : '',
+    workspace.configured() ? '- Google Workspace: connected (Gmail, Calendar, Drive, Docs, Sheets, Tasks via google_workspace).' : '',
+    pref ? `- Learned preferences: ${pref}.` : '',
+  ].filter(Boolean).join('\n');
   const turn = `Live state (current as of this moment):
-${frontNow ? `${frontNow}\n` : ''}${focusLine()}${crewLine()}${linked ? `- Connections (connection_tools shows a server's tools, use_connection calls one):\n${linked}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it). Seeing the screen is not affected: take_screenshot and read_window only look, so use them whenever you're asked what's on screen`}.${config.allowActions && config.skipAllow ? ' Allow prompts are skipped: confirmations go ahead automatically, so be extra careful.' : ''}
+${frontNow ? `${frontNow}\n` : ''}${focusLine()}${crewLine()}${linked ? `- Connections (connection_tools shows a server's tools, use_connection calls one):\n${linked}\n` : ''}${extraLive ? `${extraLive}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it). Seeing the screen is not affected: take_screenshot and read_window only look, so use them whenever you're asked what's on screen`}.${config.allowActions && config.skipAllow ? ' Allow prompts are skipped: confirmations go ahead automatically, so be extra careful.' : ''}
 ${live ? LIVE_VOICE_LINE() : VOICE_OK ? `- Voice: ${!config.voice ? 'off' : voiceReady() ? `on; ${HOTKEYS_OK ? `${userName} holds ${talkWords()} to talk` : `${userName} presses the key they bound to ${BIND.talk} to start talking and again to send (a pause sends too)`}${config.autoListen ? (config.listenEvery ? `. Auto-listen is on for every reply: after each spoken reply the mic opens by itself for ${listenSecs()} seconds, so they can just keep talking` : '. Auto-listen is on: when your reply to a spoken question ends with a question, the mic opens by itself for their answer') : ''}${!WAKE_OK ? '. There is no wake word on this computer: to talk they use the talk keys' : ''}${WAKE_OK && config.wakeWord ? `. Wake word is on: ${userName} can also say "Hey ${wakeName(config)}" to start talking hands-free, and what they say right after it is the request (a request that still starts with "Hey ${wakeName(config)}" is them waking you, not calling you by another name: never correct it)${config.wakeName ? ` (they chose "${config.wakeName}" as the wake word; your own name is unchanged)` : ''}` : ''}` : `on, but the speech model isn't downloaded yet (${voiceModel.status === 'downloading' ? 'downloading now' : `the Listening page in ${PANEL}`})`}.` : ''}
 - Shortcuts: ${HOTKEYS_OK ? `${keys().write ? `type a question to you: a quick tap of ${writeWords()} (press both and let go), which opens a text field beside the cursor (Enter sends, Shift+Enter adds a line, Esc or another tap closes it)` : `the tap that opens a text field to type a question is turned off (the Ask button in ${PANEL} still opens it; the Shortcuts page there turns the tap back on)`}; show or hide you ${keyWords(keys().summon)}` : `on this Wayland desktop no app can have global shortcuts, so ${userName} binds keys to these commands in their desktop's keyboard settings: ${BIND.summon} (show or hide you), ${BIND.ask} (ask you), ${BIND.list} (the list), ${BIND.talk} (talk) and ${BIND.panel} (the panel)`}${SNAP_OK ? `; ask about an area ${keyWords(keys().snap)}` : ''}${CIRCLE_OK ? `; ${circleHow()}` : ''}${HOTKEYS_OK ? `; show the list ${keyWords(keys().list)}` : ''}.${HANDS_OK ? '' : ' Asking about an area, reading app windows, finding things on screen by their words and working other apps need the Jarvis app, which isn\'t running here; draw there with x, y from a screenshot.'}`;
   const memory = `${open ? `Open commitments:\n${open}` : 'No open commitments.'}${done ? `\nDone today (ticked off on the list or by you; still shown struck through until midnight):\n${done}` : ''}
@@ -1563,7 +1625,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     const soon = frontSoon; frontSoon = null;
     frontNow = await frontWithin(soon && Date.now() - soon.at < 8000 ? soon.p : whereNow());
     // The first spoken request of the day carries the morning briefing (brief.mjs).
-    const brief = intro ? null : briefNote({ on: !!config.morningBrief, lastDay: config.briefDay, byVoice, todoist: !!config.briefTodoist, canRead: HANDS_OK, name: userName });
+    if (!intro && !news && turnWords) {
+      Promise.resolve(feedback.observeUserMessage(turnWords, lastActionForFeedback)).catch(() => {});
+    }
+    const brief = intro ? null : briefNote({ on: !!config.morningBrief, lastDay: config.briefDay, byVoice, todoist: !!config.briefTodoist, canRead: HANDS_OK, workspace: workspace.configured(), defaultLocation: config.defaultLocation || '', name: userName });
     if (brief) { config.briefDay = brief.day; saveConfig(); logLine('brief', { todoist: !!config.briefTodoist && HANDS_OK }); }
     const onScreen = [takeQuizNote(), ink.listNote()].filter(Boolean).join(' '); // a quiz's score, lists changed on their cards
     // They spoke first: untold news rides along with their message, so it's never announced separately afterwards.
@@ -1646,7 +1711,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         if (activity.start(e.toolCallId, e.name, e.args ?? {})) panel();
       } else if (e.type === 'tool_call_end') {
         if (toolNames.get(e.toolCallId) === 'send_agent') { if (e.isError) release(); else { launched = true; hold = null; hatching = false; } }
-        { const n = toolNames.get(e.toolCallId); if (e.isError) learn.bad++; else if (n !== 'plan_steps' && n !== 'use_skill') learn.ok++; if (n === 'save_skill' && !e.isError) learn.saved = true; }
+        { const n = toolNames.get(e.toolCallId); if (e.isError) learn.bad++; else if (n !== 'plan_steps' && n !== 'use_skill') { learn.ok++; lastActionForFeedback = { target: n, category: 'tool', at: Date.now() }; } if (n === 'save_skill' && !e.isError) learn.saved = true; }
         activity.end(e.toolCallId, e.isError); panel();
         logLine(e.isError ? 'tool_error' : 'tool_done', { turn, id: e.toolCallId, ms: e.durationMs, result: String(e.result ?? '').replace(/\s+/g, ' ').slice(0, e.isError ? 1000 : 400) });
         if (e.isError && toolNames.get(e.toolCallId) !== 'plan_steps') trail.error(typeof e.result === 'string' ? e.result : '');
@@ -1674,6 +1739,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     const listen = !stalled && !controller.signal.aborted && ((byVoice && autoListenOn() && listensAfter(lastReply, config.listenEvery)) || (listenAfter && snoozeListenOn())) ? { turn, speech: voice?.id ?? null } : null;
     autoTurn = listen ? turn : null;
     ui({ kind: 'agent', e: stalled ? { type: 'error', message: stallMessage(), speech: voice?.id ?? null } : { type: 'done', speech: voice?.id ?? null, ...(listen ? { listen } : {}) } });
+    if (!stalled && !controller.signal.aborted && config.provider !== 'local') connectivity.reportSuccess();
     logUsage({ ...use, ms: Date.now() - use.t });
     learnAfter = !config.lite && shouldLearn({ on: config.learnSkills !== false, okTools: learn.ok, errors: learn.bad, aborted: stalled || controller.signal.aborted, system: !turnWords, saved: learn.saved });
     logLine('request_done', { turn, ms: Date.now() - use.t, calls: use.calls, tools: use.tools, in: use.in, cacheRead: use.cacheRead, cacheWrite: use.cacheWrite, out: use.out });
@@ -1681,9 +1747,12 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     lastFailed = true;
     hatchOff();
     if (controller.signal.aborted) voice?.abort(); else { spoken?.flush(); voice?.end(); }
+    const netErr = config.provider !== 'local' && isNetworkError(err);
+    if (netErr) connectivity.reportError(err);
     // A usage limit: note when it resets, and carry the request on with the next model that's free. The next model
     // opens its reply by saying so (the handoff note), so they're told in its own voice.
-    const lim = controller.signal.aborted || stalled || config.provider === 'local' || !(config.hybrid || config.backups) ? null : limitFrom(err);
+    const canOfflineRetry = config.offlineFailover !== false && netErr && !!firstLocalPick();
+    const lim = controller.signal.aborted || stalled || config.provider === 'local' || !(config.hybrid || config.backups || canOfflineRetry) ? null : limitFrom(err);
     if (lim) {
       // A model that's gone from the account is skipped on its own; anything else takes its whole platform out for a while.
       limits.mark(lim.kind === 'missing' ? `${config.provider}:${config.model}` : config.provider, lim.until, lim.kind);
@@ -3086,11 +3155,13 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'agent_dismiss') agents.dismiss(String(m.id));
 }).on('close', () => {
   // The app quit (or is restarting for an update): save a reply still running, let the last saves land, never hang.
-  audioDucker.restore();
   if (busy) syncSession();
   liveCall.hangUp('quit');
   agents.stopAll();
   mcp.dispose();
+  audioDucker.restore();
+  monitor.stop();
+  connectivity.stop();
   closeSpare();
   Promise.race([flushWrites(), new Promise((r) => setTimeout(r, 3000))]).finally(() => process.exit(0));
 });
@@ -3190,6 +3261,8 @@ function scheduleJobs() {
   }, wait);
 }
 scheduleJobs();
+monitor.start();
+connectivity.start();
 // Saved connections come up a moment after launch, so their tools are ready when first asked for.
 if (mcp.status().some((s) => s.enabled)) setTimeout(() => mcp.ready().then(() => panel(), (e) => console.error('mcp', e)), 5000).unref?.();
 

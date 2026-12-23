@@ -64,4 +64,11 @@ assert.deepEqual(describe('get_weather', { location: 'secret address' }), ['Chec
 assert.deepEqual(describe('media_control', { action: 'play_pause' }), ['Controlling media', 'Controlled media']);
 assert.deepEqual(describe('run_workflow', { name: 'coding' }), ['Running coding', 'Ran coding']);
 assert.deepEqual(describe('manage_workflow', { action: 'save' }), ['Updating workflows', 'Updated workflows']);
+assert.deepEqual(describe('google_workspace', { action: 'gmail_send', to: 'secret@example.com', body: 'private' }), ['Checking Gmail', 'Used Gmail']);
+assert.deepEqual(describe('google_workspace', { action: 'calendar_get_events' }), ['Checking Calendar', 'Used Calendar']);
+assert.deepEqual(describe('google_workspace', { action: 'drive_list_files' }), ['Checking Drive', 'Used Drive']);
+assert.deepEqual(describe('google_workspace', { action: 'sheets_read' }), ['Checking Sheets', 'Used Sheets']);
+assert.deepEqual(describe('google_workspace', { action: 'tasks_list' }), ['Checking Tasks', 'Used Tasks']);
+assert.deepEqual(describe('google_workspace', { action: 'configure' }), ['Connecting Google Workspace', 'Updated Google Workspace']);
+assert.deepEqual(describe('background_events', { action: 'list' }), ['Checking background alerts', 'Checked background alerts']);
 console.log('activity tests: passed');

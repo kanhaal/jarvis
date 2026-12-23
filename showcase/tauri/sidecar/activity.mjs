@@ -57,6 +57,16 @@ export function describe(name, args = {}) {
     case 'media_control': return ['Controlling media', 'Controlled media'];
     case 'run_workflow': return [`Running ${short(args.name || 'workflow')}`, `Ran ${short(args.name || 'workflow')}`];
     case 'manage_workflow': return ['Updating workflows', 'Updated workflows'];
+    case 'google_workspace': {
+      const a = String(args.action ?? '');
+      if (a.startsWith('gmail_')) return ['Checking Gmail', 'Used Gmail'];
+      if (a.startsWith('calendar_')) return ['Checking Calendar', 'Used Calendar'];
+      if (a.startsWith('drive_')) return ['Checking Drive', 'Used Drive'];
+      if (a.startsWith('sheets_')) return ['Checking Sheets', 'Used Sheets'];
+      if (a.startsWith('tasks_')) return ['Checking Tasks', 'Used Tasks'];
+      return ['Connecting Google Workspace', 'Updated Google Workspace'];
+    }
+    case 'background_events': return ['Checking background alerts', 'Checked background alerts'];
     default: return null;
   }
 }

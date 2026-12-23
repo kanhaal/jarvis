@@ -96,6 +96,13 @@ export function redactArgs(name, args = {}) {
   if (name === 'use_connection') return { ...args, args: len(args.args) };
   if (name === 'save_skill') return { ...args, steps: len(args.steps) };
   if (name === 'schedule_job') return { ...args, brief: len(args.brief) };
+  if (name === 'google_workspace') {
+    const out = { ...args };
+    for (const k of ['body', 'replyText', 'content', 'description', 'values']) {
+      if (k in out && out[k] !== undefined) out[k] = len(typeof out[k] === 'string' ? out[k] : JSON.stringify(out[k]));
+    }
+    return out;
+  }
   return args;
 }
 /** A tool call's 'tool' line in the activity log, the same for Classic and Live: its arguments through redactArgs. */
@@ -762,4 +769,95 @@ export function checkWorkflow({ name, steps = [] } = {}, home) {
   }
   return verdict(SAFE);
 }
+
+// ---------- google workspace ----------
+
+export const WORKSPACE_SECRET_NAME = 'google-workspace-url';
+
+export const WORKSPACE_ACTIONS = {
+  safe: new Set([
+    'test', 'gmail_list_unread', 'gmail_search', 'gmail_summarize', 'gmail_detect_urgent',
+    'calendar_get_events', 'drive_list_files', 'drive_read_doc', 'sheets_read', 'tasks_list',
+  ]),
+  ask: new Set([
+    'gmail_draft_reply', 'calendar_create_event', 'drive_create_doc',
+    'drive_rename_file', 'drive_move_file', 'sheets_write', 'sheets_append', 'tasks_create',
+  ]),
+  alwaysAsk: new Set(['gmail_send', 'drive_delete_file']),
+};
+
+const WORKSPACE_PATH_RE = /^\/(?:a\/macros\/[^/]+\/(?:s|macros\/s)|macros\/s)\/[a-zA-Z0-9_-]+\/exec$/;
+const EMAIL_RE = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+/;
+
+/** Google Apps Script Web App URL check: must be https://script.google.com/macros/s/.../exec (or domain /a/macros/.../exec) with no credentials. */
+export function checkWorkspaceUrl(url) {
+  let u;
+  try { u = new URL(String(url ?? '').trim()); } catch {
+    return verdict(BLOCK, 'Google Workspace URL must be an https://script.google.com/macros/s/.../exec Web App deployment URL.');
+  }
+  if (u.protocol !== 'https:' || u.username || u.password || u.hostname.toLowerCase() !== 'script.google.com' || !WORKSPACE_PATH_RE.test(u.pathname)) {
+    return verdict(BLOCK, 'Google Workspace URL must be an https://script.google.com/macros/s/.../exec Web App deployment URL.');
+  }
+  return verdict(SAFE);
+}
+
+/** Google Workspace action safety check: SAFE, ASK (with always flag), or BLOCK. */
+export function checkWorkspaceAction({ action, to, subject, threadId, docId, fileId, targetFolderId, spreadsheetId, title, startTime, endTime } = {}) {
+  const act = String(action ?? '').trim();
+  const known = WORKSPACE_ACTIONS.safe.has(act) || WORKSPACE_ACTIONS.ask.has(act) || WORKSPACE_ACTIONS.alwaysAsk.has(act);
+  if (!act || !known) return verdict(BLOCK, 'Unknown Google Workspace action.');
+  if (act === 'gmail_send') {
+    const dest = String(to ?? '').trim();
+    if (!dest || /[\x00-\x1f\x7f]/.test(dest) || !EMAIL_RE.test(dest)) {
+      return verdict(BLOCK, 'A valid recipient email address is required.');
+    }
+    const subj = String(subject || '(No subject)').trim().slice(0, 80);
+    return { ...verdict(ASK, `Send an email to ${dest.slice(0, 80)} (subject: "${subj}")?`), always: true };
+  }
+  if (act === 'gmail_draft_reply') {
+    if (!String(threadId ?? '').trim()) return verdict(BLOCK, 'threadId is required to draft a reply.');
+    return { ...verdict(ASK, 'Save a draft reply in Gmail?'), always: false };
+  }
+  if (act === 'drive_read_doc') {
+    if (!String(docId ?? '').trim()) return verdict(BLOCK, 'docId is required to read a Google Doc.');
+    return verdict(SAFE);
+  }
+  if (act === 'drive_rename_file') {
+    if (!String(fileId ?? '').trim()) return verdict(BLOCK, 'fileId is required to rename a Drive file.');
+    return { ...verdict(ASK, 'Rename that Google Drive file?'), always: false };
+  }
+  if (act === 'drive_move_file') {
+    if (!String(fileId ?? '').trim() || !String(targetFolderId ?? '').trim()) {
+      return verdict(BLOCK, 'fileId and targetFolderId are required to move a Drive file.');
+    }
+    return { ...verdict(ASK, 'Move that Google Drive file to another folder?'), always: false };
+  }
+  if (act === 'drive_delete_file') {
+    if (!String(fileId ?? '').trim()) return verdict(BLOCK, 'fileId is required to trash a Drive file.');
+    return { ...verdict(ASK, 'Move that Google Drive file to Trash?'), always: true };
+  }
+  if (act === 'calendar_create_event') {
+    if (!String(title ?? '').trim() || !String(startTime ?? '').trim() || !String(endTime ?? '').trim()) {
+      return verdict(BLOCK, 'title, startTime, and endTime are required to create a calendar event.');
+    }
+    return { ...verdict(ASK, `Create calendar event "${String(title).trim().slice(0, 80)}"?`), always: false };
+  }
+  if (act === 'drive_create_doc') {
+    return { ...verdict(ASK, `Create Google Doc "${String(title || 'Untitled Document').trim().slice(0, 80)}"?`), always: false };
+  }
+  if (act === 'sheets_read') {
+    if (!String(spreadsheetId ?? '').trim()) return verdict(BLOCK, 'spreadsheetId is required to read a sheet.');
+    return verdict(SAFE);
+  }
+  if (act === 'sheets_write' || act === 'sheets_append') {
+    if (!String(spreadsheetId ?? '').trim()) return verdict(BLOCK, 'spreadsheetId is required to modify a sheet.');
+    return { ...verdict(ASK, `${act === 'sheets_write' ? 'Write to' : 'Append rows to'} that Google Sheet?`), always: false };
+  }
+  if (act === 'tasks_create') {
+    if (!String(title ?? '').trim()) return verdict(BLOCK, 'title is required to create a task.');
+    return { ...verdict(ASK, `Add Google Task "${String(title).trim().slice(0, 80)}"?`), always: false };
+  }
+  return verdict(SAFE);
+}
+
 
