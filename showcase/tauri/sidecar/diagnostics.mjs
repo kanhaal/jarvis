@@ -11,6 +11,9 @@ const KEYS = [
   [/\bxai-[A-Za-z0-9_-]{16,}/g, '<key>'],
   [/\bAIza[0-9A-Za-z_-]{30,}/g, '<key>'],
   [/\bgh[pousr]_[A-Za-z0-9]{20,}/g, '<key>'],
+  [/\b(?:bot)?\d{6,16}:[A-Za-z0-9_-]{25,80}\b/g, '<token>'],
+  [/https:\/\/script\.google\.com\/(?:a\/macros\/[^/\s]+\/)?macros\/s\/[A-Za-z0-9_-]+\/exec\b/g, '<apps-script-url>'],
+  [/\bEAA[A-Za-z0-9]{20,}\b/g, '<token>'],
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '<token>'],
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}/gi, '$1 <token>'],
   [/([?&](?:key|token|access_token|refresh_token|api_key|apikey|code|sig|signature)=)[^&\s"']+/gi, '$1<redacted>'],
@@ -42,7 +45,7 @@ function safeUser() {
 export function scrubConfig(value, key = '') {
   if (Array.isArray(value)) return value.map((v) => scrubConfig(v, key));
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrubConfig(v, k)]));
-  if (typeof value === 'string' && /key|token|secret|password|auth|cookie|name$|email/i.test(key) && !/^keys?$/i.test(key)) return value ? '<redacted>' : '';
+  if (typeof value === 'string' && /key|token|secret|password|auth|cookie|name$|email|defaultLocation|telegramAllowedChats/i.test(key) && !/^keys?$/i.test(key)) return value ? '<redacted>' : '';
   return value;
 }
 

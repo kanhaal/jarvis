@@ -54,6 +54,7 @@ pub(crate) fn spawn_sidecar(app: &AppHandle) {
     hide_console(&mut cmd);
     cmd.arg(&script)
         .env("JARVIS_VERSION", app.package_info().version.to_string())
+        .env("JARVIS_APP_PID", std::process::id().to_string())
         .env("JARVIS_HANDS", helper_binary("jarvis-hands").map(|p| p.to_string_lossy().into_owned()).unwrap_or_default())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -86,7 +87,13 @@ pub(crate) fn spawn_sidecar(app: &AppHandle) {
             let _ = app.run_on_main_thread(move || handle_sidecar(&app2, msg));
         }
         end_orphans(pid, child.wait().ok());
-        *app.state::<Sidecar>().0.lock().unwrap() = None;
+        {
+            let state = app.state::<Sidecar>();
+            let mut slot = state.0.lock().unwrap();
+            if GENERATION.load(Ordering::SeqCst) == generation {
+                *slot = None;
+            }
+        }
         if QUITTING.load(Ordering::SeqCst) || GENERATION.load(Ordering::SeqCst) != generation {
             return;
         }

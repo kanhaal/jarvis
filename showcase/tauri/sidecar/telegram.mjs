@@ -145,19 +145,32 @@ export function createTelegramBridge({
     retryTimer.unref?.();
   };
 
+  const CONTROL_CMDS = new Set(['/start', '/help', '/status', '/brief', '/events', '/stop']);
+  let cmdChain = Promise.resolve();
+
   async function pollOnce() {
     if (!running || !token) return;
-    pollAbort = new AbortController();
+    const ac = new AbortController();
+    pollAbort = ac;
     try {
       const updates = await apiCall(
         'getUpdates',
         { offset, timeout: pollTimeoutSec, allowed_updates: ['message'] },
-        { timeoutMs: (pollTimeoutSec + 10) * 1000, signal: pollAbort.signal },
+        { timeoutMs: (pollTimeoutSec + 10) * 1000, signal: ac.signal },
       );
       if (Array.isArray(updates)) {
         for (const u of updates) {
           if (typeof u?.update_id === 'number') offset = Math.max(offset, u.update_id + 1);
-          await handleUpdate(u).catch((e) => log('telegram_error', { error: e?.message || String(e) }));
+          const text = String(u?.message?.text ?? '').trim();
+          const cmd = text.split(/\s+/)[0].toLowerCase().replace(/@\w+$/, '');
+          if (!text || CONTROL_CMDS.has(cmd)) {
+            await handleUpdate(u).catch((e) => log('telegram_error', { error: e?.message || String(e) }));
+          } else {
+            // Keep polling getUpdates so /stop and /status remain responsive while a command runs.
+            cmdChain = cmdChain
+              .then(() => handleUpdate(u))
+              .catch((e) => log('telegram_error', { error: e?.message || String(e) }));
+          }
         }
       }
       schedulePoll(50);
@@ -166,7 +179,7 @@ export function createTelegramBridge({
       log('telegram_poll_error', { error: err?.message || String(err) });
       schedulePoll(retryDelayMs);
     } finally {
-      pollAbort = null;
+      if (pollAbort === ac) pollAbort = null;
     }
   }
 

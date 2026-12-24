@@ -10,20 +10,36 @@ export function createCamera({ ui, timeoutMs = 12_000 } = {}) {
   const pending = new Map();
   let seq = 0;
 
-  function capture() {
+  function capture(signal) {
+    if (signal?.aborted) return Promise.reject(new Error('Webcam capture cancelled.'));
     const id = `cam-${++seq}`;
     return new Promise((resolve, reject) => {
+      let onAbort = null;
+      const cleanup = () => {
+        clearTimeout(timer);
+        if (onAbort && signal) signal.removeEventListener('abort', onAbort);
+      };
       const timer = setTimeout(() => {
         pending.delete(id);
+        cleanup();
         reject(new Error('Webcam capture timed out.'));
       }, timeoutMs);
       timer.unref?.();
-      pending.set(id, { resolve, reject, timer });
+      if (signal) {
+        onAbort = () => {
+          if (!pending.delete(id)) return;
+          cleanup();
+          try { ui({ kind: 'camera_cancel', id }); } catch { /* ignore UI error on abort */ }
+          reject(new Error('Webcam capture cancelled.'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      pending.set(id, { resolve, reject, timer, cleanup });
       try {
         ui({ kind: 'camera_snap', id });
       } catch (err) {
-        clearTimeout(timer);
         pending.delete(id);
+        cleanup();
         reject(err);
       }
     });
@@ -33,7 +49,7 @@ export function createCamera({ ui, timeoutMs = 12_000 } = {}) {
     const entry = pending.get(id);
     if (!entry) return false;
     pending.delete(id);
-    clearTimeout(entry.timer);
+    entry.cleanup();
     if (error) {
       entry.reject(new Error(String(error)));
       return true;
@@ -53,7 +69,7 @@ export function createCamera({ ui, timeoutMs = 12_000 } = {}) {
 
   function cancelAll() {
     for (const [id, entry] of pending) {
-      clearTimeout(entry.timer);
+      entry.cleanup();
       entry.reject(new Error('Webcam capture cancelled.'));
       pending.delete(id);
     }
@@ -83,7 +99,7 @@ export function createCameraTools({
       }
       const ans = await ask({ placeholder: v.reason, choices: ['Allow', "Don't allow"] }, ctx?.signal);
       if (!isYes(ans)) throw new Error(`${userName} said no, so no webcam snapshot was taken.`);
-      const img = await camera.capture();
+      const img = await camera.capture(ctx?.signal);
       return {
         content: [
           { type: 'text', text: note ? `Captured a webcam snapshot (${note}).` : 'Captured a single snapshot from the webcam.' },

@@ -8,7 +8,7 @@ import { CONFIG_PATH, DATA_DIR, JARVIS_DIR } from './datadir.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { ClaudeCodeAgent, claudeCodeInstaller, closeSpare } from './claudecode.mjs';
 import { codexModels, probeCodex, resolveCodex } from './codex.mjs';
-import { SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, isYes, toolLog } from './safety.mjs';
+import { SAFE, checkDrawAction, checkLink, checkMcpCall, checkMcpServer, checkOpen, checkRead, checkWrite, isYes, toolLog } from './safety.mjs';
 import { agentsRoot, createAgents, holdAfterLaunch, newsDesk, wantsAgent } from './agents.mjs';
 import { agentEvents, stallWatch } from './agentstream.mjs';
 import { CATALOG_PROVIDERS, createCatalogs } from './catalogs.mjs';
@@ -99,11 +99,15 @@ let intro = null; // the get-to-know-you chat, while it's on
 // The get-to-know-you chat runs in the guide window: its replies and voice go there, not to the desktop.
 // A reply's voice keeps going where it started, even after the chat ends mid-sentence; "stop" goes to both.
 const guideVoices = new Set();
+let duckForSpeech = () => {}, unduckSpeech = () => {}, scheduleUnduck = () => {}, onLiveClosed = () => {};
 const ui = (msg) => {
   if (msg.kind === 'speech') {
-    if (msg.stop) { send({ type: 'onboard', msg }); return send({ type: 'ui', msg }); }
+    if (msg.stop) { unduckSpeech(); send({ type: 'onboard', msg }); return send({ type: 'ui', msg }); }
+    if (msg.pcm) duckForSpeech();
+    if (msg.end) scheduleUnduck();
     if (guideVoices.has(msg.id)) { if (msg.end) guideVoices.delete(msg.id); return send({ type: 'onboard', msg }); }
   }
+  if (msg.kind === 'live' && msg.state === 'closed') { unduckSpeech(); onLiveClosed(); }
   if (intro && msg.kind === 'agent') return send({ type: 'onboard', msg: { kind: 'chat', e: msg.e } });
   send({ type: 'ui', msg });
 };
@@ -175,7 +179,7 @@ const DEFAULTS = {
   telegramEnabled: false, // run Telegram remote bot polling on startup when token is saved
   telegramAllowedChats: [], // allowlisted numeric Telegram chat IDs (fail-closed)
   webhookServer: false, // start localhost-only incoming webhook server on startup
-  webhookPort: 5678, // port for localhost-only incoming webhook server
+  webhookPort: 18765, // port for localhost-only incoming webhook server (avoid n8n's default 5678)
 };
 const LINUX = process.platform === 'linux';
 // Linux: "x11" or "wayland" (the app says which). Wayland keeps apps from seeing the pointer over other apps and
@@ -614,10 +618,10 @@ const firstLocalPick = () => {
   return m ? pickOf('local', m.id, 'offline') : null;
 };
 /** The default, then the backups they set, in order: the models a request falls back through. */
-function chainOrder() {
+function chainOrder({ offline = false } = {}) {
   const out = [defaultSpecPick()];
   if (config.backups) (config.fallbacks ?? []).slice(0, 2).forEach((s, i) => { const h = parseSpec(s); if (h && runnableSpec(h.provider, h.model)) out.push(pickOf(h.provider, h.model, `backup${i + 1}`)); });
-  if (config.offlineFailover !== false) {
+  if (config.offlineFailover !== false && (offline || (typeof connectivity !== 'undefined' && !connectivity.status().online))) {
     const loc = firstLocalPick();
     if (loc && !out.some((x) => x.spec === loc.spec)) out.push(loc);
   }
@@ -785,7 +789,27 @@ tools.push(...createMcpTools({
 const openTool = tools.find((t) => t.name === 'open');
 const openTarget = (target, app) => openTool.execute({ target, app });
 const systemCtrl = createSystemController();
-const audioDucker = createAudioDucker({ enabled: () => !!config.adaptiveVolume });
+const audioDucker = createAudioDucker({ enabled: () => !!config.adaptiveVolume, appPid: Number(process.env.JARVIS_APP_PID) || 0 });
+let duckTimer = null, duckSafety = null;
+duckForSpeech = () => {
+  if (!config.adaptiveVolume) return;
+  clearTimeout(duckTimer); duckTimer = null;
+  if (!duckSafety) {
+    audioDucker.duck();
+    duckSafety = setTimeout(() => unduckSpeech(), 30_000);
+    duckSafety.unref?.();
+  }
+};
+unduckSpeech = () => {
+  clearTimeout(duckTimer); duckTimer = null;
+  if (duckSafety) { clearTimeout(duckSafety); duckSafety = null; audioDucker.restore(); }
+};
+scheduleUnduck = () => {
+  if (!duckSafety) return;
+  clearTimeout(duckTimer);
+  duckTimer = setTimeout(() => unduckSpeech(), liveCall.open ? 600 : 1800);
+  duckTimer.unref?.();
+};
 const mediaCtrl = createMediaController({ openTarget, hands: HANDS_OK ? hands : null });
 const workflows = createWorkflows({ dir: DATA_DIR, home: HOME, openTarget, secondBrainDir: () => config.secondBrain?.root || '' });
 tools.push(...createSystemTools({
@@ -802,7 +826,7 @@ tools.push(...createMediaTools({
 tools.push(...createWorkflowTools({ workflows }));
 // Stage 2: Google Workspace bridge, feedback learning loop, connectivity detector, and proactive background monitor.
 const workspace = createWorkspaceClient({ secrets });
-workspace.init().catch(() => {});
+workspace.init().then(() => menu()).catch(() => {});
 const feedback = createFeedbackLoop({ dir: DATA_DIR });
 let lastActionForFeedback = null;
 const connectivity = createConnectivityMonitor({
@@ -810,9 +834,11 @@ const connectivity = createConnectivityMonitor({
     logLine('connectivity', { online, mode });
     if (!online && config.offlineFailover !== false && firstLocalPick()) {
       say('Connection dropped — switching to your local model for now.', 'concerned');
-    } else if (online && routed?.slot === 'offline') {
-      routeBack();
+    } else if (online) {
+      limits.clearKind('down');
+      if (routed?.slot === 'offline') routeBack();
     }
+    panel();
   },
 });
 const monitor = createBackgroundMonitor({
@@ -820,15 +846,18 @@ const monitor = createBackgroundMonitor({
   interruptThreshold: () => config.interruptThreshold ?? 8,
   thresholdOffset: (src) => feedback.thresholdOffsetFor(src),
   isQuiet: () => busy || liveCall.open || !!focusBlock,
+  isOnline: () => connectivity.status().online,
   onInterrupt: (event, suggestion) => {
     lastActionForFeedback = { target: event.source, category: 'alert', at: Date.now() };
     logLine('monitor_interrupt', { source: event.source, importance: event.importance });
     say(suggestion, event.source === 'battery' ? 'concerned' : 'remind');
+    panel();
   },
   system: systemCtrl,
   workspace,
   frontNow: HANDS_OK ? frontData : null,
 });
+onLiveClosed = () => { if (!busy) monitor.flushDeferred(); };
 tools.push(...createWorkspaceTools({
   client: workspace, ask, isYes, userName,
   allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow,
@@ -839,7 +868,7 @@ tools.push(...createMonitorTools({ monitor }));
 const runSilentCommand = (cmd) => enqueue(String(cmd), { silent: true });
 const contacts = createContacts({ dir: DATA_DIR });
 const whatsapp = createWhatsappClient({ secrets, openTarget });
-whatsapp.init().catch(() => {});
+whatsapp.init().then(() => menu()).catch(() => {});
 const telegram = createTelegramBridge({
   secrets,
   allowedChats: () => config.telegramAllowedChats ?? [],
@@ -984,6 +1013,9 @@ function anim(name, args = {}) {
     case 'telegram_bot': return { tool: 'web', variant: 'fetch', label: 'telegram', detail: String(args.action ?? '').replace(/_/g, ' ').slice(0, 24) };
     case 'trigger_webhook': return { tool: 'web', variant: 'fetch', label: 'webhook', detail: String(args.name ?? '').slice(0, 24) };
     case 'manage_webhook': return { tool: 'write', variant: 'edit', label: 'webhooks', detail: String(args.action ?? '').replace(/_/g, ' ').slice(0, 24) };
+    case 'index_documents': return { tool: 'read', variant: 'search', label: 'indexing', detail: String(args.folder ?? 'docs').slice(0, 24) };
+    case 'search_documents': return { tool: 'read', variant: 'search', label: 'searching', detail: String(args.query ?? 'docs').slice(0, 24) };
+    case 'camera_snapshot': return { tool: 'read', variant: 'see', label: 'camera', detail: String(args.note ?? 'snapshot').slice(0, 24) };
     default: return null;
   }
 }
@@ -1615,12 +1647,12 @@ const LIVE_ACCENT = {
 };
 const liveSystem = () => { const l = livePrompt('', { live: true }); return [system(), LIVE_ACCENT[config.look], l.turn, l.memory].filter(Boolean).join('\n\n'); };
 const liveCall = createLiveCall({
-  ...(MAC ? {} : { echoGate: true, cutIn: { rms: 0.14, holdMs: 220 } }),
+  ...(MAC ? {} : { echoGate: true, cutIn: { rms: 0.09, holdMs: 160 }, echoTailMs: LINUX ? 650 : 480 }),
   makeBrain: async (emit) => {
     const [key] = await voiceKey('gemini').catch(() => [null]);
     return createLiveBrain({ emit, key, model: config.liveModel || DEFAULT_LIVE_MODEL, voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId });
   },
-  ui, send, ask, anim: (name) => anim(name),
+  ui, send, ask, anim: (name, args) => anim(name, args),
   toClassic: () => switchVoiceMode('classic'),
   hangUpHint: () => (HOTKEYS_OK ? `tap ${talkWords()} or Esc to hang up` : ''),
   newTurn: startRequest,
@@ -1661,7 +1693,6 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   // Voice: the socket opens now, while the model thinks; sentences are spoken as soon as each is ready.
   const voice = !silent && VOICE_ON() ? speech.start() : (speech.stop(), null);
   turnVoice = voice;
-  if (voice) audioDucker.duck();
   if (voice && intro) guideVoices.add(voice.id);
   const spoken = voice && new SpeechText((t) => voice.say(t), speech.localOpts?.());
   let stalled = false, watch = null, learnAfter = false, outText = '';
@@ -1700,7 +1731,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     frontNow = await frontWithin(soon && Date.now() - soon.at < 8000 ? soon.p : whereNow());
     // The first spoken request of the day carries the morning briefing (brief.mjs).
     if (!intro && !news && turnWords) {
-      Promise.resolve(feedback.observeUserMessage(turnWords, lastActionForFeedback)).catch(() => {});
+      const fb = feedback.observeUserMessage(turnWords, lastActionForFeedback);
+      if (fb) { lastActionForFeedback = null; Promise.resolve(fb).catch(() => {}); }
     }
     const brief = intro ? null : briefNote({ on: !!config.morningBrief, lastDay: config.briefDay, byVoice, todoist: !!config.briefTodoist, canRead: HANDS_OK, workspace: workspace.configured(), defaultLocation: config.defaultLocation || '', name: userName });
     if (brief) { config.briefDay = brief.day; saveConfig(); logLine('brief', { todoist: !!config.briefTodoist && HANDS_OK }); }
@@ -1817,6 +1849,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     if (!stalled && !controller.signal.aborted && config.provider !== 'local') connectivity.reportSuccess();
     logUsage({ ...use, ms: Date.now() - use.t });
     learnAfter = !config.lite && shouldLearn({ on: config.learnSkills !== false, okTools: learn.ok, errors: learn.bad, aborted: stalled || controller.signal.aborted, system: !turnWords, saved: learn.saved });
+    if (use.tools === 0 && !intro && !news && turnWords) lastActionForFeedback = null;
     logLine('request_done', { turn, ms: Date.now() - use.t, calls: use.calls, tools: use.tools, in: use.in, cacheRead: use.cacheRead, cacheWrite: use.cacheWrite, out: use.out });
   } catch (err) {
     lastFailed = true;
@@ -1832,7 +1865,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       // A model that's gone from the account is skipped on its own; anything else takes its whole platform out for a while.
       limits.mark(lim.kind === 'missing' ? `${config.provider}:${config.model}` : config.provider, lim.until, lim.kind);
       logLine('limit', { provider: config.provider, model: config.model, kind: lim.kind, until: lim.until });
-      if (retryCount < 2 && firstFree(chainOrder(), limits).pick) {
+      if (retryCount < 2 && firstFree(chainOrder({ offline: canOfflineRetry }), limits).pick) {
         retryNext = { text, image, note, byVoice, listenAfter, news, silent, info: { text, from: modelName(config.model), untilText: untilWords(lim.until), kind: lim.kind, count: retryCount + 1 } };
       }
     }
@@ -1846,8 +1879,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     }
   } finally {
     watch?.stop();
-    if (voice) audioDucker.restore();
     busy = false; turnVoice = null; turnImage = null;
+    if (!liveCall.open) monitor.flushDeferred();
     stir(); saidCap = setTimeout(() => { saidPending = false; stir(); }, 90_000);
     // A tool cut off by Stop never reports back: end its tag too, or the Sidekick kept showing it ("looking at
     // CapCut") on every later request, with their own tags queued behind it.
@@ -2118,7 +2151,7 @@ async function removeVoiceKey(id = tts().id) {
 
 // A key for Fish Audio or Gemini: checked, saved, and that service is then the one that speaks.
 // note(text, bad, problem): typed into the panel or the setup guide, so how it went shows there too, next to the field.
-const KEY_STORE = MAC ? 'Keychain' : LINUX ? 'keyring' : '';
+const KEY_STORE = MAC ? 'Keychain' : LINUX ? 'keyring' : 'Windows key store';
 async function voiceKeyLogin({ provider = tts().id, thenVoice = false, given = null, note = null } = {}) {
   const t = TTS[provider];
   if (!t) return;
@@ -2523,8 +2556,6 @@ function panelState() {
       telegram: telegram.status(),
       whatsapp: { cloud: whatsapp.cloudConfigured() },
       webhooks: { count: webhooks.list().length, server: webhookServer.status() },
-      workflows: workflows.list().length,
-      contacts: contacts.list().length,
       presets: MCP_PRESETS.filter((p) => !mcp.has(p.name)).map(({ name, label, hint }) => ({ name, label, hint })),
     },
     extras: {
@@ -2646,6 +2677,7 @@ async function onCli(action) {
   if (action === 'list') return showList({ seconds: 20, toggle: true });
   if (action === 'ask') return onMenu('ask');
   if (action !== 'talk' || !VOICE_OK) return;
+  if (liveTalk()) { send({ type: 'talk_toggle' }); return; }
   if (!config.voice) return say(`Voice is off. Switch it on on the Listening page in ${PANEL}.`, 'happy');
   if (!voiceReady()) return startVoiceDownload();
   send({ type: 'talk_toggle' });
@@ -2832,14 +2864,15 @@ async function onMenu(id, via) {
   }
   else if (id === 'askconnect') await typeToAsk({ value: 'Connect my ' });
   else if (id.startsWith('mcp:preset:')) {
+    const notify = (text, bad = false) => { if (panelOpen) panelNote(text, bad); else say(text, bad ? 'concerned' : 'happy'); };
     const pName = id.slice('mcp:preset:'.length);
     const preset = MCP_PRESETS.find((p) => p.name === pName);
     if (!preset) return;
-    if (mcp.has(preset.name)) { panelNote(`${preset.label} is already connected.`); return; }
+    if (mcp.has(preset.name)) { notify(`${preset.label} is already connected.`); return; }
     const v = checkMcpServer({ name: preset.name, command: preset.command, args: preset.args, url: preset.url });
-    if (v.level === 'block') { panelNote(v.reason, true); return; }
+    if (v.level === 'block') { notify(v.reason, true); return; }
     if (preset.command && !config.allowActions) {
-      panelNote('Turn on "Allow file edits and commands" on General to run a local MCP server.', true);
+      notify('Turn on "Allow file edits and commands" on General to run a local MCP server.', true);
       return;
     }
     const ok = isYes(await ask({ placeholder: `Connect ${preset.label}? ${v.reason}`, choices: ['Allow', "Don't allow"] }));
@@ -2847,78 +2880,101 @@ async function onMenu(id, via) {
     const secretHeaders = {};
     for (const k of preset.headerKeys ?? []) {
       const val = await ask({ prompt: `Paste the ${k === 'Authorization' ? 'key or token' : k} for ${preset.label} (kept in your ${KEY_STORE}, never in the chat)`, placeholder: k, mask: true });
-      if (!String(val ?? '').trim()) { panelNote(`${preset.label} setup cancelled.`, true); return; }
+      if (!String(val ?? '').trim()) { notify(`${preset.label} setup cancelled.`, true); return; }
       const trimmed = String(val).trim();
       secretHeaders[k] = preset.bearer && !/^bearer\s/i.test(trimmed) ? `Bearer ${trimmed}` : trimmed;
     }
-    const probe = await mcp.probe({ name: preset.name, command: preset.command, args: preset.args, url: preset.url, headers: secretHeaders });
-    if (!probe.ok && !probe.requiresAuth) { panelNote(`Couldn't connect ${preset.label}: ${probe.error ?? 'no answer'}`, true); return; }
-    const added = await mcp.add({ name: preset.name, command: preset.command, args: preset.args, url: preset.url, secretHeaders });
-    if (added?.requiresAuth) await mcp.login(preset.name, (u) => openUrl(u)).catch((e) => panelNote(`${preset.label} sign-in: ${e.message}`, true));
-    panelNote(`Connected ${preset.label}.`);
+    try {
+      const probe = await mcp.probe({ name: preset.name, command: preset.command, args: preset.args, url: preset.url, headers: secretHeaders });
+      if (!probe.ok && !probe.requiresAuth) { notify(`Couldn't connect ${preset.label}: ${probe.error ?? 'no answer'}`, true); return; }
+      const added = await mcp.add({ name: preset.name, command: preset.command, args: preset.args, url: preset.url, secretHeaders });
+      if (added?.requiresAuth) {
+        await mcp.login(preset.name, (u) => openUrl(u));
+      }
+      notify(`Connected ${preset.label}.`);
+    } catch (e) {
+      notify(`${preset.label}: ${e?.message || e}`, true);
+    }
     menu();
   }
   else if (id === 'int:workspace:connect') {
+    const notify = (text, bad = false) => { if (panelOpen) panelNote(text, bad); else say(text, bad ? 'concerned' : 'happy'); };
     const raw = await ask({ prompt: `Paste your Google Apps Script Web App URL (kept in your ${KEY_STORE}, never in the chat)`, placeholder: 'https://script.google.com/macros/s/…/exec', mask: true });
     if (!String(raw ?? '').trim()) return;
     try {
+      await workspace.testUrl(raw);
       await workspace.setUrl(raw);
-      await workspace.call('test');
-      panelNote('Google Workspace connected.');
+      notify('Google Workspace connected.');
     } catch (e) {
-      await workspace.clearUrl();
-      panelNote(`Google Workspace failed: ${e.message}`, true);
+      notify(`Google Workspace failed: ${e.message} Previous setting kept.`, true);
     }
     menu();
   }
   else if (id === 'int:workspace:disconnect') {
+    const notify = (text, bad = false) => { if (panelOpen) panelNote(text, bad); else say(text, bad ? 'concerned' : 'happy'); };
     await workspace.clearUrl();
-    panelNote('Disconnected Google Workspace.');
+    notify('Disconnected Google Workspace.');
     menu();
   }
   else if (id === 'int:telegram:configure') {
+    const notify = (text, bad = false) => { if (panelOpen) panelNote(text, bad); else say(text, bad ? 'concerned' : 'happy'); };
     const raw = await ask({ prompt: `Paste your Telegram BotFather token (kept in your ${KEY_STORE}, never in the chat)`, placeholder: '123456789:AA…', mask: true });
     if (!String(raw ?? '').trim()) return;
-    await telegram.setToken(raw).then((me) => panelNote(`Connected Telegram bot${me.username ? ` @${me.username}` : ''}.`), (e) => panelNote(`Telegram: ${e.message}`, true));
+    await telegram.setToken(raw).then((me) => notify(`Connected Telegram bot${me.username ? ` @${me.username}` : ''}.`), (e) => notify(`Telegram: ${e.message}`, true));
     menu();
   }
   else if (id === 'int:telegram:allow') {
+    const notify = (text, bad = false) => { if (panelOpen) panelNote(text, bad); else say(text, bad ? 'concerned' : 'happy'); };
     const cid = await ask({ prompt: 'Enter the numeric Telegram chat ID allowed to control Jarvis:', placeholder: '123456789' });
     const clean = String(cid ?? '').trim();
-    if (!/^-?\d{1,20}$/.test(clean)) { if (cid != null) panelNote('Chat ID must be a numeric Telegram ID.', true); return; }
+    if (!/^-?\d{1,20}$/.test(clean)) { if (cid != null) notify('Chat ID must be a numeric Telegram ID.', true); return; }
     if (!isYes(await ask({ placeholder: `Allow Telegram chat ID ${clean} to send remote commands?`, choices: ['Allow', "Don't allow"] }))) return;
     const cur = Array.isArray(config.telegramAllowedChats) ? config.telegramAllowedChats.map(String) : [];
     if (!cur.includes(clean)) { config.telegramAllowedChats = [...cur, clean]; saveConfig(); }
-    panelNote(`Allowed Telegram chat ID ${clean}.`);
+    notify(`Allowed Telegram chat ID ${clean}.`);
     menu();
   }
   else if (id === 'int:telegram:toggle') {
-    if (telegram.status().running) { telegram.stop(); config.telegramEnabled = false; saveConfig(); panelNote('Stopped Telegram bot.'); }
-    else if (!telegram.status().configured) { panelNote('Configure a Telegram bot token first.', true); }
-    else { telegram.start(); config.telegramEnabled = true; saveConfig(); panelNote('Started Telegram bot.'); }
+    const notify = (text, bad = false) => { if (panelOpen) panelNote(text, bad); else say(text, bad ? 'concerned' : 'happy'); };
+    if (telegram.status().running) { telegram.stop(); config.telegramEnabled = false; saveConfig(); notify('Stopped Telegram bot.'); }
+    else if (!telegram.status().configured) { notify('Configure a Telegram bot token first.', true); }
+    else { telegram.start(); config.telegramEnabled = true; saveConfig(); notify('Started Telegram bot.'); }
     menu();
   }
   else if (id === 'int:whatsapp:configure') {
+    const notify = (text, bad = false) => { if (panelOpen) panelNote(text, bad); else say(text, bad ? 'concerned' : 'happy'); };
     const tok = await ask({ prompt: `Paste your WhatsApp Cloud API Access Token (kept in your ${KEY_STORE})`, placeholder: 'EAAG…', mask: true });
     if (!String(tok ?? '').trim()) return;
     const pid = await ask({ prompt: `Paste your WhatsApp Phone Number ID (kept in your ${KEY_STORE})`, placeholder: '123456789012345', mask: true });
     if (!String(pid ?? '').trim()) return;
-    await whatsapp.setCloudConfig({ token: tok, phoneId: pid }).then(() => panelNote('WhatsApp Cloud API configured.'), (e) => panelNote(`WhatsApp: ${e.message}`, true));
+    await whatsapp.setCloudConfig({ token: tok, phoneId: pid }).then(() => notify('WhatsApp Cloud API configured.'), (e) => notify(`WhatsApp: ${e.message}`, true));
     menu();
   }
   else if (id === 'int:whatsapp:disconnect') {
+    const notify = (text, bad = false) => { if (panelOpen) panelNote(text, bad); else say(text, bad ? 'concerned' : 'happy'); };
     await whatsapp.clearCloudConfig();
-    panelNote('Removed WhatsApp Cloud API credentials.');
+    notify('Removed WhatsApp Cloud API credentials.');
     menu();
   }
+  else if (id === 'int:webhook:copy') {
+    const notify = (text, bad = false) => { if (panelOpen) panelNote(text, bad); else say(text, bad ? 'concerned' : 'happy'); };
+    try {
+      const tok = await webhookServer.getToken();
+      const ok = await copyText(tok, shellCall);
+      notify(ok ? 'Copied webhook token to clipboard (use in X-Jarvis-Token header).' : 'Could not copy webhook token.', !ok);
+    } catch (e) {
+      notify(`Webhook token: ${e?.message || e}`, true);
+    }
+  }
   else if (id === 'int:webhook:toggle') {
+    const notify = (text, bad = false) => { if (panelOpen) panelNote(text, bad); else say(text, bad ? 'concerned' : 'happy'); };
     if (webhookServer.status().running) {
       await webhookServer.stop();
       config.webhookServer = false; saveConfig();
-      panelNote('Stopped incoming webhook server.');
+      notify('Stopped incoming webhook server.');
     } else {
       if (!isYes(await ask({ placeholder: 'Start the localhost-only incoming webhook server (127.0.0.1) for n8n?', choices: ['Allow', "Don't allow"] }))) return;
-      await webhookServer.start().then((s) => { config.webhookServer = true; saveConfig(); panelNote(`Webhook server running at ${s.endpoint}.`); }, (e) => panelNote(`Webhook server: ${e.message}`, true));
+      await webhookServer.start().then((s) => { config.webhookServer = true; saveConfig(); notify(`Webhook server running at ${s.endpoint}.`); }, (e) => notify(`Webhook server: ${e.message}`, true));
     }
     menu();
   }
@@ -2993,7 +3049,13 @@ async function onMenu(id, via) {
   else if (id === 'listenevery') { config.listenEvery = !config.listenEvery; saveConfig(); agentStale = true; menu(); }
   else if (id.startsWith('listensecs:') && LISTEN_SECS.includes(Number(id.slice(11)))) { config.listenSecs = Number(id.slice(11)); saveConfig(); menu(); }
   else if (id === 'snoozelisten') { config.snoozeListen = !config.snoozeListen; saveConfig(); menu(); }
-  else if (id === 'wakeword' && WAKE_OK) { config.wakeWord = !config.wakeWord; saveConfig(); agentStale = true; voiceConfig(); menu(); }
+  else if (id === 'wakeword' && WAKE_OK) {
+    config.wakeWord = !config.wakeWord; saveConfig(); agentStale = true; voiceConfig(); menu();
+    if (config.wakeWord && NEEDS_MODEL && !voiceReady()) {
+      say(`Wake word needs the local voice model — downloading it now so "Hey ${wakeName(config)}" works.`, 'happy');
+      startVoiceDownload();
+    }
+  }
   else if (id === 'wakename' && WAKE_OK) {
     const typed = await ask({ prompt: `Wake word: what should come after "Hey"? (now ${wakeName(config)}; leave empty for Jarvis)`, placeholder: 'Jarvis' });
     if (typed == null) return;
@@ -3240,7 +3302,7 @@ async function onGuide(m) {
   else if (m.type === 'ob_brain') obBrain(m);
   else if (m.type === 'ob_lite') { config.lite = !!m.on; saveConfig(); agentStale = true; menu(); obState(); }
   else if (m.type === 'ob_autolisten') { config.autoListen = !!m.on; saveConfig(); menu(); obState(); }
-  else if (m.type === 'ob_wake' && WAKE_OK) { config.wakeWord = !!m.on; saveConfig(); agentStale = true; voiceConfig(); menu(); obState(); }
+  else if (m.type === 'ob_wake' && WAKE_OK) { config.wakeWord = !!m.on; saveConfig(); agentStale = true; voiceConfig(); if (config.wakeWord && NEEDS_MODEL && !voiceReady()) getVoiceModel(); menu(); obState(); }
   else if (m.type === 'ob_voice_model') getVoiceModel();
   else if (m.type === 'ob_look') setLook(m.look);
   else if (m.type === 'ob_size' && SIZES.some(([s]) => s === m.size)) { config.size = m.size; saveConfig(); ui({ kind: 'size', size: config.size }); menu(); }
@@ -3309,7 +3371,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     logLine('auto_listen', { turn: m.turn });
     send({ type: 'listen', wait: autoListenOn() ? listenSecs() : 8 });
   }
-  else if (m.type === 'reply_said') { if (!busy) { holdWake(false); saidPending = false; clearTimeout(saidCap); stir(); } }
+  else if (m.type === 'reply_said') { unduckSpeech(); if (!busy) { holdWake(false); saidPending = false; clearTimeout(saidCap); stir(); } }
   else if (m.type === 'listen_cancel') { autoTurn = null; send({ type: 'listen_cancel' }); } // Esc while the mic is on
   // A link clicked on the research card: web and mail links only.
   else if (m.type === 'open_link') { const v = checkLink(m.url); if (v.level === SAFE) openUrl(String(m.url)); else console.error('open_link blocked:', v.reason); }
@@ -3360,7 +3422,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   closeSpare();
   Promise.race([flushWrites(), new Promise((r) => setTimeout(r, 3000))]).finally(() => process.exit(0));
 });
-function stopExtras() { audioDucker.restore(); monitor.stop(); connectivity.stop(); telegram.stop(); webhookServer.stop().catch(() => {}); camera.cancelAll(); }
+function stopExtras() { audioDucker.dispose().catch(() => {}); monitor.stop(); connectivity.stop(); telegram.stop(); webhookServer.stop().catch(() => {}); camera.cancelAll(); }
 
 // Retired sign-ins (Claude from before Claude Code, the old ChatGPT, Kimi, Grok and Google ones) no longer work:
 // each is removed from auth.json, and said once.

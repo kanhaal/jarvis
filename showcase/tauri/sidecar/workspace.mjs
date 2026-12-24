@@ -108,9 +108,7 @@ export function createWorkspaceClient({
     loaded = true;
   }
 
-  async function call(action, params = {}) {
-    const url = await getUrl();
-    if (!url) throw new Error(SETUP_HELP);
+  async function callWithUrl(url, action, params = {}) {
     const uv = checkWorkspaceUrl(url);
     if (uv.level === BLOCK) throw new Error(`Blocked for safety: ${uv.reason}`);
     const fv = await guard(url);
@@ -136,11 +134,23 @@ export function createWorkspaceClient({
     return parsed.data;
   }
 
+  async function testUrl(raw) {
+    const trimmed = String(raw ?? '').trim();
+    return callWithUrl(trimmed, 'test', {});
+  }
+
+  async function call(action, params = {}) {
+    const url = await getUrl();
+    if (!url) throw new Error(SETUP_HELP);
+    return callWithUrl(url, action, params);
+  }
+
   return {
     init,
     configured: () => !!cachedUrl,
     getUrl,
     setUrl,
+    testUrl,
     clearUrl,
     call,
     formatResult: formatWorkspaceResult,
@@ -210,13 +220,12 @@ export function createWorkspaceTools({
           mask: true,
         }, ctx?.signal);
         if (!String(raw ?? '').trim()) throw new Error(`${userName} cancelled Google Workspace setup.`);
-        await client.setUrl(raw);
         try {
-          const res = await client.call('test');
+          const res = await client.testUrl(raw);
+          await client.setUrl(raw);
           return `Google Workspace connected. ${client.formatResult('test', res)}`;
         } catch (err) {
-          await client.clearUrl();
-          throw new Error(`Could not connect to Google Workspace (${err?.message || String(err)}). The URL was not saved.`);
+          throw new Error(`Could not connect to Google Workspace (${err?.message || String(err)}). Your previous setting was kept.`);
         }
       }
       if (action === 'disconnect') {

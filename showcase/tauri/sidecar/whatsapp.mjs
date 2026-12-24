@@ -112,6 +112,7 @@ export function createWhatsappClient({
 
   return {
     init,
+    ensureLoaded,
     cloudConfigured: () => !!(token && phoneId),
     setCloudConfig,
     clearCloudConfig,
@@ -140,6 +141,8 @@ export function createWhatsappTools({
     }),
     execute: async ({ action, to, message }, ctx) => {
       if (action === 'status') {
+        if (client.ensureLoaded) await client.ensureLoaded();
+        else if (client.init) await client.init();
         return `WhatsApp drafts (wa.me): ready. Cloud API direct send: ${client.cloudConfigured() ? 'configured' : 'not configured (use configure_cloud to enable)'}.`;
       }
       if (action === 'configure_cloud') {
@@ -188,6 +191,10 @@ export function createWhatsappTools({
         if (!phone) throw new Error(`${recipient} doesn't have a saved phone or WhatsApp number.`);
       }
 
+      if (action === 'send') {
+        if (client.ensureLoaded) await client.ensureLoaded();
+        else if (client.init) await client.init();
+      }
       if (action === 'send' && !client.cloudConfigured()) {
         throw new Error('WhatsApp Cloud API is not configured yet. Use action "draft" to open a pre-filled WhatsApp chat, or "configure_cloud" to enable direct sending.');
       }

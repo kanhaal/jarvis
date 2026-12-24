@@ -42,7 +42,7 @@ function doPost(e) {
       tasks_create: tasksCreate
     };
 
-    if (!handlers[action]) {
+    if (!Object.prototype.hasOwnProperty.call(handlers, action)) {
       return jsonResponse({ status: "error", error: "Unknown action: " + action });
     }
 
@@ -70,7 +70,8 @@ function gmailListUnread(params) {
   var max = Math.min(50, Math.max(1, Number(params.limit || 10)));
   var threads = GmailApp.search("is:unread", 0, max);
   return threads.map(function(t) {
-    var m = t.getMessages()[0];
+    var msgs = t.getMessages();
+    var m = msgs[msgs.length - 1];
     return {
       threadId: t.getId(),
       subject: m.getSubject(),
@@ -90,7 +91,8 @@ function gmailSearch(params) {
   var max = Math.min(50, Math.max(1, Number(params.limit || 10)));
   var threads = GmailApp.search(q, 0, max);
   return threads.map(function(t) {
-    var m = t.getMessages()[0];
+    var msgs = t.getMessages();
+    var m = msgs[msgs.length - 1];
     return {
       threadId: t.getId(),
       subject: m.getSubject(),
@@ -115,7 +117,8 @@ function gmailSummarize(params) {
 function gmailDetectUrgent() {
   var threads = GmailApp.search("is:unread (subject:urgent OR subject:asap OR \"high priority\")", 0, 20);
   return threads.map(function(t) {
-    var m = t.getMessages()[0];
+    var msgs = t.getMessages();
+    var m = msgs[msgs.length - 1];
     return {
       threadId: t.getId(),
       subject: m.getSubject(),
@@ -160,10 +163,15 @@ function calendarGetEvents(params) {
 
 function calendarCreateEvent(params) {
   var cal = CalendarApp.getDefaultCalendar();
+  var start = new Date(params.startTime);
+  var end = new Date(params.endTime);
+  if (isNaN(start.getTime()) || isNaN(end.getTime())) {
+    throw new Error("startTime and endTime must be valid dates");
+  }
   var event = cal.createEvent(
     params.title || "Untitled Event",
-    new Date(params.startTime),
-    new Date(params.endTime),
+    start,
+    end,
     {
       description: params.description || "",
       location: params.location || ""
@@ -220,7 +228,7 @@ function driveDeleteFile(params) {
 function sheetsRead(params) {
   if (!params.spreadsheetId) throw new Error("spreadsheetId is required");
   var ss = SpreadsheetApp.openById(params.spreadsheetId);
-  var sheet = ss.getSheetByName(params.sheetName || "Sheet1");
+  var sheet = params.sheetName ? ss.getSheetByName(params.sheetName) : ss.getSheets()[0];
   if (!sheet) throw new Error("Sheet not found");
   var range = params.range || sheet.getDataRange().getA1Notation();
   return sheet.getRange(range).getValues();
@@ -228,20 +236,21 @@ function sheetsRead(params) {
 
 function sheetsWrite(params) {
   if (!params.spreadsheetId) throw new Error("spreadsheetId is required");
+  if (!params.range || typeof params.range !== "string") throw new Error("range is required");
+  if (!Array.isArray(params.values) || !params.values.length) throw new Error("values must be a non-empty 2D array");
   var ss = SpreadsheetApp.openById(params.spreadsheetId);
-  var sheet = ss.getSheetByName(params.sheetName || "Sheet1");
+  var sheet = params.sheetName ? ss.getSheetByName(params.sheetName) : ss.getSheets()[0];
   if (!sheet) throw new Error("Sheet not found");
-  var values = params.values || [[]];
-  sheet.getRange(params.range).setValues(values);
+  sheet.getRange(params.range).setValues(params.values);
   return { written: true, range: params.range };
 }
 
 function sheetsAppend(params) {
   if (!params.spreadsheetId) throw new Error("spreadsheetId is required");
   var ss = SpreadsheetApp.openById(params.spreadsheetId);
-  var sheet = ss.getSheetByName(params.sheetName || "Sheet1");
+  var sheet = params.sheetName ? ss.getSheetByName(params.sheetName) : ss.getSheets()[0];
   if (!sheet) throw new Error("Sheet not found");
-  var rows = params.values || [];
+  var rows = Array.isArray(params.values) ? params.values : [];
   rows.forEach(function(row) { sheet.appendRow(row); });
   return { appended: true, rows: rows.length };
 }

@@ -165,7 +165,8 @@ export function createContacts({ dir } = {}) {
     let idx = all.findIndex((c) => String(c.id ?? '').toLowerCase() === k);
     if (idx >= 0) return idx;
     idx = all.findIndex((c) => String(c.name ?? '').trim().toLowerCase() === k);
-    return idx;
+    if (idx >= 0) return idx;
+    return all.findIndex((c) => Array.isArray(c.aliases) && c.aliases.some((a) => String(a ?? '').trim().toLowerCase() === k));
   };
 
   async function update(query, patch = {}) {

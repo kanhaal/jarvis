@@ -476,4 +476,62 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   assert.match(rust, /Some\("live_cancel"\) => Some\(json!\(\{ "type": "live_cancel" \}\)\)/, 'the shell passes live_cancel straight to the sidecar');
 }
 
+{ // Mid-speech reconnect (state: 'listening' with !turn) clears stale speechId so echoGate stops muting mic audio.
+  let t0 = 10_000;
+  const t = fakeTransport();
+  const call = createLiveCall({
+    makeBrain: async (emit) => createLiveBrain({ emit, connect: t.connect, key: 'k', tools: [], system: () => '' }),
+    ui: () => {}, send: () => {}, ask: async () => null, toClassic: () => {},
+    echoGate: true, echoTailMs: 0, now: () => t0,
+  });
+  await call.toggle();
+  await until(() => t.calls.length === 1);
+  const s = t.calls[0];
+  s.server({ sessionResumptionUpdate: { newHandle: 'h-eg', resumable: true } });
+  s.server({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: Buffer.alloc(640, 1).toString('base64') } }] } } });
+  s.server({ serverContent: { turnComplete: true } });
+  // Simulate mid-speech drop + reconnect before audioEnd: speechId cleared on listening when !turn.
+  s.server({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: Buffer.alloc(640, 1).toString('base64') } }] } } });
+  // Force audio turn id active while turn is null, then reconnect drops in and emits listening.
+  s.drop({ code: 1011, reason: 'drop' });
+  await until(() => t.calls.length === 2);
+  t0 += 1000; // past playEnd
+  const loud = Buffer.alloc(640, 20).toString('base64');
+  call.pcm(loud);
+  const sent = t.calls[1].sent.at(-1)?.realtime?.audio?.data;
+  assert.equal(sent, loud, 'echoGate forwards mic audio immediately after reconnect listening state');
+  call.hangUp('tap');
+}
+
+{ // Trailing inputTranscription while a reply turn is active does not emit live.heard.
+  const { t, call, uis } = setup();
+  await call.toggle();
+  await until(() => t.calls.length === 1);
+  const s = t.calls[0];
+  s.server({ serverContent: { outputTranscription: { text: 'Sure thing.' } } });
+  const before = uis.filter((m) => m.kind === 'live' && m.heard).length;
+  s.server({ serverContent: { inputTranscription: { text: 'trailing noise' } } });
+  const after = uis.filter((m) => m.kind === 'live' && m.heard).length;
+  assert.equal(after, before, 'trailing inputTranscription suppressed while turn is active');
+  call.hangUp('tap');
+}
+
+{ // anim callback receives both tool name and args.
+  const { z } = await import('zod');
+  const seen = [];
+  const t = fakeTransport();
+  const tools = [{ name: 'web_search', description: 'Search.', parameters: z.object({ query: z.string() }), execute: async () => 'ok' }];
+  const call = createLiveCall({
+    makeBrain: async (emit) => createLiveBrain({ emit, connect: t.connect, key: 'k', tools, system: () => '' }),
+    ui: () => {}, send: () => {}, ask: async () => null, toClassic: () => {},
+    anim: (name, args) => { seen.push([name, args]); return { tool: 'web', label: name }; },
+  });
+  await call.toggle();
+  await until(() => t.calls.length === 1);
+  t.calls[0].server({ toolCall: { functionCalls: [{ id: 'w1', name: 'web_search', args: { query: 'weather' } }] } });
+  await until(() => seen.length === 1);
+  assert.deepEqual(seen[0], ['web_search', { query: 'weather' }]);
+  call.hangUp('tap');
+}
+
 console.log('livecall tests passed');

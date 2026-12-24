@@ -79,16 +79,18 @@ pub(crate) fn start_voice(app: &AppHandle) {
         }
         // If it is still the wanted helper, it died on its own: retry a few times.
         let state = app.state::<Voice>();
-        let ours = {
+        let child = {
             let mut slot = state.0.lock().unwrap();
-            let ours = slot.as_ref().map(Child::id) == Some(pid);
-            if ours {
-                if let Some(mut c) = slot.take() {
-                    let _ = c.wait();
-                }
+            if slot.as_ref().map(Child::id) == Some(pid) {
+                slot.take()
+            } else {
+                None
             }
-            ours
         };
+        let ours = child.is_some();
+        if let Some(mut c) = child {
+            let _ = c.wait();
+        }
         if ours && state.1.fetch_add(1, Ordering::Relaxed) < 3 {
             thread::sleep(Duration::from_secs(1));
             let app2 = app.clone();
@@ -108,9 +110,11 @@ pub(crate) fn stop_voice(app: &AppHandle) {
 }
 
 pub(crate) fn to_voice(app: &AppHandle, msg: &Value) {
+    let mut line = msg.to_string();
+    line.push('\n');
     if let Some(child) = app.state::<Voice>().0.lock().unwrap().as_mut() {
         if let Some(stdin) = child.stdin.as_mut() {
-            let _ = writeln!(stdin, "{msg}");
+            let _ = stdin.write_all(line.as_bytes());
         }
     }
 }

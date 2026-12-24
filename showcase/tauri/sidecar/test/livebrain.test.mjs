@@ -259,4 +259,22 @@ for (const { skipAllow, answer, runs, asks } of [
   brain.stop();
 }
 
+{ // Cancelling a hung tool that ignores AbortSignal immediately clears it from running and restores quiet().
+  let finish;
+  const hung = { name: 'hung_tool', description: 'Hangs.', parameters: z.object({}), execute: () => new Promise((res) => { finish = res; }) };
+  const { t, brain } = setup({ tools: [hung] });
+  await brain.start();
+  const s = t.calls[0];
+  callTool(s, 'h1', 'hung_tool', {});
+  await until(() => finish);
+  s.server({ serverContent: { turnComplete: true } });
+  assert.equal(brain.quiet(), false, 'running hung tool makes quiet() false');
+  brain.news('Deferred note.');
+  assert.equal(s.sent.filter((m) => m.realtime?.text).length, 0);
+  s.server({ toolCallCancellation: { ids: ['h1'] } });
+  assert.equal(brain.quiet(), true, 'cancelled hung tool immediately clears running and restores quiet()');
+  assert.deepEqual(s.sent.filter((m) => m.realtime?.text).map((m) => m.realtime.text), ['Deferred note.'], 'flushes deferred news immediately');
+  brain.stop();
+}
+
 console.log('livebrain: ok');

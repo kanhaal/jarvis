@@ -78,6 +78,7 @@ jobs:
           fi
           echo "Version: $V"
           echo "version=$V" >> "$GITHUB_OUTPUT"
+          gh release view "v$V" >/dev/null 2>&1 || gh release create "v$V" --draft --title "Jarvis v$V" --generate-notes
 
   build:
     needs: version
@@ -125,8 +126,14 @@ jobs:
             showcase/tauri/src-tauri/hands-win -> target
           key: ${{ matrix.target }}
 
+      - name: Cache the Tauri CLI
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-tauri*
+          key: tauri-cli-2-${{ runner.os }}-${{ matrix.target }}
+
       - name: Install the Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
+        run: cargo tauri --version >/dev/null 2>&1 || cargo install tauri-cli --version "^2" --locked
 
       # Tauri's Linux build dependencies, ALSA for the voice helper, and patchelf with the GStreamer plugins the
       # AppImage bundles (bundleMediaFramework: spoken replies play through WebKit's GStreamer).
@@ -332,7 +339,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v${{ needs.version.outputs.version }}"
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "Jarvis $TAG" --generate-notes || true
+          gh release view "$TAG" >/dev/null 2>&1 || { echo "::error::Draft release $TAG was not created by version job"; exit 1; }
           shopt -s nullglob
           B=src-tauri/target/${{ matrix.target }}/release/bundle
           case "${{ matrix.target }}" in

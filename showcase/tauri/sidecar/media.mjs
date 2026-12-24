@@ -170,7 +170,7 @@ export function createMediaController({
     if (!hands) {
       throw new Error('Browser and YouTube shortcuts require the desktop hands helper. Use open or system media keys instead.');
     }
-    await hands('act', { target: 'front', steps: [{ do: 'key', key }] });
+    await hands('act', JSON.stringify({ steps: [{ do: 'key', key }] }));
     return `Pressed ${key} (${action.replace(/_/g, ' ')}).`;
   }
 

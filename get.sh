@@ -161,8 +161,25 @@ main() {
 
   say "Jarvis installer"
   say "-> downloading $url"
-  curl -fL --progress-bar "$url" -o "$tmp/$name" \
-    || die "download failed: $url. Check your internet connection, or that the release exists." 1
+  if ! curl -fL --progress-bar "$url" -o "$tmp/$name"; then
+    if [ -z "${JARVIS_URL:-}" ] && [ -z "$version" ]; then
+      local fallback
+      fallback="$(curl -fsSL "https://api.github.com/repos/$repo/releases?per_page=15" 2>/dev/null \
+        | tr ',' '\n' \
+        | grep -oE "https://github\.com/$repo/releases/download/[^\"/]+/$name" \
+        | head -n 1 || true)"
+      if [ -n "$fallback" ]; then
+        say "-> latest release has no $name; trying $fallback"
+        url="$fallback"
+        curl -fL --progress-bar "$url" -o "$tmp/$name" \
+          || die "download failed: $url. Check your internet connection, or that the release exists." 1
+      else
+        die "download failed: $url. Check your internet connection, or that the release exists." 1
+      fi
+    else
+      die "download failed: $url. Check your internet connection, or that the release exists." 1
+    fi
+  fi
 
   if [ "$os" = Darwin ]; then install_macos "$tmp/$name" "$tmp" "$open"
   else install_linux "$tmp/$name" "$open"

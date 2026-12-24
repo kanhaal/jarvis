@@ -15,7 +15,7 @@ const verdict = (level, reason = '') => ({ level, reason });
 const SECRET = [
   /(^|\/)\.ssh(\/|$)/, /(^|\/)\.gnupg(\/|$)/, /(^|\/)\.aws(\/|$)/, /(^|\/)\.azure(\/|$)/, /(^|\/)\.kube\/config$/,
   /(^|\/)\.docker\/config\.json$/, /(^|\/)\.netrc$/, /(^|\/)\.npmrc$/, /(^|\/)\.pypirc$/, /(^|\/)\.git-credentials$/,
-  /(^|\/)\.config\/gh(\/|$)/, /(^|\/)\.config\/gcloud(\/|$)/, /(^|\/)\.gg\/auth\.json$/, /(^|\/)Jarvis\/Data\/secrets\.json$/i, /(^|\/)\.tauri(\/|$)/,
+  /(^|\/)\.config\/gh(\/|$)/, /(^|\/)\.config\/gcloud(\/|$)/, /(^|\/)\.gg\/auth\.json$/, /(^|\/)Jarvis\/Data\/(secrets|webhooks)\.json$/i, /(^|\/)\.tauri(\/|$)/,
   /(^|\/)Library\/Keychains(\/|$)/, /(^|\/)Library\/Cookies(\/|$)/, /\/(Cookies|Login Data|Web Data)(-journal)?$/,
   /(^|\/)\.env(\.[\w-]+)?$/, /\.(pem|p12|pfx|key|keystore|jks)$/i, /(^|\/)id_(rsa|ed25519|ecdsa|dsa)(\.pub)?$/,
   /(^|\/)\.(bash|zsh|fish)_history$/, /(^|\/)\.zsh_sessions(\/|$)/,
@@ -98,12 +98,16 @@ export function redactArgs(name, args = {}) {
   if (name === 'schedule_job') return { ...args, brief: len(args.brief) };
   if (name === 'google_workspace') {
     const out = { ...args };
-    for (const k of ['body', 'replyText', 'content', 'description', 'values']) {
+    for (const k of ['body', 'replyText', 'content', 'description', 'values', 'notes', 'cc', 'bcc']) {
       if (k in out && out[k] !== undefined) out[k] = len(typeof out[k] === 'string' ? out[k] : JSON.stringify(out[k]));
     }
     return out;
   }
-  if (name === 'send_whatsapp') return { ...args, message: len(args.message) };
+  if (name === 'send_whatsapp') {
+    const out = { ...args, message: len(args.message) };
+    if (out.to !== undefined && normalizePhone(out.to)) out.to = len(out.to);
+    return out;
+  }
   if (name === 'contacts') {
     const out = { ...args };
     for (const k of ['phone', 'email', 'whatsapp', 'telegram', 'notes']) {
@@ -111,8 +115,14 @@ export function redactArgs(name, args = {}) {
     }
     return out;
   }
+  if (name === 'manage_webhook') {
+    return args.url !== undefined ? { ...args, url: len(args.url) } : args;
+  }
   if (name === 'trigger_webhook') {
-    return args.payload !== undefined ? { ...args, payload: len(typeof args.payload === 'string' ? args.payload : JSON.stringify(args.payload)) } : args;
+    const out = { ...args };
+    if (out.payload !== undefined) out.payload = len(typeof out.payload === 'string' ? out.payload : JSON.stringify(out.payload));
+    if (out.command !== undefined) out.command = len(out.command);
+    return out;
   }
   return args;
 }
@@ -493,12 +503,12 @@ export function checkOpen(target, home, { executable = false } = {}) {
   const t = String(target ?? '').trim();
   if (!t) return verdict(BLOCK, 'Nothing to open.');
   const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(t)?.[1]?.toLowerCase();
-  if (scheme && !/^[a-z]:\\/i.test(t)) {
+  if (scheme && !/^[a-z]:[\\/]/i.test(t)) {
     if (scheme === 'http' || scheme === 'https' || scheme === 'mailto') return verdict(SAFE);
     if (scheme === 'ms-settings') return verdict(SAFE); // a page of Windows Settings, nothing that runs (#81)
     return verdict(BLOCK, `I only open web and mail links, not ${scheme}: links.`);
   }
-  if (/^[~/.]/.test(t) || /^[a-z]:\\/i.test(t)) {
+  if (/^[~/.]/.test(t) || /^[a-z]:[\\/]/i.test(t)) {
     const abs = norm(t, home);
     const r = checkRead(abs, home);
     if (r.level === BLOCK) return verdict(BLOCK, r.reason);
@@ -765,7 +775,7 @@ export function checkWorkflow({ name, steps = [] } = {}, home) {
       const v = checkOpen(target, home);
       if (v.level !== SAFE) return verdict(BLOCK, v.reason || `"${target}" isn't allowed.`);
     } else if (kind === 'folder') {
-      if (!/^(?:~|\/|[a-z]:\\)/i.test(target)) return verdict(BLOCK, 'Folder steps must use a full path (starting with ~, /, or a drive letter).');
+      if (!/^(?:~|\/|[a-z]:[\\/])/i.test(target)) return verdict(BLOCK, 'Folder steps must use a full path (starting with ~, /, or a drive letter).');
       const v = checkOpen(target, home);
       if (v.level !== SAFE) return verdict(BLOCK, v.reason || `"${target}" isn't allowed.`);
     } else {
@@ -798,7 +808,19 @@ export const WORKSPACE_ACTIONS = {
 };
 
 const WORKSPACE_PATH_RE = /^\/(?:a\/macros\/[^/]+\/(?:s|macros\/s)|macros\/s)\/[a-zA-Z0-9_-]+\/exec$/;
-const EMAIL_RE = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+/;
+const EMAIL_RE = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
+
+function parseRecipients(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return [];
+  if (/[\x00-\x1f\x7f;]/.test(s)) return null;
+  const parts = s.split(',').map((p) => p.trim()).filter(Boolean);
+  if (!parts.length) return null;
+  for (const addr of parts) {
+    if (!EMAIL_RE.test(addr)) return null;
+  }
+  return parts;
+}
 
 /** Google Apps Script Web App URL check: must be https://script.google.com/macros/s/.../exec (or domain /a/macros/.../exec) with no credentials. */
 export function checkWorkspaceUrl(url) {
@@ -813,17 +835,23 @@ export function checkWorkspaceUrl(url) {
 }
 
 /** Google Workspace action safety check: SAFE, ASK (with always flag), or BLOCK. */
-export function checkWorkspaceAction({ action, to, subject, threadId, docId, fileId, targetFolderId, spreadsheetId, title, startTime, endTime } = {}) {
+export function checkWorkspaceAction({ action, to, cc, bcc, subject, threadId, docId, fileId, targetFolderId, spreadsheetId, title, startTime, endTime } = {}) {
   const act = String(action ?? '').trim();
   const known = WORKSPACE_ACTIONS.safe.has(act) || WORKSPACE_ACTIONS.ask.has(act) || WORKSPACE_ACTIONS.alwaysAsk.has(act);
   if (!act || !known) return verdict(BLOCK, 'Unknown Google Workspace action.');
   if (act === 'gmail_send') {
-    const dest = String(to ?? '').trim();
-    if (!dest || /[\x00-\x1f\x7f]/.test(dest) || !EMAIL_RE.test(dest)) {
-      return verdict(BLOCK, 'A valid recipient email address is required.');
-    }
+    const toList = parseRecipients(to);
+    if (!toList || !toList.length) return verdict(BLOCK, 'A valid recipient email address is required.');
+    const ccList = parseRecipients(cc);
+    if (ccList === null) return verdict(BLOCK, 'Invalid CC email address.');
+    const bccList = parseRecipients(bcc);
+    if (bccList === null) return verdict(BLOCK, 'Invalid BCC email address.');
+    const extra = [
+      ccList.length ? `CC: ${ccList.join(', ')}` : '',
+      bccList.length ? `BCC: ${bccList.join(', ')}` : '',
+    ].filter(Boolean).join(', ');
     const subj = String(subject || '(No subject)').trim().slice(0, 80);
-    return { ...verdict(ASK, `Send an email to ${dest.slice(0, 80)} (subject: "${subj}")?`), always: true };
+    return { ...verdict(ASK, `Send an email to ${toList.join(', ')}${extra ? ` (${extra})` : ''} (subject: "${subj}")?`), always: true };
   }
   if (act === 'gmail_draft_reply') {
     if (!String(threadId ?? '').trim()) return verdict(BLOCK, 'threadId is required to draft a reply.');

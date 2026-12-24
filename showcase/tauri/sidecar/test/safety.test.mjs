@@ -749,6 +749,10 @@ console.log('safety loophole tests: passed');
     [{ action: 'tasks_create', title: 'Buy milk' }, ASK],
     [{ action: 'tasks_create' }, BLOCK],
     [{ action: 'gmail_send', to: 'alice@example.com', subject: 'Hello' }, ASK],
+    [{ action: 'gmail_send', to: 'alice@example.com, bob@example.com', subject: 'Team' }, ASK],
+    [{ action: 'gmail_send', to: 'alice@example.com, bad-addr' }, BLOCK],
+    [{ action: 'gmail_send', to: 'alice@example.com', bcc: 'not-an-email' }, BLOCK],
+    [{ action: 'gmail_send', to: 'alice@example.com; evil@x.com' }, BLOCK],
     [{ action: 'gmail_send', to: 'not-an-email' }, BLOCK],
     [{ action: 'gmail_send', to: 'alice@example.com\nbcc:evil@x.com' }, BLOCK],
     [{ action: 'drive_delete_file', fileId: 'f1' }, ASK],
@@ -756,17 +760,28 @@ console.log('safety loophole tests: passed');
     [{ action: 'bogus_ws' }, BLOCK],
     [{}, BLOCK],
   ]);
-  assert.equal(checkWorkspaceAction({ action: 'gmail_send', to: 'alice@example.com' }).always, true);
+  const sendWithBcc = checkWorkspaceAction({ action: 'gmail_send', to: 'alice@example.com', cc: 'bob@example.com', bcc: 'audit@example.com', subject: 'Report' });
+  assert.equal(sendWithBcc.always, true);
+  assert.match(sendWithBcc.reason, /CC: bob@example\.com/);
+  assert.match(sendWithBcc.reason, /BCC: audit@example\.com/);
   assert.equal(checkWorkspaceAction({ action: 'drive_delete_file', fileId: 'f1' }).always, true);
   assert.equal(checkWorkspaceAction({ action: 'calendar_create_event', title: 'Sync', startTime: 'a', endTime: 'b' }).always, false);
   assert.equal(checkWorkspaceAction({ action: 'gmail_draft_reply', threadId: 't1' }).always, false);
-  const red = redactArgs('google_workspace', { action: 'gmail_send', to: 'a@b.com', body: 'secret body', replyText: 'rep', content: 'doc', description: 'desc', values: [['x', 'y']] });
+  assert.equal(checkOpen('C:/Users/ken/Documents/notes.txt', 'C:\\Users\\ken').level, SAFE, 'Windows forward-slash path allowed in checkOpen');
+  assert.equal(checkWorkflow({ name: 'win', steps: [{ kind: 'folder', target: 'C:/Users/ken/Documents' }] }, 'C:\\Users\\ken').level, SAFE, 'Windows forward-slash path allowed in checkWorkflow');
+  assert.equal(checkRead(`${HOME}/Jarvis/Data/webhooks.json`, HOME).level, BLOCK, 'webhooks.json is secret');
+  const red = redactArgs('google_workspace', { action: 'gmail_send', to: 'a@b.com', cc: 'c@b.com', bcc: 'd@b.com', notes: 'priv', body: 'secret body', replyText: 'rep', content: 'doc', description: 'desc', values: [['x', 'y']] });
   assert.equal(red.body, '[11 chars]');
   assert.equal(red.replyText, '[3 chars]');
   assert.equal(red.content, '[3 chars]');
   assert.equal(red.description, '[4 chars]');
   assert.equal(red.values, '[11 chars]');
+  assert.equal(red.notes, '[4 chars]');
+  assert.equal(red.cc, '[7 chars]');
+  assert.equal(red.bcc, '[7 chars]');
   assert.equal(red.action, 'gmail_send');
+  const mwRed = redactArgs('manage_webhook', { action: 'save', name: 'slack', url: 'https://hooks.slack.com/services/SECRET' });
+  assert.equal(mwRed.url, '[39 chars]');
   if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
   console.log('safety (google workspace) tests: passed');
 }

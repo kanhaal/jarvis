@@ -107,13 +107,30 @@ pub(crate) fn update(app: &AppHandle, install: bool) {
             }
             Ok(Some(u)) => {
                 status("downloading", json!({ "version": u.version }));
-                match u.download_and_install(|_, _| {}, || {}).await {
+                let app_stop = app.clone();
+                let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let stopped_cb = stopped.clone();
+                let before_install = move || {
+                    stopped_cb.store(true, std::sync::atomic::Ordering::SeqCst);
+                    crate::sidecar::QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
+                    crate::voice::stop_voice(&app_stop);
+                    *app_stop.state::<crate::Sidecar>().0.lock().unwrap() = None;
+                    thread::sleep(Duration::from_millis(400));
+                };
+                match u.download_and_install(|_, _| {}, before_install).await {
                     Ok(()) => {
                         status("installed", json!({ "version": u.version }));
                         tokio_sleep(Duration::from_millis(1500)).await;
                         app.restart();
                     }
-                    Err(e) => status("error", json!({ "error": e.to_string() })),
+                    Err(e) => {
+                        if stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                            crate::sidecar::QUITTING.store(false, std::sync::atomic::Ordering::SeqCst);
+                            let app_r = app.clone();
+                            let _ = app.run_on_main_thread(move || crate::sidecar::spawn_sidecar(&app_r));
+                        }
+                        status("error", json!({ "error": e.to_string() }));
+                    }
                 }
             }
             Err(e) => status("error", json!({ "error": e.to_string() })),

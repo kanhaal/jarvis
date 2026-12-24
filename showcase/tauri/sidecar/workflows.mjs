@@ -81,15 +81,15 @@ export function createWorkflows({ dir, home, openTarget, secondBrainDir = () => 
   async function remove(name) {
     const k = keyOf(name);
     const custom = loadCustom();
-    if (!(k in custom)) {
-      if (k in BUILTIN_WORKFLOWS) {
+    if (!Object.hasOwn(custom, k)) {
+      if (Object.hasOwn(BUILTIN_WORKFLOWS, k)) {
         throw new Error(`"${BUILTIN_WORKFLOWS[k].name}" is a built-in workflow and can't be deleted.`);
       }
       throw new Error(`No custom workflow named "${name}".`);
     }
     delete custom[k];
     await writeJson(file, custom);
-    return k in BUILTIN_WORKFLOWS
+    return Object.hasOwn(BUILTIN_WORKFLOWS, k)
       ? `Reset "${BUILTIN_WORKFLOWS[k].name}" back to the built-in default.`
       : `Deleted workflow "${name}".`;
   }

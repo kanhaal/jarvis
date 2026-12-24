@@ -15,11 +15,13 @@ rm -rf dist && mkdir -p dist/node_modules
 # external and are copied below. linkedom is also bundled, because web_search imports it directly.
 WEB_EXT=(--external:@mozilla/readability --external:turndown --external:turndown-plugin-gfm --external:unpdf)
 "$ES" sidekick.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/sidekick.mjs \
+  --minify-syntax --minify-whitespace \
   --external:@huggingface/transformers --external:ogg-opus-decoder "${WEB_EXT[@]}" \
   --banner:js="import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" \
   --log-level=warning
 # Each background agent runs in its own process (agents.mjs forks it from the same folder).
 "$ES" agentrun.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/agentrun.mjs \
+  --minify-syntax --minify-whitespace \
   --external:@huggingface/transformers --external:ogg-opus-decoder "${WEB_EXT[@]}" \
   --banner:js="import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" \
   --log-level=warning
@@ -29,14 +31,17 @@ node rebrand.mjs dist/sidekick.mjs dist/agentrun.mjs
 # One that's missing only costs web_fetch its Markdown: it falls back to plain text.
 node - linkedom @mozilla/readability turndown turndown-plugin-gfm unpdf <<'EOF'
 const fs = require('node:fs'), path = require('node:path');
-const done = new Set();
+const copied = new Set(), visited = new Set();
 function copy(name, from) {
   for (let dir = from; ; dir = path.dirname(dir)) {
     const src = path.join(dir, 'node_modules', name);
     if (fs.existsSync(path.join(src, 'package.json'))) {
-      if (dir !== process.cwd() || done.has(name)) return; // nested ones travel with their parent
-      done.add(name);
-      fs.cpSync(src, path.join('dist/node_modules', name), { recursive: true, dereference: true });
+      if (visited.has(src)) return;
+      visited.add(src);
+      if (dir === process.cwd() && !copied.has(name)) {
+        copied.add(name);
+        fs.cpSync(src, path.join('dist/node_modules', name), { recursive: true, dereference: true });
+      }
       const pkg = JSON.parse(fs.readFileSync(path.join(src, 'package.json'), 'utf8'));
       for (const dep of Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies })) copy(dep, src);
       return;

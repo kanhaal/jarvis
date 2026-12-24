@@ -62,10 +62,16 @@ try {
   await assert.rejects(rag.indexDirs([home]), /Blocked for safety/);
   await assert.rejects(rag.indexDirs([path.join(home, '.ssh')]), /Blocked for safety/);
 
-  // Initial index: skips .env, indexes md/txt/json/pdf.
+  // User folder named "Data" is indexed (only resolved DATA_DIR is skipped).
+  const userDataDir = path.join(docs, 'Data');
+  fs.mkdirSync(userDataDir, { recursive: true });
+  fs.writeFileSync(path.join(userDataDir, 'research.txt'), 'Quantum ledger benchmarks from 2026.\n');
+
+  // Initial index: skips .env, indexes md/txt/json/pdf + Data/research.txt.
   const first = await rag.indexDirs([docs]);
-  assert.equal(first.indexed, 4);
+  assert.equal(first.indexed, 5);
   assert.equal(rag.search('secret_should_never_be_indexed').length, 0, '.env file was never indexed');
+  assert.equal(rag.search('quantum ledger')[0].relPath, path.join('Data', 'research.txt'));
 
   // Search PDF page citation and markdown hit.
   const pdfHits = rag.search('calibration torque');
@@ -74,10 +80,14 @@ try {
   const mdOut = await searchTool.execute({ query: 'offline BM25 document indexing' });
   assert.match(mdOut, /roadmap\.md/);
 
-  // Incremental re-index: unchanged files skipped.
+  // Incremental re-index: unchanged files skipped and doc-index.json is not rewritten.
+  const indexPath = path.join(data, 'doc-index.json');
+  const beforeMtime = fs.statSync(indexPath).mtimeMs;
+  await new Promise((r) => setTimeout(r, 20));
   const second = await rag.indexDirs([docs]);
   assert.equal(second.indexed, 0);
-  assert.equal(second.unchanged, 4);
+  assert.equal(second.unchanged, 5);
+  assert.equal(fs.statSync(indexPath).mtimeMs, beforeMtime, 'unchanged re-index skips disk write');
 
   // Modified file re-indexed; deleted file pruned.
   const notePath = path.join(docs, 'notes.txt');
@@ -89,7 +99,7 @@ try {
   assert.equal(rag.search('saffron cardamom')[0].relPath, 'notes.txt');
   assert.equal(rag.search('theme dark').length, 0);
 
-  assert.match(await indexTool.execute({}), /Total: 3 files/);
+  assert.match(await indexTool.execute({}), /Total: 4 files/);
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

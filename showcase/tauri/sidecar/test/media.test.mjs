@@ -95,13 +95,13 @@ const hasFormat = (node) => {
   await assert.rejects(tool.execute({ action: 'browser_new_tab' }), /Allow actions is off/);
   allow = true;
   await tool.execute({ action: 'browser_new_tab' });
-  assert.deepEqual(handCalls[0], { cmd: 'act', arg: { target: 'front', steps: [{ do: 'key', key: 'ctrl+t' }] } });
+  assert.deepEqual(handCalls[0], { cmd: 'act', arg: JSON.stringify({ steps: [{ do: 'key', key: 'ctrl+t' }] }) });
   await assert.rejects(tool.execute({ action: 'browser_close_tab' }), /Alex said no/);
   assert.equal(asks, 1);
   answer = 'yes';
   await tool.execute({ action: 'browser_close_tab' });
   assert.equal(asks, 2);
-  assert.deepEqual(handCalls[1], { cmd: 'act', arg: { target: 'front', steps: [{ do: 'key', key: 'ctrl+w' }] } });
+  assert.deepEqual(handCalls[1], { cmd: 'act', arg: JSON.stringify({ steps: [{ do: 'key', key: 'ctrl+w' }] }) });
 }
 
 console.log('media tests: passed');

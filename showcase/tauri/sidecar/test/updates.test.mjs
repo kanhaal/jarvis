@@ -87,4 +87,30 @@ function make({ linux = false } = {}) {
   assert.match(h.said.at(-1).text, /opened the download page/);
 }
 
+{ // Background check(false) during manual check(true) doesn't clobber state.manual or resend, and is ignored while installing.
+  const h = make();
+  h.u.check(true);
+  h.u.check(false);
+  assert.equal(h.sent.length, 1, 'second background check does not resend while manual check is in flight');
+  assert.equal(h.u.state.manual, true, 'manual flag is preserved');
+  h.u.onStatus({ state: 'none' });
+  assert.match(h.said.at(-1).text, /up to date/, 'manual up-to-date message still fires');
+
+  h.u.onStatus({ state: 'available', version: '0.2.15', page: false });
+  h.u.install();
+  assert.equal(h.u.state.installing, true);
+  h.sent.length = 0;
+  h.u.check(false);
+  assert.equal(h.sent.length, 0, 'background check ignored while installing');
+
+  // 'none' and 'available' reset a stale installing flag.
+  h.u.onStatus({ state: 'none' });
+  assert.equal(h.u.state.installing, false, 'none clears installing');
+  h.u.onStatus({ state: 'available', version: '0.2.15', page: false });
+  h.u.install();
+  assert.equal(h.u.state.installing, true);
+  h.u.onStatus({ state: 'available', version: '0.2.16', page: false });
+  assert.equal(h.u.state.installing, false, 'available clears installing');
+}
+
 console.log('updates tests: passed');

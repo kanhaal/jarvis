@@ -14,7 +14,7 @@ const BUSY = /overloaded|\b529\b|\b503\b|service unavailable|at capacity|capacit
 // Not a limit, but the platform can't be used right now.
 const AUTH = /\b40[13]\b|unauthori[sz]ed|forbidden|invalid[_ ](?:x-)?api[_ -]?key|authentication|not signed in|signed out|token (?:has )?expired|expired token|permission denied/i;
 const MISSING = /\b404\b|model[_ ]not[_ ]found|does not exist|no such model|unknown model|unsupported model|not (?:available|supported) (?:on|for|with) (?:your|this)|no longer (?:available|supported)/i;
-const DOWN = /ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ECONNRESET|EAI_AGAIN|fetch failed|network error|socket hang up|\b50[024]\b|bad gateway|gateway time-?out|internal server error/i;
+const DOWN = /ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ECONNRESET|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|\boffline\b|fetch failed|network error|socket hang up|\b50[024]\b|bad gateway|gateway time-?out|internal server error/i;
 
 // Each error in the chain as text, with the fields that carry the news (status, code…).
 function textOf(err) {
@@ -92,6 +92,7 @@ export function createLimits({ now = () => Date.now() } = {}) {
     until(key) { live(); return until.get(key) ?? null; },
     kind(key) { live(); return kinds.get(key) ?? null; },
     clear(key) { until.delete(key); kinds.delete(key); },
+    clearKind(kind) { for (const [k, v] of kinds) if (v === kind) { until.delete(k); kinds.delete(k); } },
     list() { live(); return [...until].map(([key, ms]) => ({ key, until: ms, kind: kinds.get(key) })); },
     /** { until, kind } for a pick ({ provider, spec }) that's unavailable (its model first, else its platform), or null. */
     infoFor(p) { live(); const key = until.has(p.spec) ? p.spec : until.has(p.provider) ? p.provider : null; return key ? { key, until: until.get(key), kind: kinds.get(key) } : null; },

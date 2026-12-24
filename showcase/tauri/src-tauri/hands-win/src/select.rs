@@ -67,9 +67,6 @@ impl Snap {
         for d in &dirty {
             self.paint(*d, sel);
         }
-        if let Some(s) = sel {
-            self.paint(grow(s), sel);
-        }
         self.prev = sel;
         for d in dirty {
             let _ = unsafe { InvalidateRect(Some(hwnd), Some(&d), false) };
@@ -212,11 +209,18 @@ pub fn select(file: &str) -> Result<Option<[u32; 2]>, String> {
         SelectObject(mem, old);
         let _ = DeleteObject(bmp.into());
         let _ = DeleteDC(mem);
-        let Some(Some(r)) = snap.done else { return Ok(None) };
-        let (w, h) = ((r.right - r.left) as usize, (r.bottom - r.top) as usize);
+        let Some(Some(raw)) = snap.done else { return Ok(None) };
+        let left = raw.left.clamp(0, vw);
+        let top = raw.top.clamp(0, vh);
+        let right = raw.right.clamp(left, vw);
+        let bottom = raw.bottom.clamp(top, vh);
+        if right - left < 4 || bottom - top < 4 {
+            return Ok(None);
+        }
+        let (w, h) = ((right - left) as usize, (bottom - top) as usize);
         let mut rgba = Vec::with_capacity(w * h * 4);
-        for y in r.top..r.bottom {
-            let i = ((y * vw + r.left) * 4) as usize;
+        for y in top..bottom {
+            let i = ((y * vw + left) * 4) as usize;
             rgba.extend_from_slice(&snap.full[i..i + w * 4]);
         }
         for p in rgba.chunks_exact_mut(4) {

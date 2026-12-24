@@ -70,6 +70,10 @@ export function createLive({
     if (audioOut) emit({ type: 'audioEnd', id: `live-${turn}` });
     heard = said = ''; audioOut = false; turn++; userTurn = true;
   };
+  const resetInFlight = () => {
+    if (audioOut) emit({ type: 'audioEnd', id: `live-${turn}` });
+    heard = said = ''; audioOut = false; turn++; userTurn = true;
+  };
 
   const config = () => ({
     responseModalities: ['AUDIO'],
@@ -104,8 +108,9 @@ export function createLive({
     const c = m.serverContent;
     if (!c) return;
     if (c.interrupted) {
+      if (heard) emit({ type: 'caption', who: 'user', text: heard, done: true });
       emit({ type: 'interrupted' });
-      audioOut = false; said = ''; turn++;
+      heard = ''; audioOut = false; said = ''; turn++; userTurn = true;
       setState('listening');
     }
     if (c.inputTranscription?.text) {
@@ -135,8 +140,9 @@ export function createLive({
     open(true);
   }
 
-  async function connectNow(g) {
+  async function connectNow(g, resuming = false) {
     let ready = false; // until connect() returns, a failure comes back as its error, not as a close
+    let earlyClose = null;
     const k = val(key);
     if (!k) return fail('key', 'No Gemini key: add one on the keys card');
     let timer = null, timedOut = false;
@@ -147,7 +153,11 @@ export function createLive({
         callbacks: {
           onmessage: (m) => { if (g === gen && !stopped) onMessage(m); },
           onerror: () => {}, // a close always follows; that's where it's handled
-          onclose: (e) => { if (ready && g === gen && !stopped) onClose(e); },
+          onclose: (e) => {
+            if (g !== gen || stopped) return;
+            if (ready) onClose(e);
+            else earlyClose = e ?? {};
+          },
         },
       }));
       pending.then((late) => { if (timedOut) { try { late?.close(); } catch {} } }, () => {});
@@ -161,10 +171,13 @@ export function createLive({
         : await pending;
       if (g !== gen || stopped) { try { s.close(); } catch {} return; }
       session = s; ready = true;
+      if (earlyClose) { onClose(earlyClose); return; }
       setState('listening');
     } catch (err) {
       if (g !== gen || stopped) return;
-      fail(reasonFor(err?.message) ?? 'network', err?.message);
+      const why = reasonFor(err?.message);
+      if (resuming && handle && !why) { open(true); return; }
+      fail(why ?? 'network', err?.message);
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -177,15 +190,16 @@ export function createLive({
     const g = ++gen, old = session;
     session = null;
     try { old?.close(); } catch {}
-    if (!resuming) setState('connecting');
+    if (resuming) resetInFlight();
+    else setState('connecting');
     if (resuming && !immediate) {
       const delay = typeof retryDelayMs === 'function' ? retryDelayMs(tries) : Number(retryDelayMs) || 0;
       if (delay > 0) {
-        retryTimer = setTimeout(() => { retryTimer = null; if (!stopped && g === gen) connectNow(g); }, delay);
+        retryTimer = setTimeout(() => { retryTimer = null; if (!stopped && g === gen) connectNow(g, resuming); }, delay);
         return;
       }
     }
-    await connectNow(g);
+    await connectNow(g, resuming);
   }
 
   const send = (fn, m) => { if (session && !stopped) session[fn](m); };

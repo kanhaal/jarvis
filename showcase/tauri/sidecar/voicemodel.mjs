@@ -49,7 +49,7 @@ const fail = (code, message) => Object.assign(new Error(message), { code });
  * onProgress({ done, total }) runs often; throttle it in the caller.
  * Errors carry a code: 'disk' (not enough space), 'checksum', 'network' or 'aborted'.
  */
-export async function downloadModel(dir, { model = MODEL, onProgress = () => {}, signal, fetchImpl = fetch, retries = 4, retryDelay = 2000 } = {}) {
+export async function downloadModel(dir, { model = MODEL, onProgress = () => {}, signal, fetchImpl = fetch, retries = 4, retryDelay = 2000, stallMs = 30_000 } = {}) {
   await fs.mkdir(dir, { recursive: true });
   const total = totalBytes(model);
   const have = async (f) => {
@@ -79,9 +79,21 @@ export async function downloadModel(dir, { model = MODEL, onProgress = () => {},
       let start = 0;
       try { start = (await fs.stat(part)).size; } catch {}
       if (start > f.size) { await fs.rm(part, { force: true }); done -= start; start = 0; }
+      const ac = new AbortController();
+      let stalled = false;
+      let stallTimer = null;
+      const bump = () => {
+        if (!stallMs || stallMs <= 0) return;
+        clearTimeout(stallTimer);
+        stallTimer = setTimeout(() => { stalled = true; ac.abort(); }, stallMs);
+        stallTimer.unref?.();
+      };
+      const onOuterAbort = () => ac.abort();
+      if (signal) signal.addEventListener('abort', onOuterAbort, { once: true });
       try {
         if (start < f.size) {
-          const res = await fetchImpl(model.base + f.name, { headers: start ? { Range: `bytes=${start}-` } : {}, signal, redirect: 'follow' });
+          bump();
+          const res = await fetchImpl(model.base + f.name, { headers: start ? { Range: `bytes=${start}-` } : {}, signal: ac.signal, redirect: 'follow' });
           // 206: resuming. 200: the server sent it all, so start over. 416: what's there is already complete or wrong.
           if (res.status === 416) { await fs.rm(part, { force: true }); done -= start; onProgress({ done, total }); throw fail('network', 'Range not satisfiable'); }
           if (!res.ok || !res.body) throw fail('network', `HTTP ${res.status}`);
@@ -90,9 +102,10 @@ export async function downloadModel(dir, { model = MODEL, onProgress = () => {},
           // Each chunk is written before the next is read, so a dropped connection keeps everything that arrived.
           const fh = await fs.open(part, resumed ? 'a' : 'w');
           try {
-            for await (const chunk of res.body) { await fh.write(chunk); done += chunk.length; onProgress({ done, total }); }
+            for await (const chunk of res.body) { bump(); await fh.write(chunk); done += chunk.length; onProgress({ done, total }); }
           } finally { await fh.close(); }
         }
+        clearTimeout(stallTimer);
         if ((await fs.stat(part)).size !== f.size) throw fail('network', 'Download ended early');
         if (await sha256(part) !== f.sha256) {
           await fs.rm(part, { force: true });
@@ -102,9 +115,13 @@ export async function downloadModel(dir, { model = MODEL, onProgress = () => {},
         await fs.rename(part, final);
         break;
       } catch (e) {
-        if (signal?.aborted || e.name === 'AbortError') throw fail('aborted', 'Download stopped.');
-        if (attempt >= retries) throw e.code === 'checksum' ? e : fail('network', `Couldn't download the voice model (${e.message}).`);
+        if (signal?.aborted) throw fail('aborted', 'Download stopped.');
+        if (!stalled && e.name === 'AbortError') throw fail('aborted', 'Download stopped.');
+        if (attempt >= retries) throw e.code === 'checksum' ? e : fail('network', `Couldn't download the voice model (${stalled ? 'download stalled' : e.message}).`);
         await new Promise((r) => setTimeout(r, retryDelay * (attempt + 1)));
+      } finally {
+        clearTimeout(stallTimer);
+        if (signal) signal.removeEventListener('abort', onOuterAbort);
       }
     }
   }

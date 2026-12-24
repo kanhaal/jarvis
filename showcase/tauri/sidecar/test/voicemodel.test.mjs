@@ -12,7 +12,7 @@ process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const A = Buffer.alloc(300_000, 7), B = Buffer.from('hello vocab\n');
 const files = { 'enc.onnx': A, 'vocab.txt': B };
-let requests = [], cutAfter = null, corrupt = false;
+let requests = [], cutAfter = null, stallAfter = null, corrupt = false;
 const server = http.createServer((req, res) => {
   const body = files[req.url.slice(1)];
   requests.push({ url: req.url, range: req.headers.range });
@@ -20,6 +20,7 @@ const server = http.createServer((req, res) => {
   const from = Number(/bytes=(\d+)-/.exec(req.headers.range ?? '')?.[1] ?? 0);
   const slice = body.subarray(from);
   res.writeHead(from ? 206 : 200, { 'content-length': slice.length });
+  if (stallAfter != null) { res.write(slice.subarray(0, stallAfter)); stallAfter = null; const t = setTimeout(() => res.destroy(), 5000); req.on('close', () => clearTimeout(t)); return; }
   if (cutAfter != null) { res.write(slice.subarray(0, cutAfter), () => setTimeout(() => res.destroy(), 30)); cutAfter = null; return; }
   res.end(corrupt ? Buffer.alloc(slice.length, 1) : slice);
 });
@@ -77,6 +78,15 @@ assert.equal(isReady(dir2, model), false);
 const ac = new AbortController(); ac.abort();
 await assert.rejects(downloadModel(path.join(TMP, 'd'), { ...opts, signal: ac.signal }), (e) => e.code === 'aborted');
 await assert.rejects(downloadModel(path.join(TMP, 'e'), { ...opts, model: { ...model, files: [{ name: 'missing.bin', size: 5, sha256: 'x' }] }, retries: 1 }), (e) => e.code === 'network');
+
+// A stalled response stream aborts after stallMs, retries via Range, and completes cleanly.
+const dir4 = path.join(TMP, 'f');
+requests = [];
+stallAfter = 80_000;
+await downloadModel(dir4, { ...opts, stallMs: 80 });
+assert.equal(isReady(dir4, model), true);
+assert.deepEqual(fs.readFileSync(path.join(dir4, 'enc.onnx')), A);
+assert.ok(requests.some((r) => r.url === '/enc.onnx' && r.range === 'bytes=80000-'), 'stalled stream resumed via Range');
 
 server.close();
 console.log('voice model download tests: passed');

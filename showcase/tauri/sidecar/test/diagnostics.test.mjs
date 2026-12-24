@@ -12,6 +12,9 @@ assert.equal(r('sk-proj-abcdefghijklmnop1234'), '<key>');
 assert.equal(r('xai-abcdefghijklmnopqrstu'), '<key>');
 assert.equal(r('AIzaSyA1234567890abcdefghijklmnopqrs'), '<key>');
 assert.equal(r('ghp_abcdefghijklmnopqrstuvwxyz'), '<key>');
+assert.equal(r('https://api.telegram.org/bot123456789:AAHbcdefghij_klmnop-qrstuvwxyz0123/getMe'), 'https://api.telegram.org/<token>/getMe');
+assert.equal(r('https://script.google.com/macros/s/AKfycbx1234567890abcdef_ghij/exec'), '<apps-script-url>');
+assert.equal(r('EAAGm0PX4ZCpsBAZBv9f1234567890'), '<token>');
 assert.equal(r('Authorization: Bearer abc.def-ghi_jkl123'), 'Authorization: Bearer <token>');
 assert.equal(r('eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2QT4'), '<token>');
 assert.equal(r('https://x.io/a?api_key=SECRET&b=1'), 'https://x.io/a?api_key=<redacted>&b=1');
@@ -25,8 +28,8 @@ assert.equal(redact('C:\\Users\\Jane\\.gg and C:/Users/Jane/x and {"p":"C:\\\\Us
 assert.equal(redact('c:\\users\\jane\\Downloads', win), '~\\Downloads', 'Windows paths in any case');
 
 // Settings: secrets and names go, the rest (what's on, which model, the talk keys) stays.
-const cfg = scrubConfig({ provider: 'anthropic', userName: 'Jane', fishKey: 'abc', keys: { talk: ['control', 'option'], summon: 'Control+Alt+KeyS' }, sound: true, fishKeySaved: true, email: '' });
-assert.deepEqual(cfg, { provider: 'anthropic', userName: '<redacted>', fishKey: '<redacted>', keys: { talk: ['control', 'option'], summon: 'Control+Alt+KeyS' }, sound: true, fishKeySaved: true, email: '' });
+const cfg = scrubConfig({ provider: 'anthropic', userName: 'Jane', fishKey: 'abc', defaultLocation: 'Manama', telegramAllowedChats: ['123456789'], keys: { talk: ['control', 'option'], summon: 'Control+Alt+KeyS' }, sound: true, fishKeySaved: true, email: '' });
+assert.deepEqual(cfg, { provider: 'anthropic', userName: '<redacted>', fishKey: '<redacted>', defaultLocation: '<redacted>', telegramAllowedChats: ['<redacted>'], keys: { talk: ['control', 'option'], summon: 'Control+Alt+KeyS' }, sound: true, fishKeySaved: true, email: '' });
 
 // Long logs keep their newest lines, from a whole line.
 const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jarvis-diag-'));

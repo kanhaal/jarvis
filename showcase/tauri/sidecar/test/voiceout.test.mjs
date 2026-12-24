@@ -11,22 +11,38 @@ const chunk = Buffer.alloc(4410 * 2).toString('base64'); // 0.1 s at 44.1 kHz
 function player(linux) {
   const clock = { t: 0 }, starts = [];
   let ctxOpts = null;
+  let ctx = null;
+  const gains = [];
   class AudioContext {
-    constructor(opts) { ctxOpts = opts; this.state = 'running'; this.destination = {}; }
+    constructor(opts) { ctx = this; ctxOpts = opts; this.state = 'running'; this.destination = {}; }
     get currentTime() { return clock.t; }
     resume() {}
-    createGain() { return { gain: { value: 1, cancelScheduledValues: noop, setValueAtTime: noop, linearRampToValueAtTime: noop }, connect: noop }; }
+    createGain() {
+      const calls = [];
+      const g = {
+        calls,
+        gain: {
+          value: 1,
+          cancelScheduledValues: (t) => calls.push(['cancel', t]),
+          setValueAtTime: (v, t) => calls.push(['set', v, t]),
+          linearRampToValueAtTime: (v, t) => calls.push(['ramp', v, t]),
+        },
+        connect: noop,
+      };
+      gains.push(g);
+      return g;
+    }
     createAnalyser() { return { connect: noop, getFloatTimeDomainData: noop }; }
     createBuffer(_c, n, rate) { return { duration: n / rate, getChannelData: () => new Float32Array(n) }; }
-    createBufferSource() { return { connect: noop, stop: noop, start(at) { starts.push({ at, d: this.buffer.duration }); } }; }
+    createBufferSource() { return { connect: noop, stop: noop, start(at) { starts.push({ at, d: this.buffer.duration }); }, set onended(fn) { this._onended = fn; } }; }
   }
   const window = { Jarvis: {}, ...(linux ? { JARVIS_LINUX: 'x11' } : {}) };
-  vm.runInNewContext(src, { window, AudioContext, Float32Array, Math, Set, atob: (s) => Buffer.from(s, 'base64').toString('latin1') });
+  vm.runInNewContext(src, { window, AudioContext, Float32Array, Math, Set, setTimeout: noop, atob: (s) => Buffer.from(s, 'base64').toString('latin1') });
   const out = window.Jarvis.voiceOut;
   const at = (t, id) => { clock.t = t; out.handle({ id, rate: 44100, pcm: chunk }); return starts.at(-1).at - t; };
   // Silence between chunks, from the nth one on.
   const gaps = (from) => { let g = 0; for (let i = from + 1; i < starts.length; i++) g += Math.max(0, starts[i].at - (starts[i - 1].at + starts[i - 1].d)); return g; };
-  return { out, at, gaps, starts, ctxOpts: () => ctxOpts };
+  return { out, at, gaps, starts, gains, ctx: () => ctx, ctxOpts: () => ctxOpts };
 }
 const bursty = (p, id, t0) => { for (let i = 0; i < 40; i++) p.at(t0 + i * 0.1 + (i % 2 ? 0.25 : 0), id); };
 
@@ -59,5 +75,23 @@ const bursty = (p, id, t0) => { for (let i = 0; i < 40; i++) p.at(t0 + i * 0.1 +
   }
   assert.equal(p.out.lead(), 0.12);
   assert.equal(p.ctxOpts().sampleRate, undefined, 'uses native system sample rate');
+}
+{ // stop() followed immediately by a new reply uses a fresh GainNode and leaves the fading reply's GainNode untouched.
+  const p = player(false);
+  p.at(0, 'r1');
+  const firstGain = p.gains.at(-1);
+  p.out.handle({ id: 'r1', stop: true });
+  const callsAfterStop = firstGain.calls.length;
+  assert.ok(firstGain.calls.some(([k]) => k === 'ramp'), 'stop ramps down the old reply gain');
+  p.at(0.01, 'r2');
+  const secondGain = p.gains.at(-1);
+  assert.notEqual(secondGain, firstGain, 'new reply gets its own GainNode');
+  assert.equal(firstGain.calls.length, callsAfterStop, 'old fading GainNode is not cancelled or reused');
+}
+{ // A suspended AudioContext with live scheduled sources is not reported finished yet.
+  const p = player(false);
+  p.at(0, 'r3');
+  p.ctx().state = 'suspended';
+  assert.equal(p.out.finished('r3'), false);
 }
 console.log('voiceout tests: passed');

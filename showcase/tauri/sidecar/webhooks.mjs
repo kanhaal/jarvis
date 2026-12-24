@@ -39,7 +39,11 @@ export function createWebhooks({
 
   const list = () => Object.values(loadAll()).filter((w) => w && w.name);
 
-  const get = (name) => loadAll()[keyOf(name)] ?? null;
+  const get = (name) => {
+    const k = keyOf(name);
+    const all = loadAll();
+    return Object.hasOwn(all, k) ? all[k] : null;
+  };
 
   async function save({ name, url, description = '' }) {
     const cleanName = String(name ?? '').trim();
@@ -59,23 +63,26 @@ export function createWebhooks({
   async function remove(name) {
     const k = keyOf(name);
     const all = loadAll();
-    if (!(k in all)) throw new Error(`No webhook named "${name}".`);
+    if (!Object.hasOwn(all, k)) throw new Error(`No webhook named "${name}".`);
     const removed = all[k];
     delete all[k];
     await saveAll(all);
     return removed;
   }
 
+  async function validateTarget(targetUrl) {
+    const uv = checkWebhookUrl(targetUrl);
+    if (uv.level === BLOCK) throw new Error(`Blocked for safety: ${uv.reason}`);
+    const host = new URL(targetUrl).hostname;
+    if (!LOCAL_HOST_RE.test(host)) {
+      const fv = await guard(targetUrl);
+      if (fv.level === BLOCK) throw new Error(`Blocked for safety: ${fv.reason}`);
+    }
+  }
+
   async function trigger(name, { event = 'jarvis', command = '', payload = '' } = {}) {
     const wh = get(name);
     if (!wh) throw new Error(`No webhook named "${name}".`);
-    const uv = checkWebhookUrl(wh.url);
-    if (uv.level === BLOCK) throw new Error(`Blocked for safety: ${uv.reason}`);
-    const host = new URL(wh.url).hostname;
-    if (!LOCAL_HOST_RE.test(host)) {
-      const fv = await guard(wh.url);
-      if (fv.level === BLOCK) throw new Error(`Blocked for safety: ${fv.reason}`);
-    }
     let bodyPayload = payload;
     if (typeof payload === 'string' && payload.trim()) {
       try {
@@ -83,18 +90,33 @@ export function createWebhooks({
         if (parsed && typeof parsed === 'object') bodyPayload = parsed;
       } catch { /* keep raw string */ }
     }
-    const res = await doFetch(wh.url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        source: 'jarvis',
-        event: String(event || 'jarvis'),
-        command: String(command || ''),
-        payload: bodyPayload,
-        timestamp: new Date().toISOString(),
-      }),
-      signal: AbortSignal.timeout(timeoutMs),
+    const jsonBody = JSON.stringify({
+      source: 'jarvis',
+      event: String(event || 'jarvis'),
+      command: String(command || ''),
+      payload: bodyPayload,
+      timestamp: new Date().toISOString(),
     });
+    let currentUrl = wh.url;
+    let res = null;
+    for (let hop = 0; hop <= 3; hop++) {
+      await validateTarget(currentUrl);
+      res = await doFetch(currentUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: jsonBody,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers?.get?.('location');
+        if (!loc) break;
+        if (hop === 3) throw new Error('Webhook redirected too many times.');
+        currentUrl = new URL(loc, currentUrl).toString();
+        continue;
+      }
+      break;
+    }
     const text = await res.text();
     return { status: res.status, ok: res.ok, body: text.slice(0, 2000) };
   }
@@ -104,7 +126,7 @@ export function createWebhooks({
 
 export function createWebhookServer({
   secrets,
-  port = () => 5678,
+  port = () => 18765,
   onCommand = async () => 'ok',
   log = () => {},
 } = {}) {
@@ -119,6 +141,14 @@ export function createWebhookServer({
       token = existing.trim();
       return token;
     }
+    const generated = crypto.randomBytes(32).toString('hex');
+    await secrets.set(WEBHOOK_TOKEN_SECRET, generated);
+    token = generated;
+    return token;
+  }
+
+  async function rotateToken() {
+    if (!secrets) throw new Error('Secret store is unavailable.');
     const generated = crypto.randomBytes(32).toString('hex');
     await secrets.set(WEBHOOK_TOKEN_SECRET, generated);
     token = generated;
@@ -185,7 +215,7 @@ export function createWebhookServer({
   async function start() {
     if (server) return status();
     await ensureToken();
-    const wantPort = Number(port() ?? 5678);
+    const wantPort = Number(port() ?? 18765);
     if (!Number.isInteger(wantPort) || (wantPort !== 0 && (wantPort < 1024 || wantPort > 65535))) {
       throw new Error('Webhook server port must be 0 or between 1024 and 65535.');
     }
@@ -223,7 +253,7 @@ export function createWebhookServer({
     endpoint: server ? `http://127.0.0.1:${actualPort}/webhook/jarvis` : '',
   });
 
-  return { ensureToken, start, stop, status };
+  return { ensureToken, getToken: ensureToken, rotateToken, start, stop, status };
 }
 
 export function createWebhookTools({

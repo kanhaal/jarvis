@@ -125,4 +125,48 @@ assert.equal(scoreEmail('Quick hello', 'friend@example.com'), 4);
   assert.match(await tool.execute({ action: 'dismiss', id: firstId }), /Dismissed/);
 }
 
+// Battery jump fallthrough, desktop hasBattery:false skip, offline skip, and deferred alert flush.
+{
+  let quiet = true;
+  let online = false;
+  let batCalls = 0;
+  let wsCalls = 0;
+  const fired = [];
+  const m = createBackgroundMonitor({
+    isQuiet: () => quiet,
+    isOnline: () => online,
+    onInterrupt: (ev) => fired.push(ev),
+    system: { battery: async () => { batCalls++; return { hasBattery: false }; } },
+    workspace: { configured: () => true, call: async () => { wsCalls++; return []; } },
+  });
+  await m.checkBattery();
+  await m.checkBattery();
+  assert.equal(batCalls, 1, 'stops polling battery after hasBattery: false');
+  await m.checkCalendar();
+  await m.checkEmail();
+  assert.equal(wsCalls, 0, 'skips workspace polls when offline');
+  online = true;
+  await m.checkCalendar();
+  assert.equal(wsCalls, 1);
+
+  assert.equal(m.pushEvent({ source: 'email', title: 'Deferred urgent', importance: 9 }).action, 'deferred');
+  assert.equal(fired.length, 0);
+  quiet = false;
+  assert.equal(m.flushDeferred(), 1);
+  assert.equal(fired.length, 1);
+  assert.equal(m.flushDeferred(), 0, 'deferred alert delivered once');
+
+  let pct = 50;
+  const batFired = [];
+  const m2 = createBackgroundMonitor({
+    system: { battery: async () => ({ hasBattery: true, percent: pct, charging: false }) },
+    onInterrupt: (ev) => batFired.push(ev.importance),
+  });
+  assert.equal(await m2.checkBattery(), null);
+  pct = 4;
+  assert.equal((await m2.checkBattery()).event.importance, 10);
+  assert.equal(await m2.checkBattery(), null, 'no stale low10/low20 alerts after jumping straight to critical');
+  assert.deepEqual(batFired, [10]);
+}
+
 console.log('monitor tests: passed');

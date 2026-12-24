@@ -4,6 +4,7 @@ export function createUpdater({ version, repo, tray, linux, send, say, panel, me
   // page: this copy can't replace itself (Linux, installed from a .deb or .rpm), so "install" opens the download page.
   const state = { available: null, told: null, manual: false, installing: false, checking: false, result: null, page: false, done: null };
   function check(manual = false) {
+    if (state.installing || (state.checking && !manual)) return;
     state.manual = manual;
     if (manual) { state.checking = true; state.result = null; panel(); }
     send({ type: 'update', install: false });
@@ -26,10 +27,10 @@ export function createUpdater({ version, repo, tray, linux, send, say, panel, me
       state.available = null; state.manual = false; state.installing = false; menu();
       if (manual) say('Updates are off in this build.', 'happy');
     } else if (m.state === 'none') {
-      state.available = null; state.manual = false;
+      state.available = null; state.manual = false; state.installing = false;
       if (manual) say(`You're up to date (${version}).`, 'happy');
     } else if (m.state === 'available') {
-      state.available = m.version; state.page = !!m.page; state.manual = false; menu();
+      state.available = m.version; state.page = !!m.page; state.manual = false; state.installing = false; menu();
       // Say it once per version; the menu item stays until it's installed.
       if (manual || state.told !== m.version) {
         state.told = m.version;

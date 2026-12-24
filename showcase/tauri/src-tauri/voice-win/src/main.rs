@@ -113,13 +113,11 @@ fn spawn_engine(dir: PathBuf, tx: Sender<Ev>) -> (Sender<Job>, thread::JoinHandl
             }
         };
         while let Ok(first) = jrx.recv() {
-            // Only the newest live read matters; a closing read always runs.
+            // Only the newest take matters (breaking ties in favor of the closing read); a cancelled take's
+            // last=true job must never drop a newer active take or wake read.
             let mut jobs = vec![first];
             jobs.extend(jrx.try_iter());
-            let job = match jobs.iter().rposition(|j| j.last) {
-                Some(i) => jobs.swap_remove(i),
-                None => jobs.pop().expect("at least one job"),
-            };
+            let job = pick_job(jobs);
             let text = transcribe(&mut asr, job.audio);
             if tx.send(Ev::Text { take: job.take, text, last: job.last, wake: job.wake }).is_err() {
                 return;
@@ -127,6 +125,16 @@ fn spawn_engine(dir: PathBuf, tx: Sender<Ev>) -> (Sender<Job>, thread::JoinHandl
         }
     });
     (jtx, handle)
+}
+
+fn pick_job(mut jobs: Vec<Job>) -> Job {
+    let best = jobs
+        .iter()
+        .enumerate()
+        .max_by_key(|(idx, j)| (j.take, j.last, *idx))
+        .map(|(idx, _)| idx)
+        .expect("at least one job");
+    jobs.swap_remove(best)
 }
 
 // ---------- the talk session (port of the Voice class in voice/main.swift) ----------
@@ -182,17 +190,19 @@ impl NoiseFloor {
     // A voice is at least this far above the floor (0.25 is 10 dB) and above the old fixed bar.
     const ABOVE: f64 = 0.25;
     const VOICE: f64 = 0.2;
+    // Cap the floor so a hot mic (>= 0.75) can never push level + ABOVE past the 1.0 ceiling.
+    const MAX_FLOOR: f64 = 0.70;
 
     /// Takes the next level reading; true when it's loud enough over the room to be someone talking.
     fn is_voice(&mut self, v: f64, now: f64) -> bool {
         let Some(at) = self.at.replace(now) else {
-            self.level = v;
+            self.level = v.min(Self::MAX_FLOOR);
             return v > Self::VOICE;
         };
         let dt = (now - at).clamp(0.0, 1.0);
         let voice = v > Self::VOICE.max(self.level + Self::ABOVE);
         let tau = if v < self.level { Self::FALL } else { Self::RISE };
-        self.level += (v - self.level) * (dt / tau).min(1.0);
+        self.level = (self.level + (v - self.level) * (dt / tau).min(1.0)).min(Self::MAX_FLOOR);
         voice
     }
 }
@@ -349,7 +359,7 @@ impl Voice {
     fn tick(&mut self) {
         let now = self.now();
         self.tick_keys(now, keys::held());
-        self.ink.set_armed(matches!(self.phase, Phase::Armed | Phase::Holding), now);
+        self.ink.set_armed(!self.live_mode && matches!(self.phase, Phase::Armed | Phase::Holding), now);
         self.ink.follow(now);
         match self.phase {
             Phase::Holding | Phase::HandsFree => self.maybe_read(now),
@@ -714,6 +724,10 @@ impl Voice {
         }
         if !on {
             self.set_live_capture(false);
+            self.engine_error = None;
+        } else {
+            let now = self.now();
+            self.ink.clear(now);
         }
         self.live_mode = on;
         log(if on { "live mode on" } else { "live mode off" });
@@ -771,6 +785,7 @@ impl Voice {
         if on {
             self.wake_drops = 0;
             self.wake_retry_at = 0.0;
+            self.engine_error = None;
         }
         log(&format!("wake word {}", if on { "on" } else { "off" }));
         if !on {
@@ -1409,5 +1424,35 @@ mod tests {
         assert!(v.engine.is_none() && v.engine_thread.is_none(), "live mode arm never spawns Parakeet");
         let _ = std::fs::remove_dir_all(&fake);
         let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn hot_mic_does_not_deadlock_noise_floor() {
+        let mut nf = NoiseFloor::default();
+        assert!(nf.is_voice(0.95, 0.0));
+        for i in 1..=20 {
+            let _ = nf.is_voice(0.85, i as f64 * 0.5);
+        }
+        assert!(nf.level <= NoiseFloor::MAX_FLOOR + f64::EPSILON);
+        assert!(nf.is_voice(0.98, 11.0), "loud speech still triggers above capped floor");
+    }
+
+    #[test]
+    fn pick_job_prefers_newer_take_over_cancelled_last() {
+        let jobs = vec![
+            Job { take: 1, audio: vec![1.0], last: true, wake: false },
+            Job { take: 2, audio: vec![2.0], last: false, wake: false },
+        ];
+        let picked = pick_job(jobs);
+        assert_eq!(picked.take, 2);
+        assert!(!picked.last);
+
+        let same_take = vec![
+            Job { take: 3, audio: vec![1.0], last: false, wake: false },
+            Job { take: 3, audio: vec![2.0], last: true, wake: false },
+        ];
+        let picked2 = pick_job(same_take);
+        assert_eq!(picked2.take, 3);
+        assert!(picked2.last);
     }
 }

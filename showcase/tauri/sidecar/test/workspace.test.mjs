@@ -109,8 +109,8 @@ assert.match(WORKSPACE_SECRET, /^[a-z0-9-]{1,40}$/);
     userName: 'Sam',
   });
 
-  // Failed test rolls back URL.
-  await assert.rejects(tool.execute({ action: 'configure' }), /URL was not saved/);
+  // Failed test does not save URL.
+  await assert.rejects(tool.execute({ action: 'configure' }), /previous setting was kept/);
   assert.equal(prompts[0].mask, true, 'configure asks with masked input');
   assert.equal(client.configured(), false);
 
@@ -118,6 +118,12 @@ assert.match(WORKSPACE_SECRET, /^[a-z0-9-]{1,40}$/);
   failTest = false;
   assert.match(await tool.execute({ action: 'configure' }), /connected.*ready/);
   assert.equal(client.configured(), true);
+
+  // Failed re-configure keeps existing working URL.
+  failTest = true;
+  await assert.rejects(tool.execute({ action: 'configure' }), /previous setting was kept/);
+  assert.equal(client.configured(), true);
+  failTest = false;
 
   // Write blocked when allowActions is off; read works.
   await assert.rejects(tool.execute({ action: 'calendar_create_event', title: 'Evt', startTime: '2026-12-23T10:00Z', endTime: '2026-12-23T11:00Z' }), /Allow actions is off/);

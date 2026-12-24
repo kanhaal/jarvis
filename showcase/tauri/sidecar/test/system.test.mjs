@@ -167,6 +167,7 @@ const hasFormat = (node) => {
   assert.equal(ducker.duck(), true);
   assert.equal(ducker.duck(), true);
   assert.equal(ducker.active(), true);
+  await Promise.resolve();
   assert.deepEqual(modes, ['duck'], 'nested duck only triggers PowerShell once');
   ducker.restore();
   assert.equal(ducker.active(), true, 'still active until depth reaches 0');
@@ -175,6 +176,45 @@ const hasFormat = (node) => {
   resolveDuck();
   await new Promise((r) => setTimeout(r, 15));
   assert.deepEqual(modes, ['duck', 'restore'], 'restores automatically once in-flight duck completes');
+}
+
+// Regression checks for Windows PowerShell/COM scripts & serialized AudioDucker volume preservation.
+{
+  const fs = await import('node:fs');
+  const sysSrc = fs.readFileSync(new URL('../system.mjs', import.meta.url), 'utf8');
+  assert.match(sysSrc, /GetMute\(\[MarshalAs\(UnmanagedType\.Bool\)\] out bool pbMute\)/);
+  assert.match(sysSrc, /Timeout = \[uint32\]1/);
+  assert.match(sysSrc, /ParameterType\.Name -eq \\'IAsyncOperation`1\\'/);
+  assert.match(sysSrc, /\[Windows\.Devices\.Radios\.RadioAccessStatus,Windows\.System\.Devices,ContentType=WindowsRuntime\]/);
+  assert.match(sysSrc, /interface IAudioSessionManager2 \{ int a\(\); int b\(\); int GetSessionEnumerator/);
+  assert.match(sysSrc, /interface IAudioSessionControl \{\}/);
+
+  const calls = [];
+  let n = 0;
+  const d2 = createAudioDucker({
+    enabled: () => true,
+    platform: 'win32',
+    appPid: 4242,
+    exec: async (_c, _a, opts) => {
+      const mode = opts.env.JARVIS_DUCK_MODE;
+      calls.push({ mode, saved: opts.env.JARVIS_DUCK_SAVED, appPid: opts.env.JARVIS_APP_PID, skip: opts.env.JARVIS_SKIP_PIDS });
+      if (mode === 'duck') {
+        n++;
+        // Second duck sees already-ducked apps and returns {}.
+        return { err: null, stdout: n === 1 ? '{"999":0.85}' : '{}', stderr: '' };
+      }
+      return { err: null, stdout: 'ok', stderr: '' };
+    },
+  });
+  d2.duck();
+  d2.restore();
+  d2.duck();
+  await new Promise((r) => setTimeout(r, 20));
+  await d2.dispose();
+  assert.equal(calls[0].appPid, '4242');
+  assert.ok(calls[0].skip.includes('4242'));
+  assert.equal(calls.at(-1).mode, 'restore');
+  assert.equal(calls.at(-1).saved, '{"999":0.85}', 'empty second duck does not overwrite saved original volumes');
 }
 
 console.log('system tests: passed');

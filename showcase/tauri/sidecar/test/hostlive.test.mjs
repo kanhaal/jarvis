@@ -86,4 +86,20 @@ assert.ok(bubbles.filter((b) => b.kind === 'listen').every((b) => b.closed), 'ha
   assert.deepEqual(sent().at(-1), { type: 'menu', id: 'stop', via: 'esc' });
   assert.ok(!sent().slice(-1).some((m) => m.type === 'live_hangup'));
 }
+{ // Trailing live.heard arriving while a reply is active must not close the reply bubble or drop subsequent text.
+  const b0 = bubbles.length;
+  host({ kind: 'live', state: 'connecting', hint: 'Live · Connecting…' });
+  host({ kind: 'live', state: 'listening', hint: 'Live · Listening…' });
+  host({ kind: 'live', turn: true });
+  host({ kind: 'agent', e: { type: 'start' } });
+  host({ kind: 'agent', e: { type: 'text', text: 'Hello ' } });
+  const replyBubble = bubbles.slice(b0).find((b) => b.kind === 'say');
+  assert.ok(replyBubble, 'reply bubble opened');
+  host({ kind: 'live', heard: 'stale transcript' });
+  assert.equal(replyBubble.closed, false, 'trailing heard keeps active reply open');
+  assert.ok(!bubbles.slice(b0).some((b) => b.kind === 'listen' && !b.closed), 'does not open a new listen bubble mid-reply');
+  host({ kind: 'agent', e: { type: 'text', text: 'sir.' } });
+  host({ kind: 'agent', e: { type: 'done' } });
+  host({ kind: 'live', state: 'closed' });
+}
 console.log('host live tests: passed');

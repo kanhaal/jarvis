@@ -981,23 +981,24 @@
         el('div', { className: 'setting' },
           el('span', {}, 'Google Workspace', el('small', { className: ws.connected ? 'ok' : '', textContent: ws.connected ? 'Connected via Apps Script' : 'Not connected (Gmail, Calendar, Drive, Sheets, Tasks)' })),
           el('span', { className: 'links' }, ws.connected
-            ? link('Disconnect', () => act('int:workspace:disconnect', true), { k: 'int:workspace:disconnect', danger: true })
+            ? link('Disconnect', () => act('int:workspace:disconnect'), { k: 'int:workspace:disconnect', danger: true })
             : link('Connect', () => act('int:workspace:connect', true), { k: 'int:workspace:connect' }))),
         el('div', { className: 'setting' },
           el('span', {}, 'Telegram remote bot', el('small', { className: tg.running ? 'ok' : '', textContent: !tg.configured ? 'Not configured' : `${tg.botUsername ? `@${tg.botUsername} · ` : ''}${tg.running ? 'Running' : 'Stopped'} · ${tg.allowedCount ?? 0} allowed chat${tg.allowedCount === 1 ? '' : 's'}` })),
           el('span', { className: 'links' },
             link(tg.configured ? 'Change token' : 'Configure', () => act('int:telegram:configure', true), { k: 'int:telegram:configure' }),
             link('Add chat ID', () => act('int:telegram:allow', true), { k: 'int:telegram:allow' }),
-            tg.configured ? link(tg.running ? 'Stop' : 'Start', () => act('int:telegram:toggle', true), { k: 'int:telegram:toggle' }) : null)),
+            tg.configured ? link(tg.running ? 'Stop' : 'Start', () => act('int:telegram:toggle'), { k: 'int:telegram:toggle' }) : null)),
         el('div', { className: 'setting' },
           el('span', {}, 'WhatsApp', el('small', { className: wa.cloud ? 'ok' : '', textContent: wa.cloud ? 'Drafts ready · Cloud API configured' : 'Drafts ready (wa.me) · Cloud API optional' })),
           el('span', { className: 'links' }, wa.cloud
-            ? link('Disconnect', () => act('int:whatsapp:disconnect', true), { k: 'int:whatsapp:disconnect', danger: true })
+            ? link('Disconnect', () => act('int:whatsapp:disconnect'), { k: 'int:whatsapp:disconnect', danger: true })
             : link('Set up Cloud API', () => act('int:whatsapp:configure', true), { k: 'int:whatsapp:configure' }))),
         el('div', { className: 'setting' },
           el('span', {}, 'n8n & Webhook server', el('small', { className: srv.running ? 'ok' : '', textContent: `${wh.count ?? 0} outgoing · ${srv.running ? `listening at ${srv.endpoint}` : 'server stopped'}` })),
           el('span', { className: 'links' },
-            link(srv.running ? 'Stop server' : 'Start server', () => act('int:webhook:toggle', true), { k: 'int:webhook:toggle' })))));
+            link('Copy token', () => act('int:webhook:copy'), { k: 'int:webhook:copy' }),
+            link(srv.running ? 'Stop server' : 'Start server', () => act('int:webhook:toggle', !srv.running), { k: 'int:webhook:toggle' })))));
     }
     return {
       body: [group(null, 'Apps like Linear and Notion I can use for you.', null), el('div', { className: 'group paged' }, box), ...extra],

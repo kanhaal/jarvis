@@ -50,11 +50,21 @@
     }
     if (-not (Test-Path $setup) -or (Get-Item $setup).Length -lt 1MB) { throw "download failed: $url" }
 
-    # Close a running copy so the installer can replace it (roamies: its program name before the rename).
+    # Close a running copy and its helpers so the installer can replace every file (roamies: old name).
     $dirs = @((Join-Path $env:LOCALAPPDATA 'Jarvis'), (Join-Path $env:ProgramFiles 'Jarvis'))
-    Get-Process -Name jarvis, roamies -ErrorAction SilentlyContinue | Where-Object {
+    $names = @('jarvis', 'roamies', 'jarvis-voice', 'jarvis-hands', 'jarvis-node')
+    $running = @(Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object {
       $p = $_.Path; $p -and ($dirs | Where-Object { $p.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) })
-    } | Stop-Process -Force -ErrorAction SilentlyContinue
+    })
+    if ($running.Count -gt 0) {
+      $running | Stop-Process -Force -ErrorAction SilentlyContinue
+      $deadline = (Get-Date).AddSeconds(5)
+      while ((Get-Date) -lt $deadline) {
+        $alive = @($running | Where-Object { -not $_.HasExited })
+        if ($alive.Count -eq 0) { break }
+        Start-Sleep -Milliseconds 150
+      }
+    }
 
     Write-Host '-> installing'
     $proc = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru

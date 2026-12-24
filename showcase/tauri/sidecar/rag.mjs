@@ -7,7 +7,8 @@ import { BLOCK, RAG_MAX_FILE_BYTES, checkRagDir, checkRead } from './safety.mjs'
 import { readJson, writeJson } from './store.mjs';
 
 const SUPPORTED_EXTS = new Set(['.md', '.txt', '.json', '.csv', '.html', '.htm', '.yml', '.yaml', '.pdf']);
-const IGNORED_DIRS = new Set(['.git', 'node_modules', 'dist', 'target', '.next', '__pycache__', '.venv', 'venv', 'Data']);
+const IGNORED_DIRS = new Set(['.git', 'node_modules', 'dist', 'target', '.next', '__pycache__', '.venv', 'venv']);
+const pathKey = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
 const STOP_WORDS = new Set([
   'the', 'and', 'for', 'that', 'this', 'with', 'from', 'are', 'was', 'were',
   'have', 'has', 'had', 'not', 'but', 'you', 'your', 'into', 'about', 'what',
@@ -72,15 +73,61 @@ export function createRagIndex({
   maxFiles = 500,
   maxFileBytes = RAG_MAX_FILE_BYTES,
 } = {}) {
+  const dataDirKey = pathKey(path.resolve(dir));
   const indexFile = path.join(dir, 'doc-index.json');
+  let cachedDb = null;
+  let cachedIndex = null;
+
+  const invalidateIndex = () => { cachedIndex = null; };
 
   const load = () => {
+    if (cachedDb) return cachedDb;
     const raw = readJson(indexFile);
-    if (raw && raw.version === 1 && raw.files && typeof raw.files === 'object') return raw;
-    return { version: 1, files: {} };
+    cachedDb = raw && raw.version === 1 && raw.files && typeof raw.files === 'object'
+      ? raw
+      : { version: 1, files: {} };
+    return cachedDb;
   };
 
-  const save = (data) => writeJson(indexFile, data);
+  const buildIndex = (db) => {
+    if (cachedIndex) return cachedIndex;
+    const docs = [];
+    let totalLen = 0;
+    const df = new Map();
+    for (const [abs, info] of Object.entries(db.files)) {
+      const absKey = pathKey(abs);
+      const chunks = info?.chunks ?? [];
+      for (let i = 0; i < chunks.length; i++) {
+        const ch = chunks[i];
+        const tokens = Array.isArray(ch.tokens) ? ch.tokens : tokenize(ch.text);
+        if (!tokens.length) continue;
+        totalLen += tokens.length;
+        const tf = new Map();
+        for (const t of tokens) tf.set(t, (tf.get(t) ?? 0) + 1);
+        for (const t of tf.keys()) df.set(t, (df.get(t) ?? 0) + 1);
+        docs.push({
+          abs,
+          absKey,
+          relPath: info.relPath || path.basename(abs),
+          page: ch.page ?? null,
+          chunkIndex: i,
+          text: ch.text,
+          textLower: ch.text.toLowerCase(),
+          len: tokens.length,
+          tf,
+        });
+      }
+    }
+    const avgdl = docs.length ? (totalLen / docs.length || 1) : 1;
+    cachedIndex = { docs, df, avgdl };
+    return cachedIndex;
+  };
+
+  const save = (data) => {
+    cachedDb = data;
+    invalidateIndex();
+    return writeJson(indexFile, data);
+  };
 
   async function indexDirs(roots = []) {
     const resolvedRoots = [...new Set(roots.map((r) => expandHome(r, home)).filter(Boolean))];
@@ -107,6 +154,7 @@ export function createRagIndex({
         const abs = path.join(curDir, entry.name);
         if (entry.isDirectory()) {
           if (IGNORED_DIRS.has(entry.name)) continue;
+          if (pathKey(path.resolve(abs)) === dataDirKey) continue;
           await walk(root, abs);
           continue;
         }
@@ -156,17 +204,19 @@ export function createRagIndex({
       if (fs.existsSync(root)) await walk(root, root);
     }
 
-    // Prune deleted files under the indexed roots.
+    // Prune deleted files under the indexed roots (case-insensitive on Windows).
+    const rootKeys = resolvedRoots.map((r) => pathKey(r));
     let removed = 0;
     for (const abs of Object.keys(db.files)) {
-      const underRoot = resolvedRoots.some((r) => abs === r || abs.startsWith(r + path.sep));
+      const ak = pathKey(abs);
+      const underRoot = rootKeys.some((rk) => ak === rk || ak.startsWith(rk + path.sep));
       if (underRoot && !seen.has(abs)) {
         delete db.files[abs];
         removed++;
       }
     }
 
-    await save(db);
+    if (indexed > 0 || removed > 0) await save(db);
     const totalFiles = Object.keys(db.files).length;
     const totalChunks = Object.values(db.files).reduce((n, f) => n + (f.chunks?.length ?? 0), 0);
     return { indexed, unchanged, skipped, removed, totalFiles, totalChunks };
@@ -178,50 +228,34 @@ export function createRagIndex({
     const qTokens = tokenize(q);
     if (!qTokens.length) return [];
 
-    const rootFilter = Array.isArray(roots) && roots.length
-      ? roots.map((r) => expandHome(r, home)).filter(Boolean)
+    const rootFilterKeys = Array.isArray(roots) && roots.length
+      ? roots.map((r) => expandHome(r, home)).filter(Boolean).map((r) => pathKey(r))
       : null;
 
     const db = load();
-    const docs = [];
-    let totalLen = 0;
-    const df = new Map();
-
-    for (const [abs, info] of Object.entries(db.files)) {
-      if (rootFilter && !rootFilter.some((r) => abs === r || abs.startsWith(r + path.sep))) continue;
-      const chunks = info?.chunks ?? [];
-      for (let i = 0; i < chunks.length; i++) {
-        const ch = chunks[i];
-        const tokens = Array.isArray(ch.tokens) ? ch.tokens : tokenize(ch.text);
-        if (!tokens.length) continue;
-        totalLen += tokens.length;
-        const unique = new Set(tokens);
-        for (const t of unique) df.set(t, (df.get(t) ?? 0) + 1);
-        docs.push({ abs, relPath: info.relPath || path.basename(abs), page: ch.page ?? null, chunkIndex: i, text: ch.text, tokens });
-      }
-    }
+    const { docs: allDocs, df, avgdl } = buildIndex(db);
+    const docs = rootFilterKeys
+      ? allDocs.filter((d) => rootFilterKeys.some((rk) => d.absKey === rk || d.absKey.startsWith(rk + path.sep)))
+      : allDocs;
 
     if (!docs.length) return [];
-    const N = docs.length;
-    const avgdl = totalLen / N || 1;
+    const N = allDocs.length;
     const k1 = 1.5;
     const b = 0.75;
     const uniqueQ = [...new Set(qTokens)];
 
     const scored = [];
     for (const doc of docs) {
-      const tf = new Map();
-      for (const t of doc.tokens) tf.set(t, (tf.get(t) ?? 0) + 1);
       let score = 0;
       for (const qt of uniqueQ) {
-        const freq = tf.get(qt) ?? 0;
+        const freq = doc.tf.get(qt) ?? 0;
         if (!freq) continue;
         const nq = df.get(qt) ?? 0;
         const idf = Math.log(1 + (N - nq + 0.5) / (nq + 0.5));
-        const denom = freq + k1 * (1 - b + b * (doc.tokens.length / avgdl));
+        const denom = freq + k1 * (1 - b + b * (doc.len / avgdl));
         score += idf * ((freq * (k1 + 1)) / denom);
       }
-      if (qLower.length >= 3 && doc.text.toLowerCase().includes(qLower)) score += 1.5;
+      if (qLower.length >= 3 && doc.textLower.includes(qLower)) score += 1.5;
       if (score > 0) {
         scored.push({
           path: doc.abs,

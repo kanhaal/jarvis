@@ -26,6 +26,7 @@ export function createBackgroundMonitor({
   interruptThreshold = () => 8,
   thresholdOffset = () => 0,
   isQuiet = () => false,
+  isOnline = () => true,
   onInterrupt = () => {},
   system = null,
   workspace = null,
@@ -38,6 +39,7 @@ export function createBackgroundMonitor({
 } = {}) {
   let seq = 0;
   let running = false;
+  let hasBattery = null;
   const timers = [];
   const events = [];
   const seenKeys = new Map();
@@ -49,6 +51,20 @@ export function createBackgroundMonitor({
       if (t - at > dedupeTtlMs) seenKeys.delete(k);
     }
   };
+
+  function flushDeferred() {
+    if (isQuiet()) return 0;
+    let delivered = 0;
+    for (const ev of [...events].reverse()) {
+      if (!ev.pendingInterrupt || ev.handled) continue;
+      ev.pendingInterrupt = false;
+      const suggestion = ev.pendingSuggestion || formatSuggestion(ev);
+      delete ev.pendingSuggestion;
+      try { onInterrupt(ev, suggestion); } catch { /* listener errors must not break monitor */ }
+      delivered++;
+    }
+    return delivered;
+  }
 
   function pushEvent({ source, title, details = '', importance, dedupeKey = '' }) {
     const t = now();
@@ -68,6 +84,7 @@ export function createBackgroundMonitor({
       importance: score,
       timestamp: t,
       handled: false,
+      pendingInterrupt: false,
     };
     events.unshift(event);
     if (events.length > maxStored) events.length = maxStored;
@@ -82,16 +99,20 @@ export function createBackgroundMonitor({
         try { onInterrupt(event, suggestion); } catch { /* listener errors must not break monitor */ }
         return { action: 'interrupted', event, suggestion };
       }
+      event.pendingInterrupt = true;
+      event.pendingSuggestion = suggestion;
       return { action: 'deferred', event, suggestion };
     }
     return { action: 'stored', event };
   }
 
   async function checkBattery() {
-    if (!system?.battery) return null;
+    if (!system?.battery || hasBattery === false) return null;
     let b;
     try { b = await system.battery(); } catch { return null; }
+    if (b?.hasBattery === false) { hasBattery = false; return null; }
     if (!b?.hasBattery || b.percent == null) return null;
+    hasBattery = true;
     const pct = Number(b.percent);
     if (b.charging) {
       batState.low20 = false;
@@ -109,10 +130,13 @@ export function createBackgroundMonitor({
     if (pct > 5) batState.low5 = false;
     if (pct <= 5 && !batState.low5) {
       batState.low5 = true;
+      batState.low10 = true;
+      batState.low20 = true;
       return pushEvent({ source: 'battery', title: `Battery critical (${pct}%)`, details: 'Plug in immediately to avoid losing work.', importance: 10 });
     }
     if (pct <= 10 && !batState.low10) {
       batState.low10 = true;
+      batState.low20 = true;
       return pushEvent({ source: 'battery', title: `Battery very low (${pct}%)`, details: 'Charge your system soon.', importance: 9 });
     }
     if (pct <= 20 && !batState.low20) {
@@ -123,7 +147,7 @@ export function createBackgroundMonitor({
   }
 
   async function checkCalendar() {
-    if (!workspace?.configured?.()) return [];
+    if (!workspace?.configured?.() || !isOnline()) return [];
     const t = now();
     let list;
     try {
@@ -163,7 +187,7 @@ export function createBackgroundMonitor({
   }
 
   async function checkEmail() {
-    if (!workspace?.configured?.()) return [];
+    if (!workspace?.configured?.() || !isOnline()) return [];
     let list;
     try {
       list = await workspace.call('gmail_list_unread', { limit: 5 });
@@ -180,7 +204,7 @@ export function createBackgroundMonitor({
           title: `Email from ${sender}`,
           details: `Subject: ${subject}`,
           importance: imp,
-          dedupeKey: `email:${m.threadId || subject}`,
+          dedupeKey: `email:${m.threadId || subject}:${m.id || m.date || ''}`,
         }));
       }
     }
@@ -208,6 +232,8 @@ export function createBackgroundMonitor({
     const ev = events.find((e) => e.id === id);
     if (!ev) return false;
     ev.handled = true;
+    ev.pendingInterrupt = false;
+    delete ev.pendingSuggestion;
     return true;
   };
 
@@ -228,6 +254,7 @@ export function createBackgroundMonitor({
       if (!ms || ms <= 0) return;
       const timer = setInterval(() => {
         if (!enabled()) return;
+        flushDeferred();
         Promise.resolve().then(fn).catch(() => {});
       }, ms);
       timer.unref?.();
@@ -246,6 +273,7 @@ export function createBackgroundMonitor({
 
   return {
     pushEvent,
+    flushDeferred,
     checkBattery,
     checkCalendar,
     checkEmail,

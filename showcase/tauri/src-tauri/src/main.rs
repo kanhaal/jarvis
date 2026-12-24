@@ -93,8 +93,10 @@ fn is_overlay(label: &str) -> bool {
 }
 
 fn to_sidecar(app: &AppHandle, msg: &Value) {
+    let mut line = msg.to_string();
+    line.push('\n');
     if let Some(stdin) = app.state::<Sidecar>().0.lock().unwrap().as_mut() {
-        let _ = writeln!(stdin, "{msg}");
+        let _ = stdin.write_all(line.as_bytes());
     }
 }
 
@@ -716,14 +718,17 @@ pub(crate) fn hide_panel(app: &AppHandle, why: &'static str) {
     thread::spawn(move || {
         // A little past the animation, so its last frame has drawn before the window goes.
         thread::sleep(Duration::from_millis(PANEL_SHUT_MS + 40));
-        if PANEL_GEN.load(Ordering::SeqCst) != gen {
-            return;
-        }
-        PANEL_CLOSING.store(false, Ordering::SeqCst);
-        if let Some(w) = app.get_webview_window(PANEL_LABEL) {
-            let _ = w.hide();
-        }
-        to_sidecar(&app, &json!({ "type": "panel_closed", "why": why }));
+        let app2 = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if PANEL_GEN.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            PANEL_CLOSING.store(false, Ordering::SeqCst);
+            if let Some(w) = app2.get_webview_window(PANEL_LABEL) {
+                let _ = w.hide();
+            }
+            to_sidecar(&app2, &json!({ "type": "panel_closed", "why": why }));
+        });
     });
 }
 
@@ -1430,6 +1435,7 @@ fn pump_cursor(app: AppHandle) {
     let start = std::time::Instant::now();
     let mut next = start;
     let mut sent: std::collections::HashMap<String, (f64, f64)> = std::collections::HashMap::new();
+    let mut win_geom: std::collections::HashMap<String, (tauri::PhysicalPosition<i32>, f64)> = std::collections::HashMap::new();
     let mut last_raw = (f64::NAN, f64::NAN);
     let mut was_down = false;
     let mut tap = tap::Tap::new();
@@ -1461,6 +1467,7 @@ fn pump_cursor(app: AppHandle) {
                             continue;
                         }
                         let (Ok(pos), Ok(scale)) = (w.inner_position(), w.scale_factor()) else { continue };
+                        win_geom.insert(label.clone(), (pos, scale));
                         #[cfg(target_os = "macos")]
                         let (x, y) = {
                             let o = pos.to_logical::<f64>(scale);
@@ -1482,26 +1489,36 @@ fn pump_cursor(app: AppHandle) {
             continue;
         }
         // Each monitor query is a round trip to the main thread, so the main screen's scale is looked up rarely.
-        if n % 240 == 1 {
+        let refresh = n % 240 == 1;
+        if refresh {
             primary_scale = app.primary_monitor().ok().flatten().map_or(1.0, |m| m.scale_factor());
         }
         let Ok(raw) = app.cursor_position() else { continue };
         // Cursor still: nothing new to send, so skip the per-window lookups (each is a main-thread round trip).
-        if (raw.x, raw.y) == last_raw && n % 240 != 1 {
+        if (raw.x, raw.y) == last_raw && !refresh {
             continue;
         }
         last_raw = (raw.x, raw.y);
         let cur = cursor_from_raw(raw.x, raw.y, primary_scale);
-        for (label, w) in app.webview_windows() {
-            if !is_overlay(&label) {
-                continue;
-            }
-            if n % 240 == 1 {
+        let overlays: Vec<_> = app.webview_windows().into_iter().filter(|(l, _)| is_overlay(l)).collect();
+        if refresh {
+            let active: std::collections::HashSet<&str> = overlays.iter().map(|(l, _)| l.as_str()).collect();
+            sent.retain(|k, _| active.contains(k.as_str()));
+            win_geom.retain(|k, _| active.contains(k.as_str()));
+        }
+        for (label, w) in overlays {
+            if refresh {
                 if let Ok(Some(mon)) = w.current_monitor() {
                     let _ = w.eval(safe_js(&mon));
                 }
             }
-            let (Ok(pos), Ok(scale)) = (w.inner_position(), w.scale_factor()) else { continue };
+            let (pos, scale) = if refresh || !win_geom.contains_key(&label) {
+                let (Ok(pos), Ok(scale)) = (w.inner_position(), w.scale_factor()) else { continue };
+                win_geom.insert(label.clone(), (pos, scale));
+                (pos, scale)
+            } else {
+                win_geom[&label]
+            };
             // In the overlay's CSS px. macOS: global points minus the window's origin in points (screens
             // can have different scales). Windows: physical pixels, scaled by this window's screen.
             #[cfg(target_os = "macos")]
@@ -1869,9 +1886,13 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("failed to run Jarvis")
-        .run(|_, e| {
+        .run(|app, e| {
             if matches!(e, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
                 sidecar::QUITTING.store(true, Ordering::SeqCst);
+            }
+            if matches!(e, tauri::RunEvent::Exit) {
+                voice::stop_voice(app);
+                *app.state::<Sidecar>().0.lock().unwrap() = None;
             }
         });
 }

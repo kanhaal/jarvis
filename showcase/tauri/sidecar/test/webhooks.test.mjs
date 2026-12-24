@@ -128,6 +128,25 @@ try {
   await manageTool.execute({ action: 'server_stop' });
   assert.equal(serverEnabled, false);
   assert.equal(server.status().running, false);
+
+  // Prototype safety and token rotation.
+  assert.equal(webhooks.get('toString'), null);
+  const t1 = await server.getToken();
+  const t2 = await server.rotateToken();
+  assert.ok(t1 && t2 && t1 !== t2, 'rotateToken generates a fresh token');
+  assert.equal(await secrets.get('jarvis-webhook-token'), t2);
+
+  // SSRF via 302 redirect is blocked.
+  const redirHooks = createWebhooks({
+    dir: tmp,
+    guard: async () => ({ level: 'safe' }),
+    fetch: async (_url, init) => {
+      assert.equal(init.redirect, 'manual', 'webhook fetch uses manual redirect handling');
+      return { status: 302, ok: false, headers: { get: (k) => (k.toLowerCase() === 'location' ? 'https://169.254.169.254/latest/meta-data' : null) }, text: async () => '' };
+    },
+  });
+  await redirHooks.save({ name: 'redir_evil', url: 'https://hooks.example.com/hop' });
+  await assert.rejects(redirHooks.trigger('redir_evil', { event: 'test' }), /Blocked for safety/);
 } finally {
   if (server) await server.stop().catch(() => {});
   fs.rmSync(tmp, { recursive: true, force: true });

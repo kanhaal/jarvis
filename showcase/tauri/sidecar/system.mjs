@@ -33,7 +33,7 @@ const WIN_VOLUME_SCRIPT = [
   '  int GetMasterVolumeLevelScalar(out float pfLevel);',
   '  int k(); int l(); int m(); int n();',
   '  int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, ref Guid pguidEventContext);',
-  '  int GetMute(out bool pbMute);',
+  '  int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);',
   '}',
   '[Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
   'interface IMMDevice { int Activate(ref Guid id, int clsCtx, IntPtr actParams, out IAudioEndpointVolume aev); }',
@@ -75,7 +75,7 @@ const WIN_BRIGHTNESS_SCRIPT = [
   '$a = $env:JARVIS_BRIGHT_ACTION',
   'if ($a -eq "get") { @{ supported = $true; level = $cur } | ConvertTo-Json -Compress; exit 0 }',
   '$target = if ($a -eq "up") { [Math]::Min(100, $cur + 10) } elseif ($a -eq "down") { [Math]::Max(0, $cur - 10) } else { [Math]::Max(0, [Math]::Min(100, [int]$env:JARVIS_BRIGHT_LEVEL)) }',
-  'Invoke-CimMethod -InputObject (Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop | Select-Object -First 1) -MethodName WmiSetBrightness -Arguments @{ Timeout = 1; Brightness = [byte]$target } | Out-Null',
+  'Invoke-CimMethod -InputObject (Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop | Select-Object -First 1) -MethodName WmiSetBrightness -Arguments @{ Timeout = [uint32]1; Brightness = [byte]$target } | Out-Null',
   '@{ supported = $true; level = $target } | ConvertTo-Json -Compress',
 ].join('\n');
 
@@ -87,14 +87,27 @@ const WIN_WIFI_SET_SCRIPT = [
   'Write-Output $a.Name',
 ].join('\n');
 
-const WIN_BT_STATUS_SCRIPT = 'Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue | Select-Object -First 5 Status,FriendlyName | ConvertTo-Json -Compress';
+const WIN_BT_STATUS_SCRIPT = [
+  'try {',
+  '  Add-Type -AssemblyName System.Runtime.WindowsRuntime',
+  '  $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq "AsTask" -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq \'IAsyncOperation`1\' })[0]',
+  '  function Await($op, $t) { $m = $asTask.MakeGenericMethod($t); $task = $m.Invoke($null, @($op)); $task.Wait(-1) | Out-Null; $task.Result }',
+  '  [Windows.Devices.Radios.Radio,Windows.System.Devices,ContentType=WindowsRuntime] | Out-Null',
+  '  [Windows.Devices.Radios.RadioState,Windows.System.Devices,ContentType=WindowsRuntime] | Out-Null',
+  '  $radios = Await ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]])',
+  '  $bt = $radios | Where-Object { $_.Kind -eq "Bluetooth" } | Select-Object -First 1',
+  '  if ($bt) { @{ state = if ($bt.State -eq [Windows.Devices.Radios.RadioState]::On) { "on" } else { "off" } } | ConvertTo-Json -Compress; exit 0 }',
+  '} catch {}',
+  'Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue | Select-Object -First 5 Status,FriendlyName | ConvertTo-Json -Compress',
+].join('\n');
 
 const WIN_BT_SET_SCRIPT = [
   'Add-Type -AssemblyName System.Runtime.WindowsRuntime',
-  '$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq "AsTask" -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq "IAsyncOperation`1" })[0]',
+  '$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq "AsTask" -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq \'IAsyncOperation`1\' })[0]',
   'function Await($op, $t) { $m = $asTask.MakeGenericMethod($t); $task = $m.Invoke($null, @($op)); $task.Wait(-1) | Out-Null; $task.Result }',
   '[Windows.Devices.Radios.Radio,Windows.System.Devices,ContentType=WindowsRuntime] | Out-Null',
   '[Windows.Devices.Radios.RadioState,Windows.System.Devices,ContentType=WindowsRuntime] | Out-Null',
+  '[Windows.Devices.Radios.RadioAccessStatus,Windows.System.Devices,ContentType=WindowsRuntime] | Out-Null',
   '$radios = Await ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]])',
   '$bt = $radios | Where-Object { $_.Kind -eq "Bluetooth" } | Select-Object -First 1',
   'if (-not $bt) { [Console]::Error.WriteLine("No Bluetooth radio found."); exit 1 }',
@@ -119,13 +132,15 @@ const WIN_DUCK_SCRIPT = [
   'using System.Collections.Generic;',
   'using System.Runtime.InteropServices;',
   '[Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
-  'interface ISimpleAudioVolume { int SetMasterVolume(float fLevel, ref Guid ctx); int GetMasterVolume(out float fLevel); int SetMute(bool bMute, ref Guid ctx); int GetMute(out bool bMute); }',
+  'interface ISimpleAudioVolume { int SetMasterVolume(float fLevel, ref Guid ctx); int GetMasterVolume(out float fLevel); int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, ref Guid ctx); int GetMute([MarshalAs(UnmanagedType.Bool)] out bool bMute); }',
+  '[Guid("F4B1A599-7266-4319-A8CA-E70ACB11E8CD"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
+  'interface IAudioSessionControl {}',
   '[Guid("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
   'interface IAudioSessionControl2 { int a(); int b(); int c(); int d(); int e(); int f(); int g(); int h(); int i(); int j(); int k(); int GetProcessId(out uint pid); int l(); int m(); }',
   '[Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
-  'interface IAudioSessionEnumerator { int GetCount(out int count); int GetSession(int i, out IAudioSessionControl2 s); }',
+  'interface IAudioSessionEnumerator { int GetCount(out int count); int GetSession(int i, out IAudioSessionControl s); }',
   '[Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
-  'interface IAudioSessionManager2 { int a(); int b(); int c(); int d(); int e(); int GetSessionEnumerator(out IAudioSessionEnumerator en); }',
+  'interface IAudioSessionManager2 { int a(); int b(); int GetSessionEnumerator(out IAudioSessionEnumerator en); }',
   '[Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
   'interface IMMDevice { int Activate(ref Guid id, int clsCtx, IntPtr p, out IAudioSessionManager2 m); }',
   '[Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
@@ -133,28 +148,35 @@ const WIN_DUCK_SCRIPT = [
   '[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator {}',
   'public class JarvisDuck {',
   '  static IAudioSessionEnumerator GetEnum() {',
-  '    var e = (IMMDeviceEnumerator)new MMDeviceEnumerator(); IMMDevice d; e.GetDefaultAudioEndpoint(0, 1, out d);',
-  '    var iid = typeof(IAudioSessionManager2).GUID; IAudioSessionManager2 m; d.Activate(ref iid, 23, IntPtr.Zero, out m);',
-  '    IAudioSessionEnumerator en; m.GetSessionEnumerator(out en); return en;',
+  '    var e = (IMMDeviceEnumerator)new MMDeviceEnumerator();',
+  '    IMMDevice d; Marshal.ThrowExceptionForHR(e.GetDefaultAudioEndpoint(0, 1, out d)); if (d == null) return null;',
+  '    var iid = typeof(IAudioSessionManager2).GUID;',
+  '    IAudioSessionManager2 m; Marshal.ThrowExceptionForHR(d.Activate(ref iid, 23, IntPtr.Zero, out m)); if (m == null) return null;',
+  '    IAudioSessionEnumerator en; Marshal.ThrowExceptionForHR(m.GetSessionEnumerator(out en)); return en;',
   '  }',
-  '  public static Dictionary<uint, float> Duck(uint ownPid, float level) {',
-  '    var saved = new Dictionary<uint, float>(); var en = GetEnum(); int count = 0; en.GetCount(out count);',
+  '  public static Dictionary<uint, float> Duck(uint[] skipPids, float level) {',
+  '    var skip = new HashSet<uint>(skipPids ?? new uint[0]);',
+  '    var saved = new Dictionary<uint, float>(); var en = GetEnum(); if (en == null) return saved;',
+  '    int count = 0; Marshal.ThrowExceptionForHR(en.GetCount(out count));',
   '    var g = Guid.Empty;',
   '    for (int i = 0; i < count; i++) {',
-  '      IAudioSessionControl2 s; en.GetSession(i, out s); if (s == null) continue;',
-  '      uint pid = 0; s.GetProcessId(out pid); if (pid == 0 || pid == ownPid) continue;',
-  '      var v = s as ISimpleAudioVolume; if (v == null) continue;',
+  '      IAudioSessionControl sc; if (en.GetSession(i, out sc) != 0 || sc == null) continue;',
+  '      var s = sc as IAudioSessionControl2; if (s == null) continue;',
+  '      uint pid = 0; s.GetProcessId(out pid); if (pid == 0 || skip.Contains(pid)) continue;',
+  '      var v = sc as ISimpleAudioVolume; if (v == null) continue;',
   '      float cur = 1f; v.GetMasterVolume(out cur);',
   '      if (cur > level) { saved[pid] = cur; v.SetMasterVolume(level, ref g); }',
   '    }',
   '    return saved;',
   '  }',
   '  public static void Restore(Dictionary<uint, float> saved) {',
-  '    var en = GetEnum(); int count = 0; en.GetCount(out count); var g = Guid.Empty;',
+  '    var en = GetEnum(); if (en == null) return;',
+  '    int count = 0; Marshal.ThrowExceptionForHR(en.GetCount(out count)); var g = Guid.Empty;',
   '    for (int i = 0; i < count; i++) {',
-  '      IAudioSessionControl2 s; en.GetSession(i, out s); if (s == null) continue;',
+  '      IAudioSessionControl sc; if (en.GetSession(i, out sc) != 0 || sc == null) continue;',
+  '      var s = sc as IAudioSessionControl2; if (s == null) continue;',
   '      uint pid = 0; s.GetProcessId(out pid);',
-  '      var v = s as ISimpleAudioVolume; if (v == null) continue;',
+  '      var v = sc as ISimpleAudioVolume; if (v == null) continue;',
   '      float orig; if (saved.TryGetValue(pid, out orig)) v.SetMasterVolume(orig, ref g);',
   '    }',
   '  }',
@@ -162,7 +184,24 @@ const WIN_DUCK_SCRIPT = [
   '"@',
   '$mode = $env:JARVIS_DUCK_MODE',
   'if ($mode -eq "duck") {',
-  '  $map = [JarvisDuck]::Duck([uint32]$env:JARVIS_OWN_PID, [float]$env:JARVIS_DUCK_LEVEL)',
+  '  $skipSet = New-Object "System.Collections.Generic.HashSet[uint32]"',
+  '  foreach ($p in ($env:JARVIS_SKIP_PIDS -split ",")) { if ($p -match "^\\d+$") { [void]$skipSet.Add([uint32]$p) } }',
+  '  $appPid = [uint32]0; if ($env:JARVIS_APP_PID -match "^\\d+$") { $appPid = [uint32]$env:JARVIS_APP_PID }',
+  '  if ($appPid -gt 0) {',
+  '    [void]$skipSet.Add($appPid)',
+  '    try {',
+  '      $children = @(Get-CimInstance Win32_Process -Filter ("ParentProcessId=" + $appPid) -ErrorAction SilentlyContinue)',
+  '      foreach ($c in $children) {',
+  '        if ($c.Name -match "msedgewebview2") {',
+  '          [void]$skipSet.Add([uint32]$c.ProcessId)',
+  '          $sub = @(Get-CimInstance Win32_Process -Filter ("ParentProcessId=" + $c.ProcessId) -ErrorAction SilentlyContinue)',
+  '          foreach ($sc in $sub) { [void]$skipSet.Add([uint32]$sc.ProcessId) }',
+  '        }',
+  '      }',
+  '    } catch {}',
+  '  }',
+  '  $skipArr = [uint32[]]::new($skipSet.Count); $skipSet.CopyTo($skipArr)',
+  '  $map = [JarvisDuck]::Duck($skipArr, [float]$env:JARVIS_DUCK_LEVEL)',
   '  $out = @{}; foreach ($k in $map.Keys) { $out[[string]$k] = $map[$k] }',
   '  $out | ConvertTo-Json -Compress',
   '} else {',
@@ -316,7 +355,9 @@ export function createSystemController({
       if (r.err) throw new Error(r.stderr.trim() || 'Could not read volume (need wpctl or pactl).');
       const m = /(\d+)%/.exec(r.stdout);
       const lvl = m ? clamp(Number(m[1])) : 0;
-      return { level: lvl, muted: false, text: `Volume is at ${lvl}%.` };
+      const muteRes = await exec('pactl', ['get-sink-mute', '@DEFAULT_SINK@']);
+      const muted = !muteRes.err && /yes/i.test(muteRes.stdout);
+      return { level: lvl, muted, text: muted ? `Volume is muted (${lvl}%).` : `Volume is at ${lvl}%.` };
     }
     let r;
     if (op === 'set') r = await wp(['set-volume', '@DEFAULT_AUDIO_SINK@', `${clamp(level)}%`]);
@@ -384,7 +425,7 @@ export function createSystemController({
         if (r.err) throw new Error(r.stderr.trim() || 'Could not read Wi-Fi status.');
         const state = /^\s*State\s*:\s*(.+)$/im.exec(r.stdout)?.[1]?.trim() || 'unknown';
         const ssid = /^\s*SSID\s*:\s*(.+)$/im.exec(r.stdout)?.[1]?.trim() || '';
-        const text = ssid ? `Wi-Fi is ${state} (${ssid}).` : `Wi-Fi is ${state}.`;
+        const text = ssid ? `Wi-Fi is ${state} (SSID: ${ssid}).` : `Wi-Fi is ${state}.`;
         return { state, ssid, text };
       }
       const r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_WIFI_SET_SCRIPT], {
@@ -412,6 +453,9 @@ export function createSystemController({
         const r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_BT_STATUS_SCRIPT]);
         if (r.err) throw new Error(r.stderr.trim() || 'Could not read Bluetooth status.');
         const data = parseJson(r.stdout);
+        if (data && !Array.isArray(data) && (data.state === 'on' || data.state === 'off')) {
+          return { state: data.state, text: `Bluetooth is ${data.state}.` };
+        }
         const list = Array.isArray(data) ? data : data ? [data] : [];
         if (!list.length) return { state: 'unavailable', text: 'No Bluetooth device detected.' };
         const on = list.some((d) => String(d.Status).toLowerCase() === 'ok');
@@ -509,47 +553,58 @@ export function createAudioDucker({
   platform = process.platform,
   duckLevel = 0.25,
   ownPid = process.pid,
+  appPid = 0,
 } = {}) {
   let depth = 0;
   let saved = null;
-  let inFlight = null;
+  let queue = Promise.resolve();
 
-  const restoreSaved = () => {
-    if (!saved || !Object.keys(saved).length) { saved = null; return; }
-    const snapshot = saved;
-    saved = null;
-    Promise.resolve(exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_DUCK_SCRIPT], {
-      env: { ...process.env, JARVIS_DUCK_MODE: 'restore', JARVIS_DUCK_SAVED: JSON.stringify(snapshot) },
-    })).catch(() => {});
+  const skipPids = () => [ownPid, appPid].filter((n) => Number.isInteger(n) && n > 0).join(',');
+
+  const enqueueRestore = () => {
+    const p = queue.then(async () => {
+      if (depth > 0 || !saved || !Object.keys(saved).length) return;
+      const snapshot = saved;
+      saved = null;
+      await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_DUCK_SCRIPT], {
+        env: { ...process.env, JARVIS_DUCK_MODE: 'restore', JARVIS_DUCK_SAVED: JSON.stringify(snapshot) },
+      });
+    }).catch(() => {});
+    queue = p;
+    return p;
   };
 
   function duck() {
     if (!enabled() || platform !== 'win32') return false;
     depth++;
     if (depth > 1) return true;
-    const p = Promise.resolve(exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_DUCK_SCRIPT], {
-      env: { ...process.env, JARVIS_DUCK_MODE: 'duck', JARVIS_OWN_PID: String(ownPid), JARVIS_DUCK_LEVEL: String(duckLevel) },
-    }))
-      .then((r) => {
-        const parsed = r && !r.err ? parseJson(r.stdout) : null;
-        if (parsed && typeof parsed === 'object') {
-          saved = parsed;
-          if (depth === 0) restoreSaved();
-        }
-      })
-      .catch(() => {})
-      .finally(() => { if (inFlight === p) inFlight = null; });
-    inFlight = p;
+    const p = queue.then(async () => {
+      if (depth === 0) return;
+      const r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_DUCK_SCRIPT], {
+        env: {
+          ...process.env,
+          JARVIS_DUCK_MODE: 'duck',
+          JARVIS_SKIP_PIDS: skipPids(),
+          JARVIS_APP_PID: String(appPid || 0),
+          JARVIS_DUCK_LEVEL: String(duckLevel),
+        },
+      });
+      const parsed = r && !r.err ? parseJson(r.stdout) : null;
+      if (parsed && typeof parsed === 'object' && Object.keys(parsed).length) {
+        saved = { ...parsed, ...(saved || {}) };
+      }
+    }).catch(() => {});
+    queue = p;
     return true;
   }
 
   function restore() {
     if (depth === 0) {
-      if (saved) restoreSaved();
+      if (saved) enqueueRestore();
       return false;
     }
     depth = Math.max(0, depth - 1);
-    if (depth === 0 && !inFlight) restoreSaved();
+    if (depth === 0) enqueueRestore();
     return true;
   }
 
@@ -557,7 +612,7 @@ export function createAudioDucker({
     duck,
     restore,
     active: () => depth > 0,
-    dispose() { depth = 0; restoreSaved(); },
+    dispose() { depth = 0; return enqueueRestore(); },
   };
 }
 

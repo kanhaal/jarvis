@@ -68,6 +68,14 @@ const hasFormat = (node) => {
   const timedOut = camera.capture();
   await assert.rejects(timedOut, /timed out/);
   clearTimeout(hold);
+
+  // AbortSignal cancels capture and emits camera_cancel.
+  const ac = new AbortController();
+  const aborted = camera.capture(ac.signal);
+  const cancelId = uiMsgs.at(-1).id;
+  ac.abort();
+  await assert.rejects(aborted, /cancelled/);
+  assert.deepEqual(uiMsgs.at(-1), { kind: 'camera_cancel', id: cancelId });
 }
 
 // host.js must handle camera_snap and always stop media tracks inside finally.

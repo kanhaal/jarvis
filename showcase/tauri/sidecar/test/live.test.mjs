@@ -246,17 +246,18 @@ const audio = (data) => ({ serverContent: { modelTurn: { parts: [{ inlineData: {
   assert.equal(t.calls.length, 2);
 }
 
-{ // A reconnect that fails gives up with an error instead of looping.
+{ // A reconnect that keeps failing retries up to RETRIES times, then gives up instead of looping.
   const t = fakeTransport();
   let n = 0;
   const out = [];
   const connect = async (p) => { if (n++ > 0) throw new Error('socket hang up'); return t.connect(p); };
-  const live = createLive({ connect, emit: (e) => out.push(e), key: 'k', model: 'm', voice: 'v', systemInstruction: '' });
+  const live = createLive({ connect, emit: (e) => out.push(e), key: 'k', model: 'm', voice: 'v', systemInstruction: '', retryDelayMs: () => 0 });
   await live.start();
   t.calls[0].server({ sessionResumptionUpdate: { newHandle: 'h', resumable: true } });
   t.calls[0].drop(1011, '');
-  await tick(); await tick();
-  assert.equal(out.find((e) => e.type === 'error').reason, 'network');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(n, 4, '1 initial connect + 3 retries');
+  assert.equal(out.find((e) => e.type === 'error').reason, 'dropped');
   assert.equal(live.state, 'closed');
 }
 
@@ -308,6 +309,88 @@ const audio = (data) => ({ serverContent: { modelTurn: { parts: [{ inlineData: {
   live.stop();
   await new Promise((r) => setTimeout(r, 60));
   assert.equal(t.calls.length, 2, 'stop() cancels pending retry timer');
+}
+
+{ // Mid-speech drop with resumption handle flushes audioEnd, resets in-flight state, and increments turn id.
+  const { t, out, live } = setup();
+  await live.start();
+  const s = t.calls[0];
+  s.server({ sessionResumptionUpdate: { newHandle: 'h-mid', resumable: true } });
+  s.server({ serverContent: { inputTranscription: { text: 'Hello ' } } });
+  s.server(audio('AQID'));
+  const firstId = out.find((e) => e.type === 'audio').id;
+  const before = out.length;
+  s.drop(1011, 'mid-speech drop');
+  await tick();
+  assert.equal(t.calls.length, 2);
+  const resumeEvents = out.slice(before);
+  assert.deepEqual(resumeEvents.find((e) => e.type === 'audioEnd'), { type: 'audioEnd', id: firstId });
+  t.calls[1].server(audio('BAUG'));
+  const secondId = out.slice(before).find((e) => e.type === 'audio').id;
+  assert.notEqual(secondId, firstId, 'new reply after resume gets a new audio turn id');
+  t.calls[1].server({ serverContent: { inputTranscription: { text: 'Again' } } });
+  assert.equal(out.filter((e) => e.type === 'turn').length, 2, 'resume resets userTurn for next utterance');
+}
+
+{ // serverContent.interrupted flushes heard caption and resets userTurn so the next inputTranscription starts a new turn.
+  const { t, out, live } = setup();
+  await live.start();
+  const s = t.calls[0];
+  s.server({ serverContent: { inputTranscription: { text: 'First question' } } });
+  s.server(audio('AQID'));
+  s.server({ serverContent: { interrupted: true } });
+  const doneCap = out.find((e) => e.type === 'caption' && e.who === 'user' && e.done);
+  assert.deepEqual(doneCap, { type: 'caption', who: 'user', text: 'First question', done: true });
+  s.server({ serverContent: { inputTranscription: { text: 'Wait actually' } } });
+  assert.equal(out.filter((e) => e.type === 'turn').length, 2, 'interrupted resets userTurn');
+}
+
+{ // earlyClose before ready/connect settles triggers reconnect when a resumption handle exists.
+  const t = fakeTransport();
+  let n = 0;
+  const out = [];
+  const connect = async (p) => {
+    const s = await t.connect(p);
+    if (n++ === 1) {
+      // Simulate server closing right before connect() resolves.
+      queueMicrotask(() => {});
+      s.drop(1011, 'early close');
+    }
+    return s;
+  };
+  const live = createLive({
+    connect, emit: (e) => out.push(e), key: 'k', model: 'm', voice: 'v', systemInstruction: '',
+    retryDelayMs: () => 0,
+  });
+  await live.start();
+  t.calls[0].server({ sessionResumptionUpdate: { newHandle: 'h-early', resumable: true } });
+  t.calls[0].drop(1011, '');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(t.calls.length, 3, 'earlyClose during reconnect triggers another reconnect attempt');
+  assert.equal(live.state, 'listening');
+  assert.ok(!out.some((e) => e.type === 'error'));
+}
+
+{ // Transient connect failure while resuming retries with backoff instead of immediately hanging up.
+  const t = fakeTransport();
+  let n = 0;
+  const out = [];
+  const connect = async (p) => {
+    const i = n++;
+    if (i === 1) throw new Error('ECONNRESET transient');
+    return t.connect(p);
+  };
+  const live = createLive({
+    connect, emit: (e) => out.push(e), key: 'k', model: 'm', voice: 'v', systemInstruction: '',
+    retryDelayMs: () => 5,
+  });
+  await live.start();
+  t.calls[0].server({ sessionResumptionUpdate: { newHandle: 'h-retry', resumable: true } });
+  t.calls[0].drop(1011, '');
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(t.calls.length, 2, 'recovers on retry after transient connect failure');
+  assert.equal(live.state, 'listening');
+  assert.ok(!out.some((e) => e.type === 'error'));
 }
 
 console.log('live ok');

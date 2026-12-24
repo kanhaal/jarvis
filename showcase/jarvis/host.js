@@ -496,7 +496,7 @@
     if (m.state === 'closed') { liveFresh = false; listen?.close(); listen = null; if (notchOn() && !responding) N().close(); return; }
     if (m.hint) liveHint = m.hint;
     const open = () => { if (!listen && !ask) { endTalk(); listen = a.listen({ placeholder: liveHint }); } };
-    if (m.heard != null) { liveFresh = false; if (notchOn()) N().heard(m.heard); else { open(); listen?.set(m.heard); } return; }
+    if (m.heard != null) { liveFresh = false; if (responding) return; if (notchOn()) N().heard(m.heard); else { open(); listen?.set(m.heard); } return; }
     if (m.state === 'connecting' || (m.state === 'listening' && liveFresh)) {
       liveFresh = m.state === 'connecting';
       if (notchOn()) { N().listen(); return; }
@@ -525,14 +525,19 @@
     addEventListener('resize', () => requestAnimationFrame(() => requestAnimationFrame(flush)), { once: true });
   };
 
+  const activeCameras = new Map();
   async function snapCamera(id) {
+    if (Array.isArray(window.JARVIS_ONLY) && !window.JARVIS_ONLY.includes('sidekick')) return;
     if (!navigator.mediaDevices?.getUserMedia) {
       send({ type: 'camera_result', id, error: 'Camera access is unavailable in this window.' });
       return;
     }
+    const ctrl = { cancelled: false, cancel: null };
+    activeCameras.set(id, ctrl);
     let stream = null;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+      if (ctrl.cancelled) return;
       const video = document.createElement('video');
       video.muted = true;
       video.playsInline = true;
@@ -543,8 +548,12 @@
           video.onerror = () => rej(new Error('Could not read camera frame.'));
           video.play?.().catch(() => {});
         }),
-        new Promise((_res, rej) => setTimeout(() => rej(new Error('Camera warm-up timed out.')), 3000)),
+        new Promise((_res, rej) => {
+          const t = setTimeout(() => rej(new Error('Camera warm-up timed out.')), 3000);
+          ctrl.cancel = () => { clearTimeout(t); rej(new Error('Webcam capture cancelled.')); };
+        }),
       ]);
+      if (ctrl.cancelled) return;
       const vw = video.videoWidth || 640;
       const vh = video.videoHeight || 480;
       const scale = Math.min(1, 1024 / vw);
@@ -554,13 +563,14 @@
       canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
       const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
       const data = dataUrl.replace(/^data:image\/jpeg;base64,/, '');
-      send({ type: 'camera_result', id, data, mediaType: 'image/jpeg' });
+      if (!ctrl.cancelled) send({ type: 'camera_result', id, data, mediaType: 'image/jpeg' });
     } catch (err) {
-      send({ type: 'camera_result', id, error: err?.message || 'Camera capture failed.' });
+      if (!ctrl.cancelled) send({ type: 'camera_result', id, error: err?.message || 'Camera capture failed.' });
     } finally {
       if (stream) {
         for (const t of stream.getTracks()) t.stop();
       }
+      activeCameras.delete(id);
     }
   }
 
@@ -568,6 +578,7 @@
     Jarvis.wake?.(); // the frame loop naps while the sidekick is hidden
     if (m.kind === 'speech') { Jarvis.voiceOut?.handle(m); return; } // plays on, even while it changes screens
     if (m.kind === 'camera_snap') { snapCamera(m.id); return; }
+    if (m.kind === 'camera_cancel') { const c = activeCameras.get(m.id); if (c) { c.cancelled = true; c.cancel?.(); } return; }
     if (held) { held.q.push(m); return; }
     if (m.kind === 'notch') { if (Jarvis.notch) { Jarvis.notch.enabled = !!m.on; if (m.style) Jarvis.notch.style = m.style; if (!m.on) Jarvis.notch.close(); } return; }
     if (m.kind === 'sound') { if (Jarvis.sfx) Jarvis.sfx.enabled = m.on; return; }

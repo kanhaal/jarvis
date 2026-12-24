@@ -132,4 +132,42 @@ const memSecrets = () => {
   assert.equal(bridge.status().configured, false);
 }
 
+// /stop executes immediately via pollOnce even while an earlier non-control command is still running.
+{
+  const secrets = memSecrets();
+  await secrets.set('telegram-bot-token', VALID_TOKEN);
+  let releaseCmd;
+  let stopCount = 0;
+  let pollStep = 0;
+  const sent = [];
+  const bridge = createTelegramBridge({
+    secrets,
+    allowedChats: () => ['555111'],
+    pollTimeoutSec: 0,
+    retryDelayMs: 5,
+    onStop: async () => { stopCount++; releaseCmd?.(); },
+    onCommand: async () => new Promise((res) => { releaseCmd = () => res('done'); }),
+    guard: async () => ({ level: 'safe' }),
+    fetch: async (url, init) => {
+      if (url.endsWith('/getMe')) return { ok: true, json: async () => ({ ok: true, result: { id: 1, username: 'tbot' } }) };
+      if (url.endsWith('/sendMessage')) { sent.push(JSON.parse(init.body)); return { ok: true, json: async () => ({ ok: true, result: { message_id: sent.length } }) }; }
+      if (url.endsWith('/getUpdates')) {
+        pollStep++;
+        if (pollStep === 1) return { ok: true, json: async () => ({ ok: true, result: [{ update_id: 1, message: { chat: { id: 555111 }, text: 'slow task' } }] }) };
+        if (pollStep === 2) return { ok: true, json: async () => ({ ok: true, result: [{ update_id: 2, message: { chat: { id: 555111 }, text: '/stop' } }] }) };
+        return new Promise((_res, rej) => {
+          init.signal?.addEventListener('abort', () => rej(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
+        });
+      }
+      return { ok: false, status: 404, json: async () => ({ ok: false }) };
+    },
+  });
+  await bridge.init();
+  bridge.start();
+  await new Promise((r) => setTimeout(r, 150));
+  bridge.stop();
+  assert.equal(stopCount, 1, '/stop fired while slow task was pending');
+  assert.ok(sent.some((m) => /Stop signal sent/.test(m.text)));
+}
+
 console.log('telegram tests: passed');

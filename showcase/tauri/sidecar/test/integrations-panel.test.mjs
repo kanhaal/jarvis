@@ -78,12 +78,17 @@ const loadPanel = async (search, extraState) => {
   w.document.querySelector('[data-k="mcp:preset:github"]').dispatchEvent(new page.Event('click'));
   w.document.querySelector('[data-k="int:workspace:connect"]').dispatchEvent(new page.Event('click'));
   w.document.querySelector('[data-k="int:telegram:toggle"]').dispatchEvent(new page.Event('click'));
+  w.document.querySelector('[data-k="int:webhook:copy"]').dispatchEvent(new page.Event('click'));
   w.document.querySelector('[data-k="int:webhook:toggle"]').dispatchEvent(new page.Event('click'));
   const menuIds = sent.filter((m) => m.type === 'menu').map((m) => m.id);
   assert.ok(menuIds.includes('mcp:preset:github'));
   assert.ok(menuIds.includes('int:workspace:connect'));
   assert.ok(menuIds.includes('int:telegram:toggle'));
+  assert.ok(menuIds.includes('int:webhook:copy'));
   assert.ok(menuIds.includes('int:webhook:toggle'));
+
+  const sidekickSrc = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
+  assert.match(sidekickSrc, /import\s*\{[^}]*\bcheckMcpServer\b[^}]*\}\s*from\s*'\.\/safety\.mjs'/);
 }
 
 // General page renders Automation & sensors group before Help.

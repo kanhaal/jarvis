@@ -9,7 +9,7 @@
   // pauses (a tool running) don't count; it eases back after a reply with none late. Elsewhere it stays LEAD.
   const ADAPT = !!window.JARVIS_LINUX, MAX_LEAD = 1, JITTER = 0.5;
   let lead = LEAD, late = false;
-  let ac = null, out = null, meter = null, buf = null, id = null, endAt = 0, live = [], lv = 0;
+  let ac = null, out = null, meter = null, buf = null, id = null, endAt = 0, live = [], lv = 0, replyGain = null;
   // How fast the voice talks (characters a second), learned from each whole reply: its audio length against how much
   // text it said. Drawings pace their marks to it (ink.js).
   let rate = 15, secs = 0;
@@ -44,20 +44,31 @@
   const stop = () => {
     if (id) isOver(id);
     id = null; endAt = 0;
-    if (!ac || !live.length) return;
+    const oldGain = replyGain; replyGain = null;
+    if (!ac || !live.length) {
+      if (oldGain) { try { oldGain.disconnect?.(); } catch {} }
+      return;
+    }
     const t = ac.currentTime, old = live; live = [];
-    out.gain.cancelScheduledValues(t); out.gain.setValueAtTime(out.gain.value, t); out.gain.linearRampToValueAtTime(0, t + 0.04);
+    const target = oldGain || out;
+    target.gain.cancelScheduledValues(t); target.gain.setValueAtTime(target.gain.value, t); target.gain.linearRampToValueAtTime(0, t + 0.04);
     for (const s of old) { try { s.stop(t + 0.05); } catch { /* not started */ } }
+    if (oldGain) setTimeout(() => { try { oldGain.disconnect?.(); } catch {} }, 60);
   };
 
   const play = (m) => {
     const a = ctx();
     if (m.id !== id) { stop(); id = m.id; secs = 0; sched = []; if (!late) lead = Math.max(LEAD, lead * 0.75); late = false; }
     const b = pcm(m.pcm, m.rate || 44100), s = a.createBufferSource();
-    s.buffer = b; s.connect(out);
     const now = a.currentTime;
-    // A new reply fades in over 30 ms (a replaced reply's tail never plays at full level).
-    if (!live.length) { out.gain.cancelScheduledValues(now); out.gain.setValueAtTime(0, now); out.gain.linearRampToValueAtTime(1, now + 0.03); }
+    // Each reply gets its own GainNode so a new reply arriving right after stop() never cancels the old fade-out.
+    if (!replyGain) {
+      replyGain = a.createGain();
+      replyGain.connect(out);
+      replyGain.gain.setValueAtTime(0, now);
+      replyGain.gain.linearRampToValueAtTime(1, now + 0.03);
+    }
+    s.buffer = b; s.connect(replyGain);
     const gap = endAt ? now - endAt : 0; // > 0: what was queued has already played out
     let cushion = LEAD;
     if (ADAPT && gap > 0 && gap < JITTER) { late = true; lead = Math.min(MAX_LEAD, lead * 2); cushion = lead; }
@@ -98,7 +109,7 @@
     },
     lead: () => lead,
     // That reply has nothing left to play: its end arrived (or it was stopped), and nothing is still sounding.
-    finished(rid) { return !this.playing() && (!rid || over.has(rid)); },
+    finished(rid) { return !this.playing() && !(ac && ac.state === 'suspended' && live.length > 0) && (!rid || over.has(rid)); },
     // Smoothed RMS, roughly 0 (quiet) to 1 (loud speech).
     level() {
       if (!this.playing()) return (lv = 0);
