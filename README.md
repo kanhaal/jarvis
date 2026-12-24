@@ -40,9 +40,12 @@ Or grab the latest installer from [Releases](https://github.com/kanhaal/jarvis/r
 
 ## Features
 
-- **Live British Jarvis voice** — real-time Gemini Live speech-to-speech, no extra voice keys required.
-- **Screen vision & control** — sees your screen, draws/points on it, and acts in apps when you allow it.
-- **Second brain** — local markdown notes (`_raw`, `_context`, `_research`, `projects`, `.agents/skills`) that Jarvis reads and remembers across sessions.
+- **Live British Jarvis voice** — real-time Gemini Live speech-to-speech, no extra voice keys required, plus Windows echo gate and optional adaptive audio ducking.
+- **Screen & webcam vision** — sees your screen, draws/points on it, acts in apps when allowed, and takes on-demand single-frame webcam snapshots (always asks first).
+- **Second brain & offline PDF RAG** — local markdown notes (`_raw`, `_context`, `_research`, `projects`, `.agents/skills`) plus BM25 search over local documents and PDFs via `unpdf`.
+- **Laptop, media, weather & workflows** — battery/system info, volume, brightness, Wi-Fi, Bluetooth, power controls, weather (`wttr.in` + Open-Meteo), YouTube/Spotify playback, browser shortcuts, and named workspace setups (`coding`, `research`, `video`, or custom).
+- **Proactive monitor & offline failover** — 0–10 importance scoring for battery, calendar, and email alerts, feedback-tuned thresholds, RAM-only active window context, and automatic local model failover when offline.
+- **Google Workspace & messaging** — Gmail, Calendar, Drive, Docs, Sheets, and Tasks via the [Apps Script bridge](docs/apps_script/jarvis_workspace_bridge.gs); fuzzy contacts lookup, WhatsApp drafts & Cloud API, allowlisted Telegram remote bot, n8n/webhooks (outgoing + localhost `127.0.0.1` server), and quick MCP presets (Playwright, GitHub).
 - **In-app auto-updates** — every push to `main` builds and signs a new Windows release, and Jarvis updates itself in-app.
 
 ## Build from source
@@ -58,4 +61,4 @@ Requires Rust, Node.js 22+, and [Tauri 2 prerequisites](https://v2.tauri.app/sta
 
 ## License & Credits
 
-Licensed under [AGPL-3.0](LICENSE). Customized by [kanhaal](https://github.com/kanhaal), based on [Jarvis](https://github.com/EricTechPro/jarvis) by EricTechPro and [Roamies](https://github.com/kenkaiiii/roamies) by Ken Kai.
+Licensed under [AGPL-3.0](LICENSE). Customized by [kanhaal](https://github.com/kanhaal), based on [Jarvis](https://github.com/EricTechPro/jarvis) by EricTechPro and [Roamies](https://github.com/kenkaiiii/roamies) by Ken Kai. Additional features and the Apps Script bridge were adapted from [pranithvelar/Jarvis](https://github.com/pranithvelar/Jarvis) and [pranithvelar/jarvis_experiment](https://github.com/pranithvelar/jarvis_experiment) (MIT); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

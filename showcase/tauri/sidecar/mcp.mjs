@@ -16,6 +16,11 @@ export const SECRET_MARK = '@jarvis-secret'; // an env or header value kept in t
 export const isSecretMark = (v) => v === SECRET_MARK || v === '@roamies-secret';
 const PREFIX = (server) => `mcp__${server}__`;
 
+export const MCP_PRESETS = [
+  { name: 'playwright', label: 'Playwright Browser', hint: 'Navigate, click, snapshot and fill web pages in a browser', command: 'npx', args: ['-y', '@playwright/mcp@latest'] },
+  { name: 'github', label: 'GitHub', hint: 'Search repos, issues, pull requests and code on GitHub', url: 'https://api.githubcopilot.com/mcp/', headerKeys: ['Authorization'], bearer: true },
+];
+
 /** Where other apps keep their MCP lists: GG Coder's, and Claude Desktop's. */
 export function importPaths({ home = os.homedir(), platform = process.platform, env = process.env } = {}) {
   const claude = platform === 'darwin' ? path.join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json')

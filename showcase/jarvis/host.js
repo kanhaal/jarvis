@@ -525,9 +525,49 @@
     addEventListener('resize', () => requestAnimationFrame(() => requestAnimationFrame(flush)), { once: true });
   };
 
+  async function snapCamera(id) {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      send({ type: 'camera_result', id, error: 'Camera access is unavailable in this window.' });
+      return;
+    }
+    let stream = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+      const video = document.createElement('video');
+      video.muted = true;
+      video.playsInline = true;
+      video.srcObject = stream;
+      await Promise.race([
+        new Promise((res, rej) => {
+          video.onloadeddata = () => res();
+          video.onerror = () => rej(new Error('Could not read camera frame.'));
+          video.play?.().catch(() => {});
+        }),
+        new Promise((_res, rej) => setTimeout(() => rej(new Error('Camera warm-up timed out.')), 3000)),
+      ]);
+      const vw = video.videoWidth || 640;
+      const vh = video.videoHeight || 480;
+      const scale = Math.min(1, 1024 / vw);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(vw * scale));
+      canvas.height = Math.max(1, Math.round(vh * scale));
+      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+      const data = dataUrl.replace(/^data:image\/jpeg;base64,/, '');
+      send({ type: 'camera_result', id, data, mediaType: 'image/jpeg' });
+    } catch (err) {
+      send({ type: 'camera_result', id, error: err?.message || 'Camera capture failed.' });
+    } finally {
+      if (stream) {
+        for (const t of stream.getTracks()) t.stop();
+      }
+    }
+  }
+
   window.__jarvisHost = (m) => {
     Jarvis.wake?.(); // the frame loop naps while the sidekick is hidden
     if (m.kind === 'speech') { Jarvis.voiceOut?.handle(m); return; } // plays on, even while it changes screens
+    if (m.kind === 'camera_snap') { snapCamera(m.id); return; }
     if (held) { held.q.push(m); return; }
     if (m.kind === 'notch') { if (Jarvis.notch) { Jarvis.notch.enabled = !!m.on; if (m.style) Jarvis.notch.style = m.style; if (!m.on) Jarvis.notch.close(); } return; }
     if (m.kind === 'sound') { if (Jarvis.sfx) Jarvis.sfx.enabled = m.on; return; }

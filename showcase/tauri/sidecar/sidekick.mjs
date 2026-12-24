@@ -66,7 +66,7 @@ import { detailsText, explain } from './errors.mjs';
 import { aboutJarvis } from './about.mjs';
 import { createUpdater } from './updates.mjs';
 import { whatsNewOnStart } from './whatsnew.mjs';
-import { createMcp, createMcpTools } from './mcp.mjs';
+import { MCP_PRESETS, createMcp, createMcpTools } from './mcp.mjs';
 import { createLiveBrain } from './livebrain.mjs';
 import { guardTools } from './loopguard.mjs';
 import { deleteSkill, listSkills, readSkill, saveSkill, setExtraSkillsDir, skillIndex } from './skills.mjs';
@@ -84,6 +84,8 @@ import { createContacts, createContactsTools } from './contacts.mjs';
 import { createWhatsappClient, createWhatsappTools } from './whatsapp.mjs';
 import { createTelegramBridge, createTelegramTools } from './telegram.mjs';
 import { createWebhookServer, createWebhookTools, createWebhooks } from './webhooks.mjs';
+import { createRagIndex, createRagTools } from './rag.mjs';
+import { createCamera, createCameraTools } from './camera.mjs';
 import { z } from 'zod';
 
 console.log = console.info = (...a) => console.error(...a);
@@ -885,6 +887,11 @@ tools.push(...createWebhookTools({
   ask, isYes, userName,
   allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow,
 }));
+// Stage 4: offline local document/PDF RAG search and on-demand webcam vision.
+const rag = createRagIndex({ dir: DATA_DIR, home: HOME });
+const camera = createCamera({ ui });
+tools.push(...createRagTools({ rag, defaultDirs: () => [config.secondBrain?.root, WORKDIR].filter(Boolean), home: HOME }));
+tools.push(...createCameraTools({ camera, ask, isYes, allowActions: () => !!config.allowActions, userName }));
 let requestNo = 0; // the request being answered (nextTurn), for holdAfterLaunch
 holdAfterLaunch(tools, () => requestNo);
 // Every call's outcome in the log and a stop for loops (loopguard.mjs), for Classic and Live alike.
@@ -1013,7 +1020,7 @@ When you write as ${userName} (an email, a message, a post, a form answer), soun
 Their facts are theirs: never invent ${userName}'s details (a name, address, account, date, link, number, or who someone is) or fill in dummy data where theirs belongs. Use what they told you, what you remember and what's on screen; if something only they know is still missing, do the part that doesn't need it, then ask one short, bundled question for the rest. On a small ambiguity, take the likeliest reading and go.
 Anything that goes to other people (an email, message, post, comment, invite) is a draft until ${userName} has seen that exact text and said yes, unless they dictated it word for word: write it, show it, then wait.
 You can really help: look at the screen or just one app's window, open apps, websites and files, read and search files, search the web (web_search) and read pages (web_fetch, with offset to read on), and, when the user has allowed it, write files, run shell commands${HANDS_OK ? ' and work other apps for them: fill in forms, type, click buttons (read_window, then act_in_app)' : ''}. Whether that's allowed right now is in the <live-state> block. You can also grow what you can do, whenever ${userName} asks: connect apps and services like Linear, Notion or GitHub through their MCP servers (add_connection), install skills from a link or by name (install_skill), and have a background agent do work on a schedule (schedule_job). So never say you can't connect something or add a skill: offer to.
-You also have built-in laptop, weather, media and workflow tools: system_control (battery, system info, volume, brightness, Wi-Fi, Bluetooth, lock/sleep/restart/shutdown, closing apps), get_weather (current weather and 1–3 day forecast), media_control (play/pause/next/previous/stop, play music on YouTube or Spotify, search YouTube, and YouTube/browser tab shortcuts), and run_workflow / manage_workflow (named workspace setups such as coding, research or video), plus google_workspace (Gmail, Calendar, Drive, Docs, Sheets and Tasks via the Apps Script bridge), background_events (proactive alerts and recent active window context), contacts (fuzzy contact lookup), send_whatsapp (wa.me drafts or Meta Cloud API), telegram_bot (remote bot with chat allowlist), and trigger_webhook / manage_webhook (n8n and external webhooks).
+You also have built-in laptop, weather, media and workflow tools: system_control (battery, system info, volume, brightness, Wi-Fi, Bluetooth, lock/sleep/restart/shutdown, closing apps), get_weather (current weather and 1–3 day forecast), media_control (play/pause/next/previous/stop, play music on YouTube or Spotify, search YouTube, and YouTube/browser tab shortcuts), and run_workflow / manage_workflow (named workspace setups such as coding, research or video), plus google_workspace (Gmail, Calendar, Drive, Docs, Sheets and Tasks via the Apps Script bridge), background_events (proactive alerts and recent active window context), contacts (fuzzy contact lookup), send_whatsapp (wa.me drafts or Meta Cloud API), telegram_bot (remote bot with chat allowlist), trigger_webhook / manage_webhook (n8n and external webhooks), index_documents / search_documents (offline local PDF & markdown RAG), and camera_snapshot (on-demand webcam snapshot).
 Show, don't just tell. When they ask how to do something in an app (${process.platform === 'darwin' ? '"how do I add a layer mask"' : 'a how-to'}), walk them through it with draw (one call, a beat per step). When they ask what they're looking at or where something is, mark it on screen with draw (ring, frame, label, point) instead of describing where it is. When they ask you to explain, compare or teach something, draw it without being asked: the picture goes on cards beside their window while you say the short version. Pick the card by the question. How something works or happens: a model with moving parts for a physical thing (an engine, a piston, a heart, a pulley), with a flow beside it only when it also runs in stages; a flow for a process, a chain of causes or a decision (how a bill becomes law, what happens when a page loads). Comparing two or more things: table. How many, how much, biggest or fastest: bars (graph for a curve or a change over time). Where a place is: map. When, in what order, the history of something: timeline. Solving or working out maths: math, a step per line (geometry for a figure with angles or lengths). The parts of a thing ("the parts of a guitar"): see_photo, then a photo with labels. "Test me" or "quiz me": quiz. A compound: molecule. One or two cards per answer, the ones that carry it, and never the same content again as "- " points. Don't draw for a quick fact (a date, a capital, a score, a definition in a sentence), an opinion or advice, small talk, a yes or no, anything they asked for in one line or one sentence, or when they say not to: those are just said. Before you call draw, write one short line first: the answer to anything they said or asked besides the drawing ("I'm good, thanks!"), or what you're about to show. It's said while the drawing is made, so they hear you straight away and in order. After draw, add one short new line (a question, what comes next) or nothing.
 Trust your earlier answers: screenshots and window reads are trimmed from the conversation after a while to save space, so an earlier answer may rest on something you can no longer see. That doesn't make it wrong; never "correct" or take back an earlier answer for that reason.
 The screen keeps changing: ${userName} switches pages, tabs, apps and windows between messages. For every new request about the screen ("this page", "here", "where's X"), work from a fresh look (draw or click_text with text, read_window or a screenshot made now), never from what you saw for an earlier request. If they say you marked the wrong thing, look again before retrying.
@@ -2511,6 +2518,25 @@ function panelState() {
     intro: !!intro,
     // The latest error anyone saw, for Copy last error.
     problem: lastProblem ? { code: lastProblem.code, at: lastProblem.at } : null,
+    integrations: {
+      workspace: { connected: workspace.configured() },
+      telegram: telegram.status(),
+      whatsapp: { cloud: whatsapp.cloudConfigured() },
+      webhooks: { count: webhooks.list().length, server: webhookServer.status() },
+      workflows: workflows.list().length,
+      contacts: contacts.list().length,
+      presets: MCP_PRESETS.filter((p) => !mcp.has(p.name)).map(({ name, label, hint }) => ({ name, label, hint })),
+    },
+    extras: {
+      backgroundMonitor: config.backgroundMonitor !== false,
+      interruptThreshold: config.interruptThreshold ?? 8,
+      offlineFailover: config.offlineFailover !== false,
+      online: connectivity.status().online,
+      adaptiveVolume: !!config.adaptiveVolume,
+      win: process.platform === 'win32',
+      defaultLocation: config.defaultLocation || '',
+      alerts: monitor.status().stored,
+    },
   };
 }
 
@@ -2805,6 +2831,105 @@ async function onMenu(id, via) {
     menu();
   }
   else if (id === 'askconnect') await typeToAsk({ value: 'Connect my ' });
+  else if (id.startsWith('mcp:preset:')) {
+    const pName = id.slice('mcp:preset:'.length);
+    const preset = MCP_PRESETS.find((p) => p.name === pName);
+    if (!preset) return;
+    if (mcp.has(preset.name)) { panelNote(`${preset.label} is already connected.`); return; }
+    const v = checkMcpServer({ name: preset.name, command: preset.command, args: preset.args, url: preset.url });
+    if (v.level === 'block') { panelNote(v.reason, true); return; }
+    if (preset.command && !config.allowActions) {
+      panelNote('Turn on "Allow file edits and commands" on General to run a local MCP server.', true);
+      return;
+    }
+    const ok = isYes(await ask({ placeholder: `Connect ${preset.label}? ${v.reason}`, choices: ['Allow', "Don't allow"] }));
+    if (!ok) return;
+    const secretHeaders = {};
+    for (const k of preset.headerKeys ?? []) {
+      const val = await ask({ prompt: `Paste the ${k === 'Authorization' ? 'key or token' : k} for ${preset.label} (kept in your ${KEY_STORE}, never in the chat)`, placeholder: k, mask: true });
+      if (!String(val ?? '').trim()) { panelNote(`${preset.label} setup cancelled.`, true); return; }
+      const trimmed = String(val).trim();
+      secretHeaders[k] = preset.bearer && !/^bearer\s/i.test(trimmed) ? `Bearer ${trimmed}` : trimmed;
+    }
+    const probe = await mcp.probe({ name: preset.name, command: preset.command, args: preset.args, url: preset.url, headers: secretHeaders });
+    if (!probe.ok && !probe.requiresAuth) { panelNote(`Couldn't connect ${preset.label}: ${probe.error ?? 'no answer'}`, true); return; }
+    const added = await mcp.add({ name: preset.name, command: preset.command, args: preset.args, url: preset.url, secretHeaders });
+    if (added?.requiresAuth) await mcp.login(preset.name, (u) => openUrl(u)).catch((e) => panelNote(`${preset.label} sign-in: ${e.message}`, true));
+    panelNote(`Connected ${preset.label}.`);
+    menu();
+  }
+  else if (id === 'int:workspace:connect') {
+    const raw = await ask({ prompt: `Paste your Google Apps Script Web App URL (kept in your ${KEY_STORE}, never in the chat)`, placeholder: 'https://script.google.com/macros/s/…/exec', mask: true });
+    if (!String(raw ?? '').trim()) return;
+    try {
+      await workspace.setUrl(raw);
+      await workspace.call('test');
+      panelNote('Google Workspace connected.');
+    } catch (e) {
+      await workspace.clearUrl();
+      panelNote(`Google Workspace failed: ${e.message}`, true);
+    }
+    menu();
+  }
+  else if (id === 'int:workspace:disconnect') {
+    await workspace.clearUrl();
+    panelNote('Disconnected Google Workspace.');
+    menu();
+  }
+  else if (id === 'int:telegram:configure') {
+    const raw = await ask({ prompt: `Paste your Telegram BotFather token (kept in your ${KEY_STORE}, never in the chat)`, placeholder: '123456789:AA…', mask: true });
+    if (!String(raw ?? '').trim()) return;
+    await telegram.setToken(raw).then((me) => panelNote(`Connected Telegram bot${me.username ? ` @${me.username}` : ''}.`), (e) => panelNote(`Telegram: ${e.message}`, true));
+    menu();
+  }
+  else if (id === 'int:telegram:allow') {
+    const cid = await ask({ prompt: 'Enter the numeric Telegram chat ID allowed to control Jarvis:', placeholder: '123456789' });
+    const clean = String(cid ?? '').trim();
+    if (!/^-?\d{1,20}$/.test(clean)) { if (cid != null) panelNote('Chat ID must be a numeric Telegram ID.', true); return; }
+    if (!isYes(await ask({ placeholder: `Allow Telegram chat ID ${clean} to send remote commands?`, choices: ['Allow', "Don't allow"] }))) return;
+    const cur = Array.isArray(config.telegramAllowedChats) ? config.telegramAllowedChats.map(String) : [];
+    if (!cur.includes(clean)) { config.telegramAllowedChats = [...cur, clean]; saveConfig(); }
+    panelNote(`Allowed Telegram chat ID ${clean}.`);
+    menu();
+  }
+  else if (id === 'int:telegram:toggle') {
+    if (telegram.status().running) { telegram.stop(); config.telegramEnabled = false; saveConfig(); panelNote('Stopped Telegram bot.'); }
+    else if (!telegram.status().configured) { panelNote('Configure a Telegram bot token first.', true); }
+    else { telegram.start(); config.telegramEnabled = true; saveConfig(); panelNote('Started Telegram bot.'); }
+    menu();
+  }
+  else if (id === 'int:whatsapp:configure') {
+    const tok = await ask({ prompt: `Paste your WhatsApp Cloud API Access Token (kept in your ${KEY_STORE})`, placeholder: 'EAAG…', mask: true });
+    if (!String(tok ?? '').trim()) return;
+    const pid = await ask({ prompt: `Paste your WhatsApp Phone Number ID (kept in your ${KEY_STORE})`, placeholder: '123456789012345', mask: true });
+    if (!String(pid ?? '').trim()) return;
+    await whatsapp.setCloudConfig({ token: tok, phoneId: pid }).then(() => panelNote('WhatsApp Cloud API configured.'), (e) => panelNote(`WhatsApp: ${e.message}`, true));
+    menu();
+  }
+  else if (id === 'int:whatsapp:disconnect') {
+    await whatsapp.clearCloudConfig();
+    panelNote('Removed WhatsApp Cloud API credentials.');
+    menu();
+  }
+  else if (id === 'int:webhook:toggle') {
+    if (webhookServer.status().running) {
+      await webhookServer.stop();
+      config.webhookServer = false; saveConfig();
+      panelNote('Stopped incoming webhook server.');
+    } else {
+      if (!isYes(await ask({ placeholder: 'Start the localhost-only incoming webhook server (127.0.0.1) for n8n?', choices: ['Allow', "Don't allow"] }))) return;
+      await webhookServer.start().then((s) => { config.webhookServer = true; saveConfig(); panelNote(`Webhook server running at ${s.endpoint}.`); }, (e) => panelNote(`Webhook server: ${e.message}`, true));
+    }
+    menu();
+  }
+  else if (id === 'bgmonitor') { config.backgroundMonitor = config.backgroundMonitor === false; saveConfig(); menu(); }
+  else if (id === 'offlinefailover') { config.offlineFailover = config.offlineFailover === false; saveConfig(); menu(); }
+  else if (id === 'adaptivevol') { config.adaptiveVolume = !config.adaptiveVolume; saveConfig(); menu(); }
+  else if (id === 'weatherloc') {
+    const loc = await ask({ prompt: 'Default city for weather and morning briefings (leave blank for automatic):', placeholder: config.defaultLocation || 'e.g. Manama, Bahrain' });
+    if (loc == null) return;
+    config.defaultLocation = String(loc).trim().slice(0, 120); saveConfig(); menu();
+  }
   else if (id === 'learnskills') { config.learnSkills = config.learnSkills === false; saveConfig(); if (!config.learnSkills) dropLearn(); menu(); }
   else if (id === 'morningbrief') { config.morningBrief = !config.morningBrief; saveConfig(); menu(); }
   else if (id === 'brieftodoist' && HANDS_OK) { config.briefTodoist = !config.briefTodoist; saveConfig(); menu(); }
@@ -3224,18 +3349,18 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'agent_open') agents.openFile(String(m.id), String(m.path ?? '')).catch((e) => console.error('agent open', e));
   else if (m.type === 'agent_folder') agents.openFolder(String(m.id), { files: m.files === true }).catch((e) => console.error('agent folder', e));
   else if (m.type === 'agent_dismiss') agents.dismiss(String(m.id));
+  else if (m.type === 'camera_result') camera.onResult(m);
 }).on('close', () => {
   // The app quit (or is restarting for an update): save a reply still running, let the last saves land, never hang.
   if (busy) syncSession();
   liveCall.hangUp('quit');
   agents.stopAll();
   mcp.dispose();
-  audioDucker.restore();
-  monitor.stop();
-  connectivity.stop();
+  stopExtras();
   closeSpare();
   Promise.race([flushWrites(), new Promise((r) => setTimeout(r, 3000))]).finally(() => process.exit(0));
 });
+function stopExtras() { audioDucker.restore(); monitor.stop(); connectivity.stop(); telegram.stop(); webhookServer.stop().catch(() => {}); camera.cancelAll(); }
 
 // Retired sign-ins (Claude from before Claude Code, the old ChatGPT, Kimi, Grok and Google ones) no longer work:
 // each is removed from auth.json, and said once.

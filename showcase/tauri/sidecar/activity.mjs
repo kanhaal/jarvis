@@ -72,6 +72,9 @@ export function describe(name, args = {}) {
     case 'telegram_bot': return ['Updating Telegram bot', 'Updated Telegram bot'];
     case 'trigger_webhook': return [`Triggering ${short(args.name || 'webhook')}`, `Triggered ${short(args.name || 'webhook')}`];
     case 'manage_webhook': return ['Updating webhooks', 'Updated webhooks'];
+    case 'index_documents': return ['Indexing local documents', 'Indexed local documents'];
+    case 'search_documents': return ['Searching your documents', 'Searched your documents'];
+    case 'camera_snapshot': return ['Taking a camera snapshot', 'Took a camera snapshot'];
     default: return null;
   }
 }

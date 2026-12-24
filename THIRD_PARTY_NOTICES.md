@@ -25,3 +25,70 @@ cd showcase/tauri/sidecar && npm ls --all
 cd showcase/tauri/src-tauri && cargo tree
 cd showcase/tauri/src-tauri/voice-win && cargo tree
 ```
+
+## Adapted open-source projects
+
+Portions of the Google Workspace Apps Script bridge and feature designs incorporated into this repository were adapted from the following MIT-licensed open-source projects:
+
+### pranithvelar/Jarvis
+
+- Source: https://github.com/pranithvelar/Jarvis
+- License: MIT License
+- Components adapted:
+  - `docs/apps_script/jarvis_workspace_bridge.gs` (adapted from `apps_script/velar_bridge.gs`)
+  - Feature designs for system/laptop controls, adaptive audio ducking, weather reporting, media/browser shortcuts, custom workspace workflows, fuzzy contacts matching, WhatsApp drafts/messaging, Telegram remote bot, and n8n/webhook integration.
+
+```
+MIT License
+
+Copyright (c) 2026 AntiGravity Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### pranithvelar/jarvis_experiment
+
+- Source: https://github.com/pranithvelar/jarvis_experiment
+- License: MIT License
+- Components adapted:
+  - Feature designs for proactive background monitoring with 0–10 importance scoring, online/offline connectivity detection with automatic local model failover, preference/feedback learning loop, local PDF/document RAG indexing, and on-demand webcam vision.
+
+```
+MIT License
+
+Copyright (c) 2025 pranithvelar/jarvis_experiment Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

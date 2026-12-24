@@ -953,4 +953,18 @@ export function checkWebhookTrigger({ name, url } = {}) {
   return { ...verdict(ASK, `Trigger webhook "${n}" (${new URL(String(url).trim()).origin})?`), always: false };
 }
 
+// ---------- local RAG & webcam ----------
+
+export const RAG_MAX_FILE_BYTES = 5 * 1024 * 1024;
+
+/** Directory validation for local RAG indexing: reuses checkRead(..., { recursive: true }). */
+export function checkRagDir(dir, home) {
+  return checkRead(dir, home, { recursive: true });
+}
+
+/** Webcam snapshot check: ALWAYS asks confirmation, even with Skip Allow prompts on. */
+export function checkCameraAction() {
+  return { ...verdict(ASK, 'Take a single snapshot from your webcam?'), always: true };
+}
+
 

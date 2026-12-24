@@ -1,6 +1,6 @@
 // The safety rules: what runs on its own, what needs a yes, what never runs. Run: npm test
 import assert from 'node:assert/strict';
-import { ASK, BLOCK, SAFE, TELEGRAM_TOKEN_SECRET, WEBHOOK_TOKEN_SECRET, WHATSAPP_PHONE_SECRET, WHATSAPP_TOKEN_SECRET, WORKSPACE_SECRET_NAME, checkDrawAction, checkLink, checkMediaAction, checkOpen, checkRead, checkSystemAction, checkTelegramAccess, checkUrl, checkWebhookTrigger, checkWebhookUrl, checkWhatsappAction, checkWorkflow, checkWorkspaceAction, checkWorkspaceUrl, checkWrite, classifyCommand, isPrivateAddress, isYes, normalizePhone, redactArgs, splitCommand } from '../safety.mjs';
+import { ASK, BLOCK, SAFE, TELEGRAM_TOKEN_SECRET, WEBHOOK_TOKEN_SECRET, WHATSAPP_PHONE_SECRET, WHATSAPP_TOKEN_SECRET, WORKSPACE_SECRET_NAME, checkCameraAction, checkDrawAction, checkLink, checkMediaAction, checkOpen, checkRagDir, checkRead, checkSystemAction, checkTelegramAccess, checkUrl, checkWebhookTrigger, checkWebhookUrl, checkWhatsappAction, checkWorkflow, checkWorkspaceAction, checkWorkspaceUrl, checkWrite, classifyCommand, isPrivateAddress, isYes, normalizePhone, redactArgs, splitCommand } from '../safety.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
@@ -831,5 +831,16 @@ console.log('safety loophole tests: passed');
 
   if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
   console.log('safety (comms & webhooks) tests: passed');
+}
+
+// Local RAG & webcam safety checks.
+{
+  const cam = checkCameraAction();
+  assert.equal(cam.level, ASK);
+  assert.equal(cam.always, true, 'webcam capture always asks confirmation');
+  assert.equal(checkRagDir(HOME, HOME).level, BLOCK, 'cannot index entire home folder');
+  assert.equal(checkRagDir(`${HOME}/.ssh`, HOME).level, BLOCK, 'cannot index .ssh');
+  assert.equal(checkRagDir(`${HOME}/Documents`, HOME).level, SAFE, 'Documents folder allowed');
+  console.log('safety (rag & camera) tests: passed');
 }
 

@@ -963,13 +963,50 @@
           el('button', { className: 'px switch', type: 'button', role: 'switch', 'aria-checked': String(!!x.enabled), 'aria-labelledby': `lbl-mcp-${x.name}`, 'data-k': `mcp:sw:${x.name}`,
             on: { click: () => act(`mcp:${x.enabled ? 'off' : 'on'}:${x.name}`) } }))));
     }, { label: 'Connections', empty: 'No apps connected yet.' });
+    const extra = [];
+    const integ = state.integrations;
+    if (integ?.presets?.length) {
+      extra.push(group('Quick MCP presets', 'Connect common MCP servers in one click.', null,
+        ...integ.presets.map((p) => el('div', { className: 'setting' },
+          el('span', {}, p.label, el('small', { textContent: p.hint })),
+          link('Connect', () => act(`mcp:preset:${p.name}`, true), { k: `mcp:preset:${p.name}`, aria: `Connect ${p.label}` })))));
+    }
+    if (integ) {
+      const ws = integ.workspace ?? {};
+      const tg = integ.telegram ?? {};
+      const wa = integ.whatsapp ?? {};
+      const wh = integ.webhooks ?? {};
+      const srv = wh.server ?? {};
+      extra.push(group('Built-in integrations', 'Apps Script bridge, messaging, and webhooks.', null,
+        el('div', { className: 'setting' },
+          el('span', {}, 'Google Workspace', el('small', { className: ws.connected ? 'ok' : '', textContent: ws.connected ? 'Connected via Apps Script' : 'Not connected (Gmail, Calendar, Drive, Sheets, Tasks)' })),
+          el('span', { className: 'links' }, ws.connected
+            ? link('Disconnect', () => act('int:workspace:disconnect', true), { k: 'int:workspace:disconnect', danger: true })
+            : link('Connect', () => act('int:workspace:connect', true), { k: 'int:workspace:connect' }))),
+        el('div', { className: 'setting' },
+          el('span', {}, 'Telegram remote bot', el('small', { className: tg.running ? 'ok' : '', textContent: !tg.configured ? 'Not configured' : `${tg.botUsername ? `@${tg.botUsername} · ` : ''}${tg.running ? 'Running' : 'Stopped'} · ${tg.allowedCount ?? 0} allowed chat${tg.allowedCount === 1 ? '' : 's'}` })),
+          el('span', { className: 'links' },
+            link(tg.configured ? 'Change token' : 'Configure', () => act('int:telegram:configure', true), { k: 'int:telegram:configure' }),
+            link('Add chat ID', () => act('int:telegram:allow', true), { k: 'int:telegram:allow' }),
+            tg.configured ? link(tg.running ? 'Stop' : 'Start', () => act('int:telegram:toggle', true), { k: 'int:telegram:toggle' }) : null)),
+        el('div', { className: 'setting' },
+          el('span', {}, 'WhatsApp', el('small', { className: wa.cloud ? 'ok' : '', textContent: wa.cloud ? 'Drafts ready · Cloud API configured' : 'Drafts ready (wa.me) · Cloud API optional' })),
+          el('span', { className: 'links' }, wa.cloud
+            ? link('Disconnect', () => act('int:whatsapp:disconnect', true), { k: 'int:whatsapp:disconnect', danger: true })
+            : link('Set up Cloud API', () => act('int:whatsapp:configure', true), { k: 'int:whatsapp:configure' }))),
+        el('div', { className: 'setting' },
+          el('span', {}, 'n8n & Webhook server', el('small', { className: srv.running ? 'ok' : '', textContent: `${wh.count ?? 0} outgoing · ${srv.running ? `listening at ${srv.endpoint}` : 'server stopped'}` })),
+          el('span', { className: 'links' },
+            link(srv.running ? 'Stop server' : 'Start server', () => act('int:webhook:toggle', true), { k: 'int:webhook:toggle' })))));
+    }
     return {
-      body: [group(null, 'Apps like Linear and Notion I can use for you.', null), el('div', { className: 'group paged' }, box)],
+      body: [group(null, 'Apps like Linear and Notion I can use for you.', null), el('div', { className: 'group paged' }, box), ...extra],
       foot: foot(btn('Connect an app', () => act('askconnect', true), { k: 'askconnect' }), nav),
     };
   }
   // What I may do, and when I start.
   function generalPage() {
+    const ex = state.extras;
     return [
       group('General', 'What I may do, and when I start.', null,
         toggle('Sound effects', null, state.sound, () => act('sound'), 'sound'),
@@ -985,6 +1022,13 @@
           el('span', {}, 'Sync memory', el('small', { title: state.sync.dir, textContent: !state.sync.dir ? 'Share reminders and memory with your other computer' : state.sync.error ? `Not syncing: ${state.sync.error}` : `Via ${state.sync.dir.split(/[\\/]/).filter(Boolean).pop()}${state.sync.at ? ` · ${new Date(state.sync.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}` })),
           state.sync.dir ? [state.sync.paused ? link('Sync anyway', () => act('syncallow'), { k: 'syncallow', danger: true, aria: 'Sync anyway, removing those items on every computer' }) : null,
             link('Stop', () => act('syncstop'), { k: 'syncstop', aria: 'Stop syncing memory' })] : link('Set up', () => act('syncsetup'), { k: 'syncsetup', aria: 'Set up memory sync' })) : null),
+      ex ? group('Automation & sensors', 'Proactive monitoring, failover, audio ducking, and weather defaults.', null,
+        toggle('Proactive background monitor', `Battery, calendar, and email alerts (${ex.alerts ?? 0} active)`, ex.backgroundMonitor, () => act('bgmonitor'), 'bgmonitor'),
+        toggle('Offline local failover', ex.online === false ? 'Currently offline — using local model' : 'Currently online', ex.offlineFailover, () => act('offlinefailover'), 'offlinefailover'),
+        ex.win ? toggle('Adaptive volume ducking', 'Gently lower other apps while Jarvis speaks (Windows)', ex.adaptiveVolume, () => act('adaptivevol'), 'adaptivevol') : null,
+        el('div', { className: 'setting' },
+          el('span', {}, 'Default weather location', el('small', { textContent: ex.defaultLocation || 'Automatic' })),
+          link('Change', () => act('weatherloc', true), { k: 'weatherloc', aria: 'Set default weather location' }))) : null,
       // Help (it was on the About page): the setup guide, the logs and a diagnostics file to send.
       group('Help', null, null,
         el('div', { className: 'links' },

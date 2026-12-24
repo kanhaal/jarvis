@@ -77,4 +77,7 @@ assert.deepEqual(describe('send_whatsapp', { action: 'draft', to: 'Alice', messa
 assert.deepEqual(describe('telegram_bot', { action: 'start' }), ['Updating Telegram bot', 'Updated Telegram bot']);
 assert.deepEqual(describe('trigger_webhook', { name: 'n8n-flow', payload: '{"secret":1}' }), ['Triggering n8n-flow', 'Triggered n8n-flow']);
 assert.deepEqual(describe('manage_webhook', { action: 'server_start' }), ['Updating webhooks', 'Updated webhooks']);
+assert.deepEqual(describe('index_documents', { folder: '~/Docs' }), ['Indexing local documents', 'Indexed local documents']);
+assert.deepEqual(describe('search_documents', { query: 'secret' }), ['Searching your documents', 'Searched your documents']);
+assert.deepEqual(describe('camera_snapshot', {}), ['Taking a camera snapshot', 'Took a camera snapshot']);
 console.log('activity tests: passed');
