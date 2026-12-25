@@ -58,7 +58,10 @@ assert.deepEqual(describe('system_control', { action: 'volume_set', level: 40 })
 assert.deepEqual(describe('system_control', { action: 'brightness_up' }), ['Adjusting brightness', 'Adjusted brightness']);
 assert.deepEqual(describe('system_control', { action: 'wifi_status' }), ['Checking Wi-Fi', 'Updated Wi-Fi']);
 assert.deepEqual(describe('system_control', { action: 'bluetooth_off' }), ['Checking Bluetooth', 'Updated Bluetooth']);
+assert.deepEqual(describe('system_control', { action: 'start_app', app: 'Spotify' }), ['Starting Spotify', 'Started Spotify']);
 assert.deepEqual(describe('system_control', { action: 'close_app', app: 'Spotify' }), ['Closing Spotify', 'Closed Spotify']);
+assert.deepEqual(describe('system_control', { action: 'quit_app', app: 'Chrome' }), ['Closing Chrome', 'Closed Chrome']);
+assert.deepEqual(describe('system_control', { action: 'quit_jarvis' }), ['Quitting Jarvis', 'Quit Jarvis']);
 assert.deepEqual(describe('system_control', { action: 'lock' }), ['Running a system control', 'Updated system setting']);
 assert.deepEqual(describe('get_weather', { location: 'secret address' }), ['Checking the weather', 'Checked the weather']);
 assert.deepEqual(describe('media_control', { action: 'play_pause' }), ['Controlling media', 'Controlled media']);

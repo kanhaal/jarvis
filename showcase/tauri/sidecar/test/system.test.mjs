@@ -2,7 +2,12 @@
 import assert from 'node:assert/strict';
 import { resolveToolSchema } from '@kenkaiiii/gg-ai';
 import { liveDeclarations } from '../livebrain.mjs';
-import { createAudioDucker, createSystemController, createSystemTools } from '../system.mjs';
+import { createAudioDucker, createSystemController, createSystemTools, resolveAppProcessNames } from '../system.mjs';
+
+assert.ok(resolveAppProcessNames('vs code', 'win32').includes('Code'));
+assert.ok(resolveAppProcessNames('edge', 'win32').includes('msedge'));
+assert.ok(resolveAppProcessNames('word', 'win32').includes('WINWORD'));
+assert.ok(resolveAppProcessNames('chrome', 'darwin').includes('Google Chrome'));
 
 const hasFormat = (node) => {
   if (!node || typeof node !== 'object') return false;
@@ -114,12 +119,14 @@ const hasFormat = (node) => {
     brightness: async () => ({ text: 'Brightness ok.' }),
     wifi: async (op) => ({ text: `Wi-Fi ${op}.` }),
     bluetooth: async (op) => ({ text: `BT ${op}.` }),
-    closeApp: async (a) => ({ text: `Closed ${a}.` }),
+    closeApp: async (a, opts) => ({ text: opts?.force ? `Force-closed ${a}.` : `Closed ${a}.` }),
+    startApp: async (a) => ({ text: `Started ${a}.` }),
     power: async (op) => ({ text: `${op} ok.` }),
   };
   let allow = false;
   let skip = false;
   let asks = 0;
+  let quitCalls = 0;
   let answer = 'yes';
   const [tool] = createSystemTools({
     controller: fakeCtrl,
@@ -128,20 +135,36 @@ const hasFormat = (node) => {
     ask: async () => { asks++; return answer; },
     isYes: (x) => x === 'yes',
     userName: 'Sam',
+    onQuit: async () => { quitCalls++; },
   });
   assert.equal(await tool.execute({ action: 'battery' }), 'Battery is at 80%.');
+  assert.equal(await tool.execute({ action: 'start_app', app: 'Spotify' }), 'Started Spotify.');
   await assert.rejects(tool.execute({ action: 'close_app', app: 'explorer' }), /Blocked for safety/);
   await assert.rejects(tool.execute({ action: 'wifi_off' }), /Allow actions is off/);
   allow = true;
   skip = true;
   assert.equal(await tool.execute({ action: 'close_app', app: 'Notepad' }), 'Closed Notepad.');
+  assert.equal(await tool.execute({ action: 'quit_app', app: 'Chrome' }), 'Closed Chrome.');
   assert.equal(asks, 0, 'skipAllow skips non-always ask');
   answer = 'no';
+  await assert.rejects(tool.execute({ action: 'quit_app', app: 'Chrome', force: true }), /Sam said no/);
+  assert.equal(asks, 1, 'force quit ALWAYS asks even with skipAllow');
+  answer = 'yes';
+  assert.equal(await tool.execute({ action: 'quit_app', app: 'Chrome', force: true }), 'Force-closed Chrome.');
+  assert.equal(asks, 2);
+  answer = 'no';
+  await assert.rejects(tool.execute({ action: 'quit_jarvis' }), /Sam said no/);
+  assert.equal(quitCalls, 0);
+  answer = 'yes';
+  assert.equal(await tool.execute({ action: 'quit_jarvis' }), 'Quitting Jarvis now.');
+  assert.equal(quitCalls, 1);
+  assert.equal(asks, 4, 'quit_jarvis ALWAYS asks even with skipAllow');
+  answer = 'no';
   await assert.rejects(tool.execute({ action: 'shutdown' }), /Sam said no/);
-  assert.equal(asks, 1, 'shutdown ALWAYS asks even with skipAllow');
+  assert.equal(asks, 5, 'shutdown ALWAYS asks even with skipAllow');
   answer = 'yes';
   assert.equal(await tool.execute({ action: 'restart' }), 'restart ok.');
-  assert.equal(asks, 2, 'restart ALWAYS asks even with skipAllow');
+  assert.equal(asks, 6, 'restart ALWAYS asks even with skipAllow');
 }
 
 // Audio ducker: no-op when disabled or non-win32; ref-counted and non-blocking on win32.

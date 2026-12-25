@@ -21,39 +21,37 @@
 
   const LINE = 18, LINES = 5;
   const css = `
-.ab { --ink: #e8fffa; --ink-2: #b4d8d1; --ink-3: #8ab8b0; --accent: #78ffe2; --line-hi: #2f7c74; --line-hot: #4fbfa9; --s: 2px;
-  --notch: polygon(
-    calc(var(--s) * 2) 0, calc(100% - var(--s) * 2) 0, calc(100% - var(--s) * 2) var(--s), calc(100% - var(--s)) var(--s),
-    calc(100% - var(--s)) calc(var(--s) * 2), 100% calc(var(--s) * 2), 100% calc(100% - var(--s) * 2),
-    calc(100% - var(--s)) calc(100% - var(--s) * 2), calc(100% - var(--s)) calc(100% - var(--s)),
-    calc(100% - var(--s) * 2) calc(100% - var(--s)), calc(100% - var(--s) * 2) 100%, calc(var(--s) * 2) 100%,
-    calc(var(--s) * 2) calc(100% - var(--s)), var(--s) calc(100% - var(--s)), var(--s) calc(100% - var(--s) * 2),
-    0 calc(100% - var(--s) * 2), 0 calc(var(--s) * 2), var(--s) calc(var(--s) * 2), var(--s) var(--s), calc(var(--s) * 2) var(--s));
-  position: fixed; left: 0; top: 0; z-index: 6; width: 320px; max-width: calc(100vw - 16px); box-sizing: border-box; padding: 2px;
-  background: var(--line-hot); color: #051214; clip-path: var(--notch); cursor: text; will-change: transform;
-  opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .14s cubic-bezier(.2, .8, .2, 1), visibility 0s .14s; }
-.ab.on { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity .14s cubic-bezier(.2, .8, .2, 1); }
-.ab-in { display: flex; align-items: flex-start; gap: 8px; padding: 8px 12px; background: rgba(5, 18, 20, .97); color: var(--ink); clip-path: var(--notch); }
-.ab-mark { flex: none; width: 6px; height: 6px; margin-top: 6px; background: var(--accent); box-shadow: 0 0 6px var(--accent); }
+.ab { --ink: #f3f6fb; --ink-2: #a9b4c8; --ink-3: #6e7b94; --accent: #67e8f9; --accent-glow: rgba(103, 232, 249, 0.28); --border: rgba(103, 232, 249, 0.36);
+  position: fixed; left: 0; top: 0; z-index: 6; width: 340px; max-width: calc(100vw - 16px); box-sizing: border-box;
+  border-radius: 12px; border: 1px solid var(--border);
+  background: rgba(10, 14, 22, .94); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .04) inset, 0 0 24px var(--accent-glow);
+  color: var(--ink); cursor: text; will-change: transform, opacity;
+  opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .16s cubic-bezier(.22, 1, .36, 1), visibility 0s .16s; }
+.ab[data-voice="ultron"] { --accent: #fb7185; --accent-glow: rgba(251, 113, 133, 0.24); --border: rgba(251, 113, 133, 0.38); }
+.ab[data-voice="edith"] { --accent: #60a5fa; --accent-glow: rgba(96, 165, 250, 0.24); --border: rgba(96, 165, 250, 0.38); }
+.ab.on { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity .16s cubic-bezier(.22, 1, .36, 1); }
+.ab-in { display: flex; align-items: flex-start; gap: 10px; padding: 10px 14px; background: transparent; color: var(--ink); }
+.ab-mark { flex: none; width: 7px; height: 7px; margin-top: 6px; border-radius: 999px; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
 .ab-in .ab-text { display: block; flex: 1; min-width: 0; height: 18px; box-sizing: border-box; margin: 0; padding: 0; border: 0; border-radius: 0;
   resize: none; overflow-x: hidden; overflow-y: hidden; overflow-wrap: anywhere; overscroll-behavior: contain;
-  scrollbar-width: thin; scrollbar-color: var(--line-hi) transparent; appearance: none; -webkit-appearance: none;
+  scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .18) transparent; appearance: none; -webkit-appearance: none;
   background-color: transparent; color: var(--ink); caret-color: var(--accent);
-  font: 500 13.5px/18px "Martian Mono", "Jarvis Arabic", ui-monospace, Menlo, monospace; cursor: text; }
+  font: 500 13px/18px "Martian Mono", "Jarvis Arabic", ui-monospace, Menlo, monospace; cursor: text; }
 /* Focus shows as the caret. The see-through outline is the ring forced-colours modes draw instead. */
 .ab-in .ab-text:focus-visible { outline: 2px solid transparent; outline-offset: 0; }
 .ab-in .ab-text::placeholder { color: var(--ink-3); opacity: 1; }
 /* 12.5px, as in the capsule: at 13.5px the dots under a final ي fall outside the 18px line and are cut off. */
 .ab-in .ab-text:dir(rtl) { font-size: 12.5px; font-family: "Jarvis Arabic RTL", "Martian Mono", "Jarvis Arabic", ui-monospace, Menlo, monospace; }
-.ab-in .ab-text::selection { background: #1f5f58; color: #e8fffa; }
+.ab-in .ab-text::selection { background: rgba(103, 232, 249, .24); color: #ffffff; }
 @media (prefers-reduced-motion: reduce) { .ab, .ab.on { transition: none; } }
-@media (forced-colors: active) { .ab { clip-path: none; padding: 0; border: 2px solid CanvasText; } .ab-in { clip-path: none; } .ab-mark { background: CanvasText; box-shadow: none; } }
+@media (forced-colors: active) { .ab { border: 2px solid CanvasText; box-shadow: none; } .ab-mark { background: CanvasText; box-shadow: none; } }
 `;
   const style = document.createElement('style');
   style.textContent = css;
   document.head.appendChild(style);
 
-  let el = null, ta = null, on = false, draft = '', pick = false, at = [0, 0], size = [320, 38], cursor = null, openedAt = 0, cb = {};
+  let el = null, ta = null, on = false, draft = '', pick = false, at = [0, 0], size = [340, 40], cursor = null, openedAt = 0, cb = {}, theme = 'jarvis';
   const bounds = () => { const S = R.safe ?? { top: 0, right: 0, bottom: 0, left: 0 }; return { l: S.left + 8, t: S.top + 8, r: innerWidth - S.right - 8, b: innerHeight - S.bottom - 8 }; };
   const put = (p) => { at = p; el.style.transform = `translate(${p[0]}px, ${p[1]}px)`; };
   const over = (x, y) => x >= at[0] && x <= at[0] + size[0] && y >= at[1] && y <= at[1] + size[1];
@@ -73,7 +71,7 @@
     else follow();
   };
   const build = () => {
-    el = document.createElement('div'); el.className = 'ab';
+    el = document.createElement('div'); el.className = 'ab'; if (el.dataset) el.dataset.voice = theme; else el.setAttribute?.('data-voice', theme);
     const inner = document.createElement('div'); inner.className = 'ab-in';
     const mark = document.createElement('span'); mark.className = 'ab-mark'; mark.setAttribute('aria-hidden', 'true');
     ta = document.createElement('textarea'); ta.className = 'ab-text'; ta.rows = 1; ta.dir = 'auto'; // typing Arabic or Hebrew runs right to left
@@ -98,6 +96,7 @@
   const api = {
     get isOpen() { return on; },
     get value() { return ta ? ta.value : ''; },
+    setTheme(preset) { theme = preset || 'jarvis'; if (el) { if (el.dataset) el.dataset.voice = theme; else el.setAttribute?.('data-voice', theme); } },
     open({ placeholder = '', value = '', label = '', cursor: c = null, onKey, onPress, onLeft } = {}) {
       if (!el) build();
       cb = { onKey, onPress, onLeft };
@@ -107,7 +106,7 @@
       if (label) ta.setAttribute('aria-label', label);
       // No cursor seen yet (Wayland, until it crosses the overlay): the upper middle of the screen.
       const B = bounds();
-      cursor = c ?? cursor ?? [(B.l + B.r) / 2 - 160 - AHEAD, B.t + (B.b - B.t) / 3];
+      cursor = c ?? cursor ?? [(B.l + B.r) / 2 - 170 - AHEAD, B.t + (B.b - B.t) / 3];
       at = [-1e5, -1e5]; // nowhere yet, so the first placement is never "held still under the cursor"
       on = true; openedAt = performance.now();
       // Measured (which settles its starting, see-through style) and then shown at once, so it fades in and can

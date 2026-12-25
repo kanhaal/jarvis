@@ -4,44 +4,81 @@
   const R = window.Jarvis;
   if (!R || typeof document === 'undefined') return;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const ACC = '#78ffe2', HOT = '#e6fffa', MID = '#28c4b8', DEEP = '#0e5c60', EDGE = 'rgba(3,39,34,0.6)';
-  const GLASS = 'rgba(6,22,24,0.94)', TEXT = '#dcfff6', DIM = '#8ab8b0', CORAL = '#ff8a7a', NOTE = '#e9a196';
+  let ACC = '#67e8f9', HOT = '#f8fafc', MID = '#38bdf8', DEEP = '#0c2a3e';
+  const EDGE = 'rgba(2,6,14,0.65)';
+  const GLASS = 'rgba(10,14,22,0.90)', TEXT = '#f3f6fb', DIM = '#94a3b8', CORAL = '#f87171', NOTE = '#fda4af';
+  const THEMES = {
+    jarvis: ['#67e8f9', '#38bdf8', '#0c2a3e'],
+    ultron: ['#fb7185', '#f43f5e', '#3b0f1b'],
+    edith: ['#60a5fa', '#3b82f6', '#0f2547'],
+  };
   const MONO = '"Martian Mono", "Jarvis Arabic", ui-monospace, monospace';
   const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
   const rgba = (h, a) => `rgba(${hex(h).join(',')},${a})`;
 
-  // The outline, clockwise from the top-left; tail: { side: 'top'|'right'|'bottom'|'left', at, to: [x, y] } adds a
-  // stepped tail on that side, centred at `at` along it and stepping toward the point `to`.
-  function stepped(x, y, w, h, c = 8, tail = null) {
-    const s = c / 2, b = y + h, r = x + w;
-    const pts = [[x + c, y], [r - c, y], [r - c, y + s], [r - s, y + s], [r - s, y + c], [r, y + c], [r, b - c], [r - s, b - c], [r - s, b - s], [r - c, b - s], [r - c, b],
-      [x + c, b], [x + c, b - s], [x + s, b - s], [x + s, b - c], [x, b - c], [x, y + c], [x + s, y + c], [x + s, y + s], [x + c, y + s]];
+  // The outline, clockwise from the top-left; kept as stepped() for API compatibility while rendering
+  // clean VisionQuest rounded rectangles and smooth pointer tails.
+  function stepped(x, y, w, h, c = 10, tail = null) {
+    const r = clamp(c, 0, Math.min(w, h) / 2);
+    const pts = [[x + r, y], [x + w - r, y], [x + w, y + r], [x + w, y + h - r], [x + w - r, y + h], [x + r, y + h], [x, y + h - r], [x, y + r]];
     if (!tail) return pts;
-    // Each side as the path walks it: where it starts, its direction, its outward normal, and the point it follows.
-    const SIDE = { top: [[x, y], [1, 0], [0, -1], 0], right: [[r, y], [0, 1], [1, 0], 5], bottom: [[r, b], [-1, 0], [0, 1], 10], left: [[x, b], [0, -1], [-1, 0], 15] }[tail.side];
+    const b = y + h, rt = x + w;
+    const SIDE = { top: [[x, y], [1, 0], [0, -1], 0], right: [[rt, y], [0, 1], [1, 0], 2], bottom: [[rt, b], [-1, 0], [0, 1], 4], left: [[x, b], [0, -1], [-1, 0], 6] }[tail.side];
     if (!SIDE) return pts;
     const [o, e, n, after] = SIDE, len = Math.abs(e[0]) ? w : h;
-    // Position along the walked side, kept clear of the corners.
-    const w0 = tail.w ?? 12, along = clamp(Math.abs(e[0]) ? (tail.at - o[0]) * e[0] : (tail.at - o[1]) * e[1], c + w0 / 2 + 2, len - c - w0 / 2 - 2);
+    const w0 = tail.w ?? 12, along = clamp(Math.abs(e[0]) ? (tail.at - o[0]) * e[0] : (tail.at - o[1]) * e[1], r + w0 / 2 + 2, len - r - w0 / 2 - 2);
     const base = [o[0] + e[0] * along, o[1] + e[1] * along];
-    const to = tail.to ?? [base[0] + n[0] * 14, base[1] + n[1] * 14];
-    const depth = clamp((to[0] - base[0]) * n[0] + (to[1] - base[1]) * n[1], 6, tail.max ?? 18), shift = (to[0] - base[0]) * e[0] + (to[1] - base[1]) * e[1];
-    const hs = depth / 3, ws = [w0, w0 * 0.66, w0 * 0.33], ds = [0, shift * 0.45, shift * 0.8];
+    const to = tail.to ?? [base[0] + n[0] * 10, base[1] + n[1] * 10];
+    const depth = clamp((to[0] - base[0]) * n[0] + (to[1] - base[1]) * n[1], 6, tail.max ?? 14);
+    const shift = (to[0] - base[0]) * e[0] + (to[1] - base[1]) * e[1];
     const P = (a, d) => [base[0] + e[0] * a + n[0] * d, base[1] + e[1] * a + n[1] * d];
-    const t = [P(-ws[0] / 2, 0), P(-ws[0] / 2, hs), P(ds[1] - ws[1] / 2, hs), P(ds[1] - ws[1] / 2, 2 * hs), P(ds[2] - ws[2] / 2, 2 * hs), P(ds[2] - ws[2] / 2, 3 * hs),
-      P(ds[2] + ws[2] / 2, 3 * hs), P(ds[2] + ws[2] / 2, 2 * hs), P(ds[1] + ws[1] / 2, 2 * hs), P(ds[1] + ws[1] / 2, hs), P(ws[0] / 2, hs), P(ws[0] / 2, 0)];
-    pts.splice(after + 1, 0, ...t);
+    pts.splice(after + 1, 0, P(-w0 / 2, 0), P(shift * 0.45, depth), P(w0 / 2, 0));
     return pts;
   }
-  const steppedPath = (x, y, w, h, c, tail) => { const p = new Path2D(); stepped(x, y, w, h, c, tail).forEach((q, i) => (i ? p.lineTo(q[0], q[1]) : p.moveTo(q[0], q[1]))); p.closePath(); return p; };
+  const steppedPath = (x, y, w, h, c = 10, tail = null) => {
+    const p = new Path2D();
+    const r = Math.max(0, Math.min(c, w / 2, h / 2)), b = y + h, rt = x + w;
+    if (!tail && typeof p.roundRect === 'function') {
+      p.roundRect(x, y, w, h, r);
+      return p;
+    }
+    const edgeTail = (side, at, w0, to) => {
+      const len = side === 'top' || side === 'bottom' ? w : h;
+      const o = side === 'top' ? [x, y] : side === 'right' ? [rt, y] : side === 'bottom' ? [rt, b] : [x, b];
+      const e = side === 'top' ? [1, 0] : side === 'right' ? [0, 1] : side === 'bottom' ? [-1, 0] : [0, -1];
+      const n = side === 'top' ? [0, -1] : side === 'right' ? [1, 0] : side === 'bottom' ? [0, 1] : [-1, 0];
+      const along = clamp(Math.abs(e[0]) ? (at - o[0]) * e[0] : (at - o[1]) * e[1], r + w0 / 2 + 2, len - r - w0 / 2 - 2);
+      const base = [o[0] + e[0] * along, o[1] + e[1] * along];
+      const dst = to ?? [base[0] + n[0] * 10, base[1] + n[1] * 10];
+      const depth = clamp((dst[0] - base[0]) * n[0] + (dst[1] - base[1]) * n[1], 6, tail.max ?? 14);
+      const shift = (dst[0] - base[0]) * e[0] + (dst[1] - base[1]) * e[1];
+      const P = (a, d) => [base[0] + e[0] * a + n[0] * d, base[1] + e[1] * a + n[1] * d];
+      p.lineTo(...P(-w0 / 2, 0)); p.lineTo(...P(shift * 0.45, depth)); p.lineTo(...P(w0 / 2, 0));
+    };
+    const w0 = tail?.w ?? 12;
+    p.moveTo(x + r, y);
+    if (tail?.side === 'top') edgeTail('top', tail.at, w0, tail.to);
+    p.lineTo(rt - r, y); p.quadraticCurveTo(rt, y, rt, y + r);
+    if (tail?.side === 'right') edgeTail('right', tail.at, w0, tail.to);
+    p.lineTo(rt, b - r); p.quadraticCurveTo(rt, b, rt - r, b);
+    if (tail?.side === 'bottom') edgeTail('bottom', tail.at, w0, tail.to);
+    p.lineTo(x + r, b); p.quadraticCurveTo(x, b, x, b - r);
+    if (tail?.side === 'left') edgeTail('left', tail.at, w0, tail.to);
+    p.lineTo(x, y + r); p.quadraticCurveTo(x, y, x + r, y);
+    p.closePath();
+    return p;
+  };
 
-  // Dark glass with a soft shadow, the accent edge with its glow, and a glint along the top.
+  // Frosted VisionQuest obsidian glass with soft depth shadow, crisp hairline edge, and subtle specular glint.
   function chrome(c, x, y, w, h, o = {}) {
-    const path = o.path || steppedPath(x, y, w, h, o.corner ?? 8, o.tail), edge = o.edge || ACC;
+    const path = o.path || steppedPath(x, y, w, h, o.corner ?? 10, o.tail), edge = o.edge || ACC;
     c.save();
-    c.fillStyle = GLASS; c.shadowColor = 'rgba(0,0,0,0.35)'; c.shadowBlur = 14; c.shadowOffsetY = 4; c.fill(path);
-    c.shadowColor = rgba(edge, 0.7); c.shadowBlur = 8; c.shadowOffsetY = 0; c.strokeStyle = edge; c.lineWidth = 1.5; c.globalAlpha *= 0.9; c.stroke(path);
-    if (o.glint !== false && w > 24) { c.globalAlpha *= 0.6; c.shadowBlur = 0; c.strokeStyle = '#ffffff'; c.lineWidth = 1; c.beginPath(); c.moveTo(x + 12, y + 1.5); c.lineTo(x + Math.min(w * 0.45, 90), y + 1.5); c.stroke(); }
+    c.fillStyle = GLASS; c.shadowColor = 'rgba(0,0,0,0.48)'; c.shadowBlur = 18; c.shadowOffsetY = 6; c.fill(path);
+    c.shadowColor = rgba(edge, 0.38); c.shadowBlur = 6; c.shadowOffsetY = 0; c.strokeStyle = rgba(edge, 0.55); c.lineWidth = 1.25; c.stroke(path);
+    if (o.glint !== false && w > 24) {
+      c.globalAlpha *= 0.28; c.shadowBlur = 0; c.strokeStyle = '#ffffff'; c.lineWidth = 1;
+      c.beginPath(); c.moveTo(x + 12, y + 1); c.lineTo(x + Math.min(w - 12, Math.max(40, w * 0.65)), y + 1); c.stroke();
+    }
     c.restore();
   }
 
@@ -100,29 +137,34 @@
     c.restore();
   }
 
-  // A pixel button like the drawings' chips (ink.js): filled is teal with dark ink, otherwise dark glass with a teal
-  // edge and light ink. focus adds a bright ring, so the keyboard's choice shows; down presses it into its shadow.
-  const CHIP_F = `700 11px ${MONO}`, INK_DARK = '#032722';
+  // A sleek VisionQuest button chip: solid accent when filled, dark frosted glass with hairline border otherwise.
+  const CHIP_F = `600 11px ${MONO}`, INK_DARK = '#05131a';
   const mix = (a, b, k) => `rgb(${hex(a).map((v, i) => Math.round(v + (hex(b)[i] - v) * k)).join(',')})`;
-  const chipW = (label) => Math.round(textW(label, CHIP_F) + 22);
+  const chipW = (label) => Math.round(textW(label, CHIP_F) + 24);
   function chip(c, x, y, w, h, label, o = {}) {
     c.save();
-    if (o.focus) { c.strokeStyle = HOT; c.lineWidth = 2; c.stroke(steppedPath(x - 3.5, y - 3.5, w + 7, h + 9, 6)); }
-    if (o.down) c.translate(0, 2);
-    c.fillStyle = o.filled ? mix(ACC, '#000000', 0.62) : 'rgba(0,0,0,0.45)'; c.fill(steppedPath(x, y + (o.down ? 1 : 3), w, h, 4));
-    const face = steppedPath(x, y, w, h, 4);
+    if (o.focus) { c.strokeStyle = HOT; c.lineWidth = 2; c.stroke(steppedPath(x - 3, y - 3, w + 6, h + 6, 10)); }
+    if (o.down) c.translate(0, 1);
+    c.fillStyle = 'rgba(0,0,0,0.38)'; c.fill(steppedPath(x, y + (o.down ? 1 : 2), w, h, 8));
+    const face = steppedPath(x, y, w, h, 8);
     if (o.filled) {
-      c.fillStyle = o.hover ? mix(ACC, '#ffffff', 0.3) : ACC; c.fill(face);
-      c.fillStyle = 'rgba(255,255,255,0.55)'; c.fillRect(x + 4, y + 1, w - 8, 1.5); c.fillStyle = 'rgba(3,39,34,0.25)'; c.fillRect(x + 4, y + h - 2.5, w - 8, 1.5);
+      c.fillStyle = o.hover ? mix(ACC, '#ffffff', 0.22) : ACC; c.fill(face);
+      c.strokeStyle = 'rgba(255,255,255,0.25)'; c.lineWidth = 1; c.stroke(face);
     } else {
       c.fillStyle = GLASS; c.fill(face);
-      if (o.hover) { c.fillStyle = rgba(ACC, 0.16); c.fill(face); }
-      c.strokeStyle = ACC; c.lineWidth = 1.5; c.stroke(face);
+      if (o.hover) { c.fillStyle = rgba(ACC, 0.14); c.fill(face); }
+      c.strokeStyle = rgba(ACC, 0.65); c.lineWidth = 1.25; c.stroke(face);
     }
     c.font = CHIP_F; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = o.filled ? INK_DARK : TEXT;
     c.fillText(String(label ?? ''), x + w / 2, y + h / 2 + 0.5);
     c.restore();
   }
 
-  R.glass = { ACC, HOT, MID, DEEP, EDGE, GLASS, TEXT, DIM, CORAL, NOTE, MONO, rgba, stepped, steppedPath, chrome, textW, typed, wrapRows, ringPts, pen, chip, chipW, CHIP_H: 23 };
+  function setTheme(preset) {
+    const t = THEMES[preset] ?? THEMES.jarvis;
+    [ACC, MID, DEEP] = t;
+    R.glass.ACC = ACC; R.glass.MID = MID; R.glass.DEEP = DEEP;
+  }
+
+  R.glass = { ACC, HOT, MID, DEEP, EDGE, GLASS, TEXT, DIM, CORAL, NOTE, MONO, rgba, stepped, steppedPath, chrome, textW, typed, wrapRows, ringPts, pen, chip, chipW, CHIP_H: 23, setTheme };
 })();

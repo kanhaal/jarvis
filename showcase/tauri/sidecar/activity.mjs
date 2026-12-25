@@ -50,7 +50,9 @@ export function describe(name, args = {}) {
       if (a.startsWith('brightness_')) return ['Adjusting brightness', 'Adjusted brightness'];
       if (a.startsWith('wifi_')) return ['Checking Wi-Fi', 'Updated Wi-Fi'];
       if (a.startsWith('bluetooth_')) return ['Checking Bluetooth', 'Updated Bluetooth'];
-      if (a === 'close_app') return [`Closing ${short(args.app || 'an app')}`, `Closed ${short(args.app || 'an app')}`];
+      if (a === 'start_app') return [`Starting ${short(args.app || 'an app')}`, `Started ${short(args.app || 'an app')}`];
+      if (a === 'close_app' || a === 'quit_app') return [`Closing ${short(args.app || 'an app')}`, `Closed ${short(args.app || 'an app')}`];
+      if (a === 'quit_jarvis') return ['Quitting Jarvis', 'Quit Jarvis'];
       return ['Running a system control', 'Updated system setting'];
     }
     case 'get_weather': return ['Checking the weather', 'Checked the weather'];

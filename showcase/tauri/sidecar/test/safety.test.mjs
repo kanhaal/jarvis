@@ -632,7 +632,17 @@ console.log('safety loophole tests: passed');
     [{ action: 'sleep' }, ASK],
     [{ action: 'restart' }, ASK],
     [{ action: 'shutdown' }, ASK],
+    [{ action: 'start_app', app: 'Spotify' }, SAFE],
+    [{ action: 'start_app', app: 'ms-settings:sound' }, SAFE],
+    [{ action: 'start_app', app: 'https://evil.com' }, BLOCK],
+    [{ action: 'start_app', app: '../calc' }, BLOCK],
+    [{ action: 'start_app', app: 'calc;whoami' }, BLOCK],
+    [{ action: 'start_app', app: '' }, BLOCK],
     [{ action: 'close_app', app: 'Notepad' }, ASK],
+    [{ action: 'quit_app', app: 'Chrome' }, ASK],
+    [{ action: 'quit_app', app: 'File Explorer' }, BLOCK],
+    [{ action: 'quit_app', app: 'Jarvis Assistant' }, BLOCK],
+    [{ action: 'quit_jarvis' }, ASK],
     [{ action: 'close_app', app: 'explorer' }, BLOCK],
     [{ action: 'close_app', app: 'lsass.exe' }, BLOCK],
     [{ action: 'close_app', app: 'jarvis' }, BLOCK],
@@ -644,6 +654,9 @@ console.log('safety loophole tests: passed');
     [{}, BLOCK],
   ]);
   assert.equal(checkSystemAction({ action: 'close_app', app: 'Notepad' }).always, false);
+  assert.equal(checkSystemAction({ action: 'quit_app', app: 'Chrome' }).always, false);
+  assert.equal(checkSystemAction({ action: 'quit_app', app: 'Chrome', force: true }).always, true);
+  assert.equal(checkSystemAction({ action: 'quit_jarvis' }).always, true);
   assert.equal(checkSystemAction({ action: 'lock' }).always, false);
   assert.equal(checkSystemAction({ action: 'wifi_off' }).always, false);
   assert.equal(checkSystemAction({ action: 'bluetooth_off' }).always, false);
@@ -894,6 +907,9 @@ console.log('safety loophole tests: passed');
   assert.equal(checkFastPathAction({ kind: 'system', args: { action: 'sleep' } }, HOME).level, BLOCK);
   assert.equal(checkFastPathAction({ kind: 'system', args: { action: 'lock' } }, HOME).level, BLOCK);
   assert.equal(checkFastPathAction({ kind: 'system', args: { action: 'wifi_off' } }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'system', args: { action: 'quit_app', app: 'Chrome' } }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'system', args: { action: 'quit_jarvis' } }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'system', args: { action: 'start_app', app: 'Spotify' } }, HOME).level, SAFE);
   assert.equal(checkFastPathAction({ kind: 'media', args: { action: 'play_pause' } }, HOME).level, SAFE);
   assert.equal(checkFastPathAction({ kind: 'media', args: { action: 'next' } }, HOME).level, SAFE);
   assert.equal(checkFastPathAction({ kind: 'media', args: { action: 'browser_close_tab' } }, HOME).level, BLOCK);

@@ -1787,7 +1787,7 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
 /// for binding to keys in the desktop's keyboard settings, the one kind of global shortcut Wayland lets every app
 /// have. None: a plain launch.
 fn cli_action(args: &[String]) -> Option<&'static str> {
-    const ACTIONS: [&str; 5] = ["summon", "list", "talk", "ask", "panel"];
+    const ACTIONS: [&str; 7] = ["summon", "list", "talk", "ask", "panel", "start", "quit"];
     args.iter().skip(1).find_map(|a| ACTIONS.into_iter().find(|f| a.strip_prefix("--") == Some(*f)))
 }
 
@@ -1798,6 +1798,11 @@ fn second_launch(app: &AppHandle, args: &[String]) {
     match cli_action(args) {
         Some("summon") => to_overlays(app, &json!({ "kind": "summon" })),
         Some("panel") => show_panel(app, None, false),
+        Some("start") => {
+            to_overlays(app, &json!({ "kind": "summon" }));
+            show_panel(app, None, false);
+        }
+        Some("quit") => app.exit(0),
         // The sidecar's to do: it knows whether voice is on and ready, and owns the ask bubble and the list.
         Some(action) => to_sidecar(app, &json!({ "type": "cli", "action": action })),
         None if cfg!(target_os = "linux") => show_panel(app, None, false),
@@ -1835,6 +1840,11 @@ fn main() {
             id => to_sidecar(app, &json!({ "type": "menu", "id": id })),
         })
         .setup(|app| {
+            let launch_args: Vec<String> = std::env::args().collect();
+            if cli_action(&launch_args) == Some("quit") {
+                app.handle().exit(0);
+                return Ok(());
+            }
             #[cfg(target_os = "macos")]
             {
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -1905,7 +1915,7 @@ mod tests {
     fn a_second_launch_says_what_it_wants_with_one_flag() {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(cli_action(&args(&["jarvis"])), None, "a plain launch");
-        for f in ["summon", "list", "talk", "ask", "panel"] {
+        for f in ["summon", "list", "talk", "ask", "panel", "start", "quit"] {
             assert_eq!(cli_action(&args(&["/usr/bin/jarvis", &format!("--{f}")])), Some(f));
         }
         assert_eq!(cli_action(&args(&["jarvis", "--verbose", "--talk"])), Some("talk"), "other arguments are skipped");

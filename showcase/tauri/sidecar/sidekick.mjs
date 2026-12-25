@@ -176,6 +176,8 @@ const DEFAULTS = {
   tts: 'gemini', // which one speaks: 'gemini', 'fish' (Fish Audio) or 'voicestudio' (the VoiceStudio app on this computer)
   studioSpeak: 'short', // how much VoiceStudio says out loud: 'short', 'medium' or 'full' (it renders slower than real time)
   studioVoices: {}, // look → its VoiceStudio voice (a saved profile id; none: the selected engine's default voice)
+  customFishVoices: {}, // preset (jarvis|ultron|edith) → optional custom Fish Audio reference voice id for Classic
+  customStudioVoices: {}, // preset (jarvis|ultron|edith) → optional custom VoiceStudio voice profile id for Classic
   fishModel: FISH_CHOICES[0].id, // Drama 3 (most expressive) or S2.1 Pro (natural pace, cheaper)
   geminiVoices: {}, // look → the Gemini voice it speaks in, where picked in the setup guide or the panel (else GEMINI_LOOK_VOICES)
   geminiModel: GEMINI_MODEL, // Flash Lite (quick, cheaper) or Flash (studio quality)
@@ -215,6 +217,10 @@ const lookVoice = () => (LOOKS.find(([id]) => id === config.look) ?? LOOKS[0])[2
 // The look's voice with Gemini and with VoiceStudio: the user's pick for it, else its own default.
 const geminiVoice = () => normalizeGeminiVoice(config.geminiVoices?.[config.look] ?? GEMINI_LOOK_VOICES[config.look] ?? GEMINI_DEFAULT_VOICE);
 const publicGeminiVoices = () => GEMINI_VOICES.map(({ id, name, style }) => ({ id, name, style }));
+const activeVoicePreset = () => normalizeGeminiVoice(voiceModeOf(config) === 'live' ? liveVoiceOf(config, geminiVoice()) : geminiVoice());
+const syncVoicePreset = () => ui({ kind: 'voice_preset', preset: activeVoicePreset() });
+const fishVoiceForActive = () => config.customFishVoices?.[activeVoicePreset()]?.trim() || lookVoice();
+const studioVoiceForActive = () => config.customStudioVoices?.[activeVoicePreset()]?.trim() || studioVoice();
 const studioVoice = () => config.studioVoices?.[config.look] ?? null;
 // Its name is its look's: JARVIS, GlayOS, Ultren, Sarah, Adrian or Rita X. Jarvis is the app.
 const lookName = () => (LOOKS.find(([id]) => id === config.look) ?? LOOKS[0])[1];
@@ -354,9 +360,9 @@ async function syncGeminiVoiceKey() {
 function aimSpeaker(id) {
   speech.setProvider(id);
   speech.setStudioSpeak?.(config.studioSpeak); // how much VoiceStudio says out loud
-  if (TTS[id]?.local) speech.setLocalVoice(studioVoice());
+  if (TTS[id]?.local) speech.setLocalVoice(studioVoiceForActive());
   else if (id === 'gemini') { speech.setVoice(geminiVoice()); speech.setModel(config.geminiModel); }
-  else { speech.setVoice(lookVoice()); speech.setModel(config.fishModel); }
+  else { speech.setVoice(fishVoiceForActive()); speech.setModel(config.fishModel); }
 }
 // The same, with its key: the one given, else the saved one.
 async function useTts(id, key) {
@@ -826,7 +832,7 @@ tools.push(...createMcpTools({
 // Stage 1 tools: system/laptop controls, weather, media/browser shortcuts, and custom workspace workflows.
 const openTool = tools.find((t) => t.name === 'open');
 const openTarget = (target, app) => openTool.execute({ target, app });
-const systemCtrl = createSystemController({ winWorker, fastHands });
+const systemCtrl = createSystemController({ winWorker, fastHands, openTarget });
 const audioDucker = createAudioDucker({ enabled: () => !!config.adaptiveVolume, appPid: Number(process.env.JARVIS_APP_PID) || 0, winWorker });
 let duckTimer = null, duckSafety = null;
 duckForSpeech = () => {
@@ -854,6 +860,7 @@ tools.push(...createSystemTools({
   controller: systemCtrl, ask, isYes,
   allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow,
   userName,
+  onQuit: () => { liveCall.hangUp('quit'); speech.stop(); setTimeout(() => send({ type: 'quit' }), 350); },
 }));
 tools.push(...createWeatherTools({ defaultLocation: () => config.defaultLocation || '' }));
 tools.push(...createMediaTools({
@@ -1090,7 +1097,7 @@ When you write as ${userName} (an email, a message, a post, a form answer), soun
 Their facts are theirs: never invent ${userName}'s details (a name, address, account, date, link, number, or who someone is) or fill in dummy data where theirs belongs. Use what they told you, what you remember and what's on screen; if something only they know is still missing, do the part that doesn't need it, then ask one short, bundled question for the rest. On a small ambiguity, take the likeliest reading and go.
 Anything that goes to other people (an email, message, post, comment, invite) is a draft until ${userName} has seen that exact text and said yes, unless they dictated it word for word: write it, show it, then wait.
 You can really help: look at the screen or just one app's window, open apps, websites and files, read and search files, search the web (web_search) and read pages (web_fetch, with offset to read on), and, when the user has allowed it, write files, run shell commands${HANDS_OK ? ' and work other apps for them: fill in forms, type, click buttons (read_window, then act_in_app)' : ''}. Whether that's allowed right now is in the <live-state> block. You can also grow what you can do, whenever ${userName} asks: connect apps and services like Linear, Notion or GitHub through their MCP servers (add_connection), install skills from a link or by name (install_skill), and have a background agent do work on a schedule (schedule_job). So never say you can't connect something or add a skill: offer to.
-You also have built-in laptop, weather, media and workflow tools: system_control (battery, system info, volume, brightness, Wi-Fi, Bluetooth, lock/sleep/restart/shutdown, closing apps), get_weather (current weather and 1–3 day forecast), media_control (play/pause/next/previous/stop, play music on YouTube or Spotify, search YouTube, and YouTube/browser tab shortcuts), and run_workflow / manage_workflow (named workspace setups such as coding, research or video), plus google_workspace (Gmail, Calendar, Drive, Docs, Sheets and Tasks via the Apps Script bridge), background_events (proactive alerts and recent active window context), contacts (fuzzy contact lookup), send_whatsapp (wa.me drafts or Meta Cloud API), telegram_bot (remote bot with chat allowlist), trigger_webhook / manage_webhook (n8n and external webhooks), index_documents / search_documents (offline local PDF & markdown RAG), and camera_snapshot (on-demand webcam snapshot).
+You also have built-in laptop, weather, media and workflow tools: system_control (start_app to launch apps, quit_app/close_app to politely close apps or force-quit with force: true, quit_jarvis to exit Jarvis, battery, system info, volume, brightness, Wi-Fi, Bluetooth, lock/sleep/restart/shutdown), get_weather (current weather and 1–3 day forecast), media_control (play/pause/next/previous/stop, play music on YouTube or Spotify, search YouTube, and YouTube/browser tab shortcuts), and run_workflow / manage_workflow (named workspace setups such as coding, research or video), plus google_workspace (Gmail, Calendar, Drive, Docs, Sheets and Tasks via the Apps Script bridge), background_events (proactive alerts and recent active window context), contacts (fuzzy contact lookup), send_whatsapp (wa.me drafts or Meta Cloud API), telegram_bot (remote bot with chat allowlist), trigger_webhook / manage_webhook (n8n and external webhooks), index_documents / search_documents (offline local PDF & markdown RAG), and camera_snapshot (on-demand webcam snapshot).
 Show, don't just tell. When they ask how to do something in an app (${process.platform === 'darwin' ? '"how do I add a layer mask"' : 'a how-to'}), walk them through it with draw (one call, a beat per step). When they ask what they're looking at or where something is, mark it on screen with draw (ring, frame, label, point) instead of describing where it is. When they ask you to explain, compare or teach something, draw it without being asked: the picture goes on cards beside their window while you say the short version. Pick the card by the question. How something works or happens: a model with moving parts for a physical thing (an engine, a piston, a heart, a pulley), with a flow beside it only when it also runs in stages; a flow for a process, a chain of causes or a decision (how a bill becomes law, what happens when a page loads). Comparing two or more things: table. How many, how much, biggest or fastest: bars (graph for a curve or a change over time). Where a place is: map. When, in what order, the history of something: timeline. Solving or working out maths: math, a step per line (geometry for a figure with angles or lengths). The parts of a thing ("the parts of a guitar"): see_photo, then a photo with labels. "Test me" or "quiz me": quiz. A compound: molecule. One or two cards per answer, the ones that carry it, and never the same content again as "- " points. Don't draw for a quick fact (a date, a capital, a score, a definition in a sentence), an opinion or advice, small talk, a yes or no, anything they asked for in one line or one sentence, or when they say not to: those are just said. Before you call draw, write one short line first: the answer to anything they said or asked besides the drawing ("I'm good, thanks!"), or what you're about to show. It's said while the drawing is made, so they hear you straight away and in order. After draw, add one short new line (a question, what comes next) or nothing.
 Trust your earlier answers: screenshots and window reads are trimmed from the conversation after a while to save space, so an earlier answer may rest on something you can no longer see. That doesn't make it wrong; never "correct" or take back an earlier answer for that reason.
 The screen keeps changing: ${userName} switches pages, tabs, apps and windows between messages. For every new request about the screen ("this page", "here", "where's X"), work from a fresh look (draw or click_text with text, read_window or a screenshot made now), never from what you saw for an earlier request. If they say you marked the wrong thing, look again before retrying.
@@ -1778,6 +1785,7 @@ const makeLiveBrainWith = async (emit, useDuplex) => {
     voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId,
   });
 };
+const liveUi = (m) => { ui(m); if (m?.kind === 'live' && (m.state === 'connecting' || m.state === 'closed')) menu(); };
 const liveCall = createLiveCall({
   ...(MAC ? {} : { echoGate: true, cutIn: { rms: 0.09, holdMs: 80 }, echoTailMs: LINUX ? 500 : 200 }),
   makeBrain: (emit) => makeLiveBrainWith(emit, !!config.liveDuplex),
@@ -1788,7 +1796,7 @@ const liveCall = createLiveCall({
   fastAudio: () => config.fastActions !== false,
   bargePreRoll: () => config.fastActions !== false,
   onConnecting: () => { if (config.liveVision !== false) screenStream.preCapture(); },
-  ui, send, ask, anim: (name, args) => anim(name, args),
+  ui: liveUi, send, ask, anim: (name, args) => anim(name, args),
   toClassic: () => switchVoiceMode('classic'),
   hangUpHint: () => (HOTKEYS_OK ? `tap ${talkWords()} or Esc to hang up` : ''),
   newTurn: startRequest,
@@ -2190,9 +2198,10 @@ function setLook(l) {
   setGeminiAccent(l);
   agentStale = true; // its name is in the prompt
   // Each look has its own voice with every service.
-  if (tts().id === 'fish') speech.setVoice(lookVoice());
+  if (tts().id === 'fish') speech.setVoice(fishVoiceForActive());
   else if (tts().id === 'gemini') speech.setVoice(geminiVoice());
-  else speech.setLocalVoice(studioVoice());
+  else speech.setLocalVoice(studioVoiceForActive());
+  syncVoicePreset();
   ui({ kind: 'look', look: l }); menu();
   // Spoken only: the picker shows the words. Not over a reply, and a quick run of picks only says the last one.
   if (changed && VOICE_ON() && !busy) {
@@ -2271,6 +2280,9 @@ function setGeminiVoice(v) {
   config.liveVoice = v;
   saveConfig(); // this look's, and Live mode's voice
   if (tts().id === 'gemini') speech.setVoice(v);
+  else if (tts().id === 'fish') speech.setVoice(fishVoiceForActive());
+  else if (tts().local) speech.setLocalVoice(studioVoiceForActive());
+  syncVoicePreset();
   if (liveCall.open) liveCall.hangUp('switch');
   menu(); if (onboarding) obState();
   if (tts().id === 'gemini' && VOICE_ON()) speakLine(geminiVoiceMeta(v)?.preview ?? 'This is how I sound.');
@@ -2680,6 +2692,7 @@ function panelState() {
     voiceMode: voiceModeOf(config), liveDuplex: !!config.liveDuplex, liveVision: config.liveVision !== false, fastActions: config.fastActions !== false, liveModel: liveModelOf(config), replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
     fishModel: config.fishModel, fishModels: FISH_CHOICES, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
     geminiVoice: voiceModeOf(config) === 'live' ? liveVoiceOf(config, geminiVoice()) : geminiVoice(), geminiVoices: publicGeminiVoices(), geminiShared: ttsKeys.gemini === 'shared',
+    liveOpen: !!liveCall.open, customFishVoices: config.customFishVoices ?? {}, customStudioVoices: config.customStudioVoices ?? {},
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
     studio: tts().local ? studioState() : null,
     voice: VOICE_OK ? {
@@ -2868,12 +2881,15 @@ function switchVoiceMode(mode) {
   const was = voiceModeOf(config);
   if (!setVoiceMode(config, mode)) return;
   if (voiceModeOf(config) !== was) liveCall.hangUp('switch');
-  saveConfig(); voiceConfig(); menu();
+  saveConfig(); voiceConfig(); syncVoicePreset(); menu();
 }
 
 async function onMenu(id, via) {
   if (id === 'show') ui({ kind: 'summon', show: true });
   else if (id === 'ask') await typeToAsk();
+  else if (id === 'start_app_prompt') await typeToAsk({ value: 'Start ' });
+  else if (id === 'quit_app_prompt') await typeToAsk({ value: 'Quit ' });
+  else if (id === 'live_toggle') { if (voiceModeOf(config) === 'live') { if (!liveCall.open) { interruptQuietly('live'); speech.stop(); } liveCall.toggle().catch((e) => console.error('live', e)); } }
   else if (id === 'stop') { const cancelled = busy || liveCall.open; if (busy) logLine('stopped', { by: via === 'esc' ? 'esc' : 'stop' }); endIntro(); liveCall.hangUp(via === 'esc' ? 'esc' : 'stop'); controller?.abort(); speech.stop(); ink.stop(cancelled); }
   else if (id === 'new') {
     endIntro();
@@ -3398,6 +3414,7 @@ function obState() {
     // The "Your second brain" step: the one saved (its root, or null) and where the default one goes.
     brain: { root: migrateBrain(config.secondBrain)?.root || null, desktop: desktopBrainDir(HOME, BRAIN_NAME) },
   });
+  syncVoicePreset();
 }
 // The "Your second brain" step's Continue: make (or fill in) the default one on the Desktop, use a chosen folder as
 // it is (its locations found in it at each chat), or skip (nothing saved). Answered with kind 'brain'.
@@ -3504,6 +3521,21 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   } else if (m.type === 'panel_local_add' && typeof m.label === 'string' && typeof m.baseUrl === 'string') {
     addServer({ label: m.label.slice(0, 200), baseUrl: m.baseUrl.slice(0, 500), key: typeof m.key === 'string' ? m.key.trim().slice(0, 1000) : '', images: m.images === true }).catch((e) => console.error('add server', e));
   } else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));
+  else if (m.type === 'panel_preset_voice' && ['fish', 'voicestudio'].includes(m.provider) && ['jarvis', 'ultron', 'edith'].includes(m.preset)) {
+    const id = String(m.voiceId ?? '').trim().slice(0, 128);
+    if (!/^[a-zA-Z0-9._:@\- ]*$/.test(id)) return panelNote('Invalid voice ID characters.', true);
+    const key = m.provider === 'fish' ? 'customFishVoices' : 'customStudioVoices';
+    const next = { ...(config[key] ?? {}) };
+    if (id) next[m.preset] = id; else delete next[m.preset];
+    config[key] = next;
+    saveConfig();
+    if (tts().id === m.provider && m.preset === activeVoicePreset()) {
+      if (m.provider === 'fish') speech.setVoice(fishVoiceForActive());
+      else speech.setLocalVoice(studioVoiceForActive());
+    }
+    menu();
+    panelNote(id ? `Saved custom ${geminiVoiceMeta(m.preset)?.name ?? m.preset} voice ID.` : `Reset custom ${geminiVoiceMeta(m.preset)?.name ?? m.preset} voice ID.`);
+  }
   else if (m.type === 'answer') { pending.get(m.id)?.(m.text ?? null); pending.delete(m.id); }
   else if (m.type === 'ui_ready') {
     retired.then((notes) => { if (notes.length) { retired = Promise.resolve([]); say(`${notes.join(' ')} Do it on the Model page in ${PANEL}.`, 'concerned'); } });
@@ -3511,6 +3543,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     notchUi();
     ui({ kind: 'size', size: sizeNow() });
     ui({ kind: 'look', look: config.look ?? DEFAULT_LOOK });
+    syncVoicePreset();
     if (config.onboarded) ui({ kind: 'greet' });
     agents.sync();
   } else if (m.type?.startsWith('ob_') || m.type?.startsWith('chat_') || m.type === 'set_keys' || m.type === 'set_actions' || m.type === 'set_login' || m.type === 'keybind_error') onGuide(m).catch((e) => console.error('guide', e));

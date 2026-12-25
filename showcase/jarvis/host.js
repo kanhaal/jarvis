@@ -574,9 +574,22 @@
     }
   }
 
+  const VISION_PALS = {
+    jarvis: [[6, 12, 22], [18, 72, 108], [56, 189, 248], [165, 243, 252], [248, 250, 252]],
+    ultron: [[18, 8, 14], [96, 24, 42], [225, 29, 72], [253, 164, 175], [248, 250, 252]],
+    edith: [[6, 12, 26], [24, 58, 138], [59, 130, 246], [147, 197, 253], [248, 250, 252]],
+  };
   window.__jarvisHost = (m) => {
     Jarvis.wake?.(); // the frame loop naps while the sidekick is hidden
     if (m.kind === 'speech') { Jarvis.voiceOut?.handle(m); return; } // plays on, even while it changes screens
+    if (m.kind === 'voice_preset') {
+      Jarvis.voiceOut?.setPreset?.(m.preset);
+      Jarvis.glass?.setTheme?.(m.preset);
+      Jarvis.askBar?.setTheme?.(m.preset);
+      const pal = VISION_PALS[m.preset];
+      if (pal) for (const t of Jarvis.tiles ?? []) t.creature.setPalette?.(pal);
+      return;
+    }
     if (m.kind === 'camera_snap') { snapCamera(m.id); return; }
     if (m.kind === 'camera_cancel') { const c = activeCameras.get(m.id); if (c) { c.cancelled = true; c.cancel?.(); } return; }
     if (held) { held.q.push(m); return; }

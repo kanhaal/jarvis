@@ -116,14 +116,70 @@ const WIN_BT_SET_SCRIPT = [
   'Write-Output $env:JARVIS_BT_ACTION',
 ].join('\n');
 
+export const APP_LAUNCH_ALIASES = {
+  chrome: { win32: 'chrome', darwin: 'Google Chrome', linux: 'google-chrome', label: 'Chrome', procs: { win32: ['chrome'], darwin: ['Google Chrome'] } },
+  edge: { win32: 'msedge', darwin: 'Microsoft Edge', linux: 'microsoft-edge', label: 'Edge', procs: { win32: ['msedge'] } },
+  firefox: { win32: 'firefox', darwin: 'Firefox', linux: 'firefox', label: 'Firefox', procs: { win32: ['firefox'] } },
+  brave: { win32: 'brave', darwin: 'Brave Browser', linux: 'brave-browser', label: 'Brave', procs: { win32: ['brave'] } },
+  vscode: { win32: 'code', darwin: 'Visual Studio Code', linux: 'code', label: 'VS Code', procs: { win32: ['Code'], darwin: ['Visual Studio Code'] } },
+  'vs code': { win32: 'code', darwin: 'Visual Studio Code', linux: 'code', label: 'VS Code', procs: { win32: ['Code'], darwin: ['Visual Studio Code'] } },
+  code: { win32: 'code', darwin: 'Visual Studio Code', linux: 'code', label: 'VS Code', procs: { win32: ['Code'], darwin: ['Visual Studio Code'] } },
+  cursor: { win32: 'Cursor', darwin: 'Cursor', linux: 'cursor', label: 'Cursor', procs: { win32: ['Cursor'] } },
+  word: { win32: 'winword', darwin: 'Microsoft Word', linux: 'libreoffice-writer', label: 'Word', procs: { win32: ['WINWORD'] } },
+  excel: { win32: 'excel', darwin: 'Microsoft Excel', linux: 'libreoffice-calc', label: 'Excel', procs: { win32: ['EXCEL'] } },
+  powerpoint: { win32: 'powerpnt', darwin: 'Microsoft PowerPoint', linux: 'libreoffice-impress', label: 'PowerPoint', procs: { win32: ['POWERPNT'] } },
+  outlook: { win32: 'outlook', darwin: 'Microsoft Outlook', linux: 'thunderbird', label: 'Outlook', procs: { win32: ['OUTLOOK', 'olk'] } },
+  calculator: { win32: 'calc', darwin: 'Calculator', linux: 'gnome-calculator', label: 'Calculator', procs: { win32: ['CalculatorApp', 'Calculator', 'calc'] } },
+  calc: { win32: 'calc', darwin: 'Calculator', linux: 'gnome-calculator', label: 'Calculator', procs: { win32: ['CalculatorApp', 'Calculator', 'calc'] } },
+  notepad: { win32: 'notepad', darwin: 'Notes', linux: 'gedit', label: 'Notepad', procs: { win32: ['Notepad'] } },
+  settings: { win32: 'ms-settings:', darwin: 'System Settings', linux: 'gnome-control-center', label: 'Settings', procs: { win32: ['SystemSettings'] } },
+  spotify: { win32: 'Spotify', darwin: 'Spotify', linux: 'spotify', label: 'Spotify', procs: { win32: ['Spotify'] } },
+  discord: { win32: 'Discord', darwin: 'Discord', linux: 'discord', label: 'Discord', procs: { win32: ['Discord'] } },
+  slack: { win32: 'Slack', darwin: 'Slack', linux: 'slack', label: 'Slack', procs: { win32: ['Slack'] } },
+  whatsapp: { win32: 'WhatsApp', darwin: 'WhatsApp', linux: 'whatsapp', label: 'WhatsApp', procs: { win32: ['WhatsApp', 'WhatsApp.Root'] } },
+  telegram: { win32: 'Telegram', darwin: 'Telegram', linux: 'telegram-desktop', label: 'Telegram', procs: { win32: ['Telegram'] } },
+  teams: { win32: 'Teams', darwin: 'Microsoft Teams', linux: 'teams', label: 'Teams', procs: { win32: ['ms-teams', 'Teams'] } },
+  zoom: { win32: 'Zoom', darwin: 'zoom.us', linux: 'zoom', label: 'Zoom', procs: { win32: ['Zoom'] } },
+  vlc: { win32: 'vlc', darwin: 'VLC', linux: 'vlc', label: 'VLC', procs: { win32: ['vlc'] } },
+  notion: { win32: 'Notion', darwin: 'Notion', linux: 'notion', label: 'Notion', procs: { win32: ['Notion'] } },
+  figma: { win32: 'Figma', darwin: 'Figma', linux: 'figma', label: 'Figma', procs: { win32: ['Figma'] } },
+  obsidian: { win32: 'Obsidian', darwin: 'Obsidian', linux: 'obsidian', label: 'Obsidian', procs: { win32: ['Obsidian'] } },
+  steam: { win32: 'steam', darwin: 'Steam', linux: 'steam', label: 'Steam', procs: { win32: ['steam', 'Steam'] } },
+  obs: { win32: 'obs64', darwin: 'OBS', linux: 'obs', label: 'OBS', procs: { win32: ['obs64', 'obs32', 'obs'] } },
+  blender: { win32: 'blender', darwin: 'Blender', linux: 'blender', label: 'Blender', procs: { win32: ['blender'] } },
+  photoshop: { win32: 'Photoshop', darwin: 'Adobe Photoshop', linux: 'gimp', label: 'Photoshop', procs: { win32: ['Photoshop'] } },
+  docker: { win32: 'Docker Desktop', darwin: 'Docker', linux: 'docker-desktop', label: 'Docker Desktop', procs: { win32: ['Docker Desktop', 'com.docker.backend'] } },
+  'task manager': { win32: 'taskmgr', darwin: 'Activity Monitor', linux: 'gnome-system-monitor', label: 'Task Manager', procs: { win32: ['Taskmgr'] } },
+  terminal: { win32: 'wt', darwin: 'Terminal', linux: 'gnome-terminal', label: 'Terminal', procs: { win32: ['WindowsTerminal', 'wt'] } },
+};
+
+export function resolveAppProcessNames(name, platform = process.platform) {
+  const raw = String(name ?? '').trim();
+  if (!raw) return [];
+  const key = raw.toLowerCase().replace(/\.(exe|app)$/i, '');
+  const entry = APP_LAUNCH_ALIASES[key];
+  const list = [];
+  if (entry?.procs?.[platform]) list.push(...entry.procs[platform]);
+  if (entry?.[platform] && !entry[platform].includes(':')) list.push(entry[platform]);
+  list.push(raw.replace(/\.(exe|app)$/i, ''));
+  return [...new Set(list.map((s) => String(s).trim()).filter(Boolean))];
+}
+
 const WIN_CLOSE_APP_SCRIPT = [
   '$target = [string]$env:JARVIS_APP',
-  '$base = $target -replace "\\.(exe|app)$", ""',
-  '$procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq $base -or ($_.MainWindowTitle -and $_.MainWindowTitle -like ("*" + $target + "*")) })',
+  '$aliases = @()',
+  'if ($env:JARVIS_APP_ALIASES) { foreach ($al in ($env:JARVIS_APP_ALIASES -split ",")) { $s = $al.Trim().ToLower() -replace "\\.(exe|app)$", ""; if ($s) { $aliases += $s } } }',
+  '$base = $target.ToLower() -replace "\\.(exe|app)$", ""',
+  'if ($base -and ($aliases -notcontains $base)) { $aliases += $base }',
+  '$force = $env:JARVIS_APP_FORCE -eq "1"',
+  '$procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { ($aliases -contains $_.ProcessName.ToLower()) -or ($target -and $_.MainWindowTitle -and $_.MainWindowTitle -like ("*" + $target + "*")) })',
   'if ($procs.Count -eq 0) { Write-Output \'{"closed":0,"found":false}\'; exit 0 }',
   '$closed = 0',
-  'foreach ($p in $procs) { if ($p.CloseMainWindow()) { $closed++ } }',
-  '@{ closed = $closed; found = $true; count = $procs.Count } | ConvertTo-Json -Compress',
+  'foreach ($p in $procs) {',
+  '  if ($force) { try { Stop-Process -Id $p.Id -Force -ErrorAction Stop; $closed++ } catch {} }',
+  '  elseif ($p.CloseMainWindow()) { $closed++ }',
+  '}',
+  '@{ closed = $closed; found = $true; count = $procs.Count; force = $force } | ConvertTo-Json -Compress',
 ].join('\n');
 
 const WIN_DUCK_SCRIPT = [
@@ -230,6 +286,7 @@ export function createSystemController({
   osInfo,
   winWorker = null,
   fastHands = null,
+  openTarget = null,
 } = {}) {
   const info = () => osInfo ?? {
     hostname: os.hostname(),
@@ -545,39 +602,73 @@ export function createSystemController({
     return { text: op === 'lock' ? 'Screen locked.' : `${op[0].toUpperCase() + op.slice(1)} initiated.` };
   }
 
-  async function closeApp(app) {
+  async function startApp(app) {
+    const raw = String(app ?? '').trim();
+    const key = raw.toLowerCase().replace(/\.(exe|app)$/i, '');
+    const entry = APP_LAUNCH_ALIASES[key];
+    const target = entry?.[platform] ?? raw;
+    const label = entry?.label ?? raw;
+    if (openTarget) {
+      await openTarget(target);
+      return { launched: true, app: label, text: `Started ${label}.` };
+    }
+    let r;
+    if (platform === 'win32') {
+      r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', 'try { Start-Process -FilePath $env:JARVIS_OPEN -ErrorAction Stop } catch { $w = [WildcardPattern]::Escape($env:JARVIS_OPEN); $a = @(Get-StartApps -ErrorAction SilentlyContinue) | Where-Object { $_.Name -eq $env:JARVIS_OPEN -or $_.Name -like ($w + "*") -or $_.Name -like ("*" + $w + "*") } | Select-Object -First 1; if ($a) { Start-Process -FilePath ("shell:AppsFolder\\" + $a.AppID) -ErrorAction Stop } else { [Console]::Error.WriteLine($_.Exception.Message); exit 1 } }'], { env: { ...process.env, JARVIS_OPEN: target } });
+    } else if (platform === 'darwin') {
+      r = await exec('open', ['-a', target]);
+    } else {
+      r = await exec('gtk-launch', [target]);
+    }
+    if (r?.err) throw new Error(r.stderr.trim() || `Could not start ${label}.`);
+    return { launched: true, app: label, text: `Started ${label}.` };
+  }
+
+  async function closeApp(app, { force = false } = {}) {
     const name = String(app ?? '').trim();
+    const aliases = resolveAppProcessNames(name, platform);
     if (platform === 'win32') {
       let data = null;
       if (winWorker) {
-        const w = await winWorker.call('close_app', { app: name }).catch(() => null);
+        const w = await winWorker.call('close_app', { app: name, aliases, force: !!force }).catch(() => null);
         if (w?.ok) data = w;
       }
       if (!data) {
         const r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_CLOSE_APP_SCRIPT], {
-          env: { ...process.env, JARVIS_APP: name },
+          env: { ...process.env, JARVIS_APP: name, JARVIS_APP_ALIASES: aliases.join(','), JARVIS_APP_FORCE: force ? '1' : '0' },
         });
         if (r.err) throw new Error(r.stderr.trim() || `Could not close ${name}.`);
         data = parseJson(r.stdout) ?? { found: false, closed: 0 };
       }
       if (!data.found) return { found: false, closed: 0, text: `${name} doesn't appear to be running.` };
-      return { found: true, closed: data.closed, text: `Asked ${data.closed} window(s) of ${name} to close.` };
+      return { found: true, closed: data.closed, text: force ? `Force-quit ${data.closed} process(es) of ${name}.` : `Asked ${data.closed} window(s) of ${name} to close.` };
     }
     if (platform === 'darwin') {
+      const target = aliases[0] ?? name;
+      if (force) {
+        const r = await exec('killall', ['-9', target]);
+        if (r.err) return { found: false, closed: 0, text: `${name} doesn't appear to be running.` };
+        return { found: true, closed: 1, text: `Force-quit ${name}.` };
+      }
       const r = await exec('osascript', ['-e', 'tell application (system attribute "JARVIS_APP") to quit'], {
-        env: { ...process.env, JARVIS_APP: name },
+        env: { ...process.env, JARVIS_APP: target },
       });
       if (r.err) throw new Error(r.stderr.trim() || `Could not quit ${name}.`);
       return { found: true, closed: 1, text: `Asked ${name} to quit.` };
     }
+    if (force) {
+      const r = await exec('pkill', ['-KILL', '-x', aliases[0] ?? name]);
+      if (r.err) return { found: false, closed: 0, text: `${name} doesn't appear to be running.` };
+      return { found: true, closed: 1, text: `Force-quit ${name}.` };
+    }
     let r = await exec('wmctrl', ['-c', name]);
     if (!r.err) return { found: true, closed: 1, text: `Asked ${name} to close.` };
-    r = await exec('pkill', ['-TERM', '-x', name]);
+    r = await exec('pkill', ['-TERM', '-x', aliases[0] ?? name]);
     if (r.err) return { found: false, closed: 0, text: `${name} doesn't appear to be running.` };
     return { found: true, closed: 1, text: `Sent close signal to ${name}.` };
   }
 
-  return { systemInfo, battery, volume, brightness, wifi, bluetooth, power, closeApp };
+  return { systemInfo, battery, volume, brightness, wifi, bluetooth, power, startApp, closeApp };
 }
 
 /** Ref-counted, non-blocking audio session ducker for Windows so other media dims while Jarvis speaks. */
@@ -669,10 +760,11 @@ export function createSystemTools({
   allowActions = () => false,
   skipAllow = () => false,
   userName = 'the user',
+  onQuit = null,
 } = {}) {
   return [{
     name: 'system_control',
-    description: 'Check battery or system info, control volume and screen brightness, check or toggle Wi-Fi and Bluetooth, lock/sleep/restart/shutdown, or politely close an app.',
+    description: 'Start or quit applications, quit Jarvis, check battery or system info, control volume and screen brightness, check or toggle Wi-Fi and Bluetooth, or lock/sleep/restart/shutdown.',
     parameters: z.object({
       action: z.enum([
         'battery', 'system_info',
@@ -680,13 +772,15 @@ export function createSystemTools({
         'brightness_get', 'brightness_up', 'brightness_down', 'brightness_set',
         'wifi_status', 'wifi_on', 'wifi_off',
         'bluetooth_status', 'bluetooth_on', 'bluetooth_off',
-        'lock', 'sleep', 'restart', 'shutdown', 'close_app',
+        'lock', 'sleep', 'restart', 'shutdown',
+        'start_app', 'close_app', 'quit_app', 'quit_jarvis',
       ]),
       level: z.number().int().min(0).max(100).optional(),
       app: z.string().optional(),
+      force: z.boolean().optional(),
     }),
-    execute: async ({ action, level, app }, ctx) => {
-      const v = checkSystemAction({ action, level, app });
+    execute: async ({ action, level, app, force }, ctx) => {
+      const v = checkSystemAction({ action, level, app, force });
       if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
       if (v.level === ASK) {
         if (!allowActions()) {
@@ -703,7 +797,12 @@ export function createSystemTools({
       if (action.startsWith('brightness_')) return (await controller.brightness(action.slice('brightness_'.length), level)).text;
       if (action.startsWith('wifi_')) return (await controller.wifi(action.slice('wifi_'.length))).text;
       if (action.startsWith('bluetooth_')) return (await controller.bluetooth(action.slice('bluetooth_'.length))).text;
-      if (action === 'close_app') return (await controller.closeApp(app)).text;
+      if (action === 'start_app') return (await controller.startApp(app)).text;
+      if (action === 'close_app' || action === 'quit_app') return (await controller.closeApp(app, { force: !!force })).text;
+      if (action === 'quit_jarvis') {
+        await onQuit?.();
+        return 'Quitting Jarvis now.';
+      }
       return (await controller.power(action)).text;
     },
   }];

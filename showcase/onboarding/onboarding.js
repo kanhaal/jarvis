@@ -629,6 +629,7 @@
       $('wake-row').hidden = !(state?.wakeOk ?? isMac());
       $('autolisten-switch').setAttribute('aria-checked', String(!!state?.autoListen));
       $('wake-switch').setAttribute('aria-checked', String(!!state?.wakeWord));
+      document.documentElement.dataset.voice = state?.geminiVoice || 'jarvis';
       nav();
     },
     renderLive() {
@@ -641,6 +642,7 @@
       const list = JSON.stringify(voices);
       if ($('gvoice').dataset.list !== list) { $('gvoice').dataset.list = list; $('gvoice').replaceChildren(...voices.map((v) => el('option', { value: v.id, textContent: v.label }))); }
       if (state?.liveVoice) $('gvoice').value = state.liveVoice;
+      document.documentElement.dataset.voice = state?.liveVoice || state?.geminiVoice || 'jarvis';
       $('talk-rows').hidden = true; // Classic's mic options: a Live call keeps the mic open itself
       nav();
     },

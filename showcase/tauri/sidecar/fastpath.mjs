@@ -38,6 +38,16 @@ export const FAST_OPEN_APPS = {
   settings: { darwin: 'System Settings', win32: 'ms-settings:', linux: 'gnome-control-center', label: 'Settings' },
   paint: { darwin: 'Preview', win32: 'mspaint', linux: 'gimp', label: 'Paint' },
   postman: { darwin: 'Postman', win32: 'Postman', linux: 'postman', label: 'Postman' },
+  cursor: { darwin: 'Cursor', win32: 'Cursor', linux: 'cursor', label: 'Cursor' },
+  obs: { darwin: 'OBS', win32: 'obs64', linux: 'obs', label: 'OBS' },
+  blender: { darwin: 'Blender', win32: 'blender', linux: 'blender', label: 'Blender' },
+  photoshop: { darwin: 'Adobe Photoshop', win32: 'Photoshop', linux: 'gimp', label: 'Photoshop' },
+  outlook: { darwin: 'Microsoft Outlook', win32: 'outlook', linux: 'thunderbird', label: 'Outlook' },
+  docker: { darwin: 'Docker', win32: 'Docker Desktop', linux: 'docker-desktop', label: 'Docker Desktop' },
+  'github desktop': { darwin: 'GitHub Desktop', win32: 'GitHubDesktop', linux: 'github-desktop', label: 'GitHub Desktop' },
+  audacity: { darwin: 'Audacity', win32: 'audacity', linux: 'audacity', label: 'Audacity' },
+  gimp: { darwin: 'GIMP', win32: 'gimp', linux: 'gimp', label: 'GIMP' },
+  'epic games': { darwin: 'Epic Games Launcher', win32: 'EpicGamesLauncher', linux: 'heroic', label: 'Epic Games' },
 };
 
 export const FAST_OPEN_SITES = {
@@ -181,8 +191,8 @@ export function matchFastIntent(rawText, { platform = process.platform, allowAct
     }
   }
 
-  // Open allowlisted app or website
-  if ((m = /^(?:open|launch|start|go\s+to)\s+([a-z ]+)$/.exec(s))) {
+  // Open/start allowlisted app or website
+  if ((m = /^(?:open|launch|start|run|go\s+to)\s+(?:(?:the\s+)?(?:app|application)\s+)?([a-z ]+)$/.exec(s))) {
     const key = m[1].trim();
     const site = FAST_OPEN_SITES[key];
     if (site) {
@@ -226,6 +236,10 @@ function normOpenTarget(v) {
 }
 
 function matchesToolCall(intent, name, args) {
+  if (name === 'system_control' && intent.kind === 'open' && args?.action === 'start_app') {
+    const a = normOpenTarget(args?.app);
+    return !!a && (a === normOpenTarget(intent.target) || `open:${a}` === intent.key);
+  }
   if (name === 'system_control' && intent.kind === 'system') {
     if (args?.action !== intent.args?.action) return false;
     if (intent.args?.action === 'volume_set' || intent.args?.action === 'brightness_set') {

@@ -677,19 +677,27 @@ export const SYSTEM_PROTECTED_PROCS = new Set([
   'jarvis', 'jarvis-voice', 'jarvis-hands',
 ]);
 
+export const PROTECTED_APP_ALIASES = new Map([
+  ['file explorer', 'explorer'],
+  ['windows explorer', 'explorer'],
+  ['desktop window manager', 'dwm'],
+  ['jarvis assistant', 'jarvis'],
+]);
+
 export const SYSTEM_ACTIONS = {
   safe: new Set([
     'battery', 'system_info',
     'volume_get', 'volume_up', 'volume_down', 'volume_set', 'volume_mute', 'volume_unmute', 'volume_toggle_mute',
     'brightness_get', 'brightness_up', 'brightness_down', 'brightness_set',
     'wifi_status', 'bluetooth_status',
+    'start_app',
   ]),
-  ask: new Set(['wifi_on', 'wifi_off', 'bluetooth_on', 'bluetooth_off', 'lock', 'close_app']),
-  alwaysAsk: new Set(['sleep', 'restart', 'shutdown']),
+  ask: new Set(['wifi_on', 'wifi_off', 'bluetooth_on', 'bluetooth_off', 'lock', 'close_app', 'quit_app']),
+  alwaysAsk: new Set(['sleep', 'restart', 'shutdown', 'quit_jarvis']),
 };
 
 /** System/laptop control action safety check: SAFE, ASK (with always flag), or BLOCK. */
-export function checkSystemAction({ action, level, app } = {}) {
+export function checkSystemAction({ action, level, app, force } = {}) {
   const act = String(action ?? '').trim();
   const known = SYSTEM_ACTIONS.safe.has(act) || SYSTEM_ACTIONS.ask.has(act) || SYSTEM_ACTIONS.alwaysAsk.has(act);
   if (!act || !known) return verdict(BLOCK, 'Unknown system action.');
@@ -699,16 +707,33 @@ export function checkSystemAction({ action, level, app } = {}) {
     }
     return verdict(SAFE);
   }
-  if (act === 'close_app') {
+  if (act === 'start_app') {
     const name = String(app ?? '').trim();
-    if (!name || name.length > 80 || /[;&|`$<>\n\r\\/]/.test(name)) {
+    if (!name || name.length > 80 || /[;&|`$<>\n\r\\/]|\.\./.test(name)) {
+      return verdict(BLOCK, 'Invalid app name.');
+    }
+    if (/:/.test(name) && !/^ms-settings:[a-z0-9-]*$/i.test(name)) {
+      return verdict(BLOCK, 'Invalid app name.');
+    }
+    return verdict(SAFE);
+  }
+  if (act === 'close_app' || act === 'quit_app') {
+    const name = String(app ?? '').trim();
+    if (!name || name.length > 80 || /[;&|`$<>\n\r\\/]|\.\./.test(name)) {
       return verdict(BLOCK, 'Invalid app name.');
     }
     const base = name.toLowerCase().replace(/\.(exe|app)$/i, '');
-    if (SYSTEM_PROTECTED_PROCS.has(base)) {
+    const mapped = PROTECTED_APP_ALIASES.get(base) ?? base;
+    if (SYSTEM_PROTECTED_PROCS.has(base) || SYSTEM_PROTECTED_PROCS.has(mapped)) {
       return verdict(BLOCK, `${name} is a protected system process, so I won't close it.`);
     }
+    if (force === true) {
+      return { ...verdict(ASK, `Force-quit ${name}? Unsaved work will be lost.`), always: true };
+    }
     return { ...verdict(ASK, `Close ${name}? Unsaved work could be lost.`), always: false };
+  }
+  if (act === 'quit_jarvis') {
+    return { ...verdict(ASK, 'Quit Jarvis?'), always: true };
   }
   if (SYSTEM_ACTIONS.alwaysAsk.has(act)) {
     return { ...verdict(ASK, `${act[0].toUpperCase() + act.slice(1)} this computer?`), always: true };

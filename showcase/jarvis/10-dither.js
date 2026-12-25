@@ -25,14 +25,14 @@
     create(env) {
       const { clamp, rand } = Jarvis;
       const S = (n) => Jarvis.sfx?.play(n);
-      const PAL = o.pal, L = PAL.length - 1;
+      let PAL = o.pal, L = PAL.length - 1;
       const { n: PN, t: PT } = PATTERNS[o.pattern ?? 'bayer4'], PM = PN - 1;
       // The dither pattern is pinned to the screen, or to the body while it follows the cursor (tox, toy: its cell),
       // so the shading doesn't crawl across it as it moves.
       let tox = 0, toy = 0;
       const th = (gx, gy) => PT[((gy - toy) & PM) * PN + ((gx - tox) & PM)];
       const K = o.matrix ? 4 : 1;
-      const GAP = PAL[0].map((c) => (c * 0.7) | 0);
+      let GAP = PAL[0].map((c) => (c * 0.7) | 0);
       const SCAN = o.scan ?? 1;
       const m = new Jarvis.Mover(env, { speed: o.speed ?? 95, accel: 2.4 });
       const face = new Jarvis.Face();
@@ -593,6 +593,11 @@
         morph,
         get look() { return look; },
         setLook(l) { look = pickLook(l); jst.spin = 0; jst.tail = null; },
+        setPalette(pal) {
+          if (!Array.isArray(pal) || pal.length < 4) return;
+          PAL = pal; L = PAL.length - 1;
+          GAP = PAL[0].map((c) => (c * 0.7) | 0);
+        },
         resize(env) {
           lastEnv = env;
           const S = Jarvis.unit(env);

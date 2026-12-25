@@ -160,6 +160,20 @@ for (const bad of [
   assert.equal(fp.consumeToolCall('media_control', { action: 'play_pause' }), null, 'expired entry ignored');
   fp.newTurn();
   assert.equal(fp.consumeToolCall('media_control', { action: 'play_pause' }), null, 'cleared on newTurn');
+  fp.newTurn();
+  assert.equal(fp.feedPartial('media_control'), false);
+  fp.clear();
+}
+
+{ // App launch voice phrases & system_control start_app dedupe
+  assert.equal(matchFastIntent('start application spotify', { platform: 'win32' })?.target, 'Spotify');
+  assert.equal(matchFastIntent('launch app cursor', { platform: 'win32' })?.target, 'Cursor');
+  assert.equal(matchFastIntent('run vs code', { platform: 'win32' })?.target, 'code');
+  const fp = createFastPath({ platform: 'win32', allowActions: () => true, execute: async () => true });
+  fp.newTurn();
+  assert.equal(fp.feedPartial('start spotify'), true);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(fp.consumeToolCall('system_control', { action: 'start_app', app: 'Spotify' })?.key, 'open:spotify');
   fp.clear();
 }
 

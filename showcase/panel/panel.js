@@ -209,13 +209,40 @@
   const where = () => (state?.os === 'mac' ? 'your Keychain' : state?.os === 'win' ? 'Windows, encrypted for your account' : state?.os === 'linux' ? 'your keyring' : 'this computer');
 
   // ---------------------------------------------------------------- header
+  const VOICE_LABELS = { jarvis: 'J.A.R.V.I.S.', ultron: 'Ultron', edith: 'E.D.I.T.H.' };
+  const VOICE_ORDER = ['jarvis', 'ultron', 'edith'];
   function head() {
     const s = state.status;
+    const activeVoice = VOICE_LABELS[state.geminiVoice] ? state.geminiVoice : 'jarvis';
+    document.documentElement.dataset.voice = activeVoice;
+    avatar?.kit?.setPalette?.(VOICE_PALS[activeVoice] ?? LED);
     $('led').className = `led${s.state === 'ready' ? ' on' : s.state === 'busy' ? ' busy' : ''}`;
     const now = $('now');
     now.replaceChildren(el('b', { textContent: s.text }), state.model ? ` · ${state.model.name}` : s.state === 'off' ? ' · Sign in on the Model page' : '');
     now.title = now.textContent;
     $('ver').textContent = `v${state.version}`;
+    const pills = $('head-pills');
+    if (pills) {
+      const mode = (state.voiceMode ?? 'live') === 'live' ? 'live' : 'classic';
+      const nextVoice = VOICE_ORDER[(VOICE_ORDER.indexOf(activeVoice) + 1) % VOICE_ORDER.length];
+      pills.replaceChildren(...[
+        el('button', {
+          type: 'button',
+          className: `pill${mode === 'live' ? ' active' : ''}`,
+          textContent: mode === 'live' ? 'Live' : 'Classic',
+          title: 'Open Speaking settings',
+          on: { click: () => show('speaking') },
+        }),
+        el('button', {
+          type: 'button',
+          className: 'pill',
+          textContent: VOICE_LABELS[activeVoice],
+          title: `Switch voice to ${VOICE_LABELS[nextVoice]}`,
+          on: { click: () => act(`geminivoice:${nextVoice}`) },
+        }),
+        state.liveOpen ? el('span', { className: 'pill active live-dot static', textContent: 'On call' }) : null,
+      ].filter(Boolean));
+    }
     updateButton();
     react();
     // The sidebar marks a page that needs you: no account to answer with.
@@ -263,10 +290,13 @@
   }
 
   // ---------------------------------------------------------------- live Jarvis
-  // The same LED renderer as on the desktop and in the setup guide, drawn small: one in the header (Jarvis
-  // you have, reacting to what's going on) and one per look on the Appearance page. One loop draws them all,
-  // only while the panel is up and each canvas is on screen.
-  const LED = [[4, 16, 18], [14, 92, 96], [40, 196, 184], [120, 255, 226], [230, 255, 250]];
+  // The same orb/character renderer as on the desktop, tinted to the active VisionQuest voice preset.
+  const LED = [[6, 12, 22], [18, 72, 108], [56, 189, 248], [165, 243, 252], [248, 250, 252]];
+  const VOICE_PALS = {
+    jarvis: LED,
+    ultron: [[18, 8, 14], [96, 24, 42], [225, 29, 72], [253, 164, 175], [248, 250, 252]],
+    edith: [[6, 12, 26], [24, 58, 138], [59, 130, 246], [147, 197, 253], [248, 250, 252]],
+  };
   const live = new Set();
   let pointer = null; // the cursor in page px, for their eyes
   addEventListener('pointermove', (e) => { pointer = [e.clientX, e.clientY]; }, { passive: true });
@@ -355,14 +385,23 @@
   function home() {
     const u = state.update;
     const mac = state.os === 'mac';
+    const mode = (state.voiceMode ?? 'live') === 'live' ? 'live' : 'classic';
+    const activeVoice = VOICE_LABELS[state.geminiVoice] ? VOICE_LABELS[state.geminiVoice] : 'J.A.R.V.I.S.';
     return [
+      el('div', { className: 'vq-strip' },
+        el('div', { className: 'vq-stat' }, el('span', { textContent: 'Mode' }), el('strong', { textContent: mode === 'live' ? (state.liveOpen ? 'Live · Active' : 'Live') : 'Classic' })),
+        el('div', { className: 'vq-stat' }, el('span', { textContent: 'Voice' }), el('strong', { textContent: activeVoice })),
+        el('div', { className: 'vq-stat' }, el('span', { textContent: 'Model' }), el('strong', { textContent: state.model?.name || 'Not connected' }))),
       el('div', { className: 'group' },
         el('h2', { className: 'sr-only', textContent: 'Actions' }),
         el('div', { className: 'actions' },
           // askKeys: the type-to-ask shortcut (a tap of two modifier keys), so it can be learnt from the button.
           btn('Ask', () => act('ask', true), { kind: u.available ? 'ghost' : 'primary', k: 'ask', disabled: state.busy,
             aria: state.askKeys ? `Ask ${state.name}, or tap ${state.askKeys} anywhere` : `Ask ${state.name}`, title: state.askKeys ? `Or tap ${state.askKeys} anywhere` : null }),
-          btn('Show list', () => act('list', true), { k: 'list' }),
+          mode === 'live' ? btn(state.liveOpen ? 'End Live' : 'Start Live', () => act('live_toggle', true), { k: 'live_toggle', aria: state.liveOpen ? 'End Live voice call' : 'Start Live voice call' }) : btn('Show list', () => act('list', true), { k: 'list' }),
+          btn('Start App…', () => act('start_app_prompt', true), { k: 'start_app_prompt', aria: 'Start an application' }),
+          btn('Quit App…', () => act('quit_app_prompt', true), { k: 'quit_app_prompt', aria: 'Quit an application' }),
+          mode === 'live' ? btn('Show list', () => act('list', true), { k: 'list' }) : null,
           state.snap ?? mac ? btn('Ask about an area', () => act('snap', true), { k: 'snap' }) : null,
           state.busy ? btn('Stop', () => act('stop'), { k: 'stop' }) : btn('New chat', () => act('new'), { k: 'new', disabled: !state.canNew, aria: 'Start a new conversation' }),
           mac ? null : btn(`Show ${state.name}`, () => act('show', true), { k: 'show' }))),
@@ -824,6 +863,26 @@
             Object.fromEntries(state.fishModels.map((c) => [c.id, `${WHY_LONG[c.id] ?? ''} ${price(c)}`.trim()]))),
           el('p', { className: `why${state.fishFree ? ' late' : ''}`, textContent: state.fishFree ? "No credit left, so it's on Fish's free tier" : WHY[state.fishModel] ?? '' }),
         ) : null,
+        (tts === 'fish' || tts === 'voicestudio') ? (() => {
+          const activePreset = VOICE_LABELS[state.geminiVoice] ? state.geminiVoice : 'jarvis';
+          const map = tts === 'fish' ? (state.customFishVoices ?? {}) : (state.customStudioVoices ?? {});
+          const savedId = map[activePreset] ?? '';
+          const inp = el('input', {
+            type: 'text',
+            value: savedId,
+            placeholder: tts === 'fish' ? 'Optional Fish reference ID' : 'Optional VoiceStudio profile ID',
+            'aria-label': `Custom ${VOICE_LABELS[activePreset]} voice ID for ${T}`,
+            autocomplete: 'off',
+            spellcheck: false,
+          });
+          return el('div', { className: 'reveal', 'data-anim': 'preset-voice' },
+            el('p', { className: 'sub', textContent: `Custom 1:1 voice ID · ${VOICE_LABELS[activePreset]}` }),
+            el('div', { className: 'keyform' },
+              el('span', { className: 'px field' }, inp),
+              btn('Save', () => send({ type: 'panel_preset_voice', provider: tts, preset: activePreset, voiceId: inp.value.trim() }), { kind: 'ghost mini', k: 'preset-voice-save' }),
+              savedId ? btn('Reset', () => send({ type: 'panel_preset_voice', provider: tts, preset: activePreset, voiceId: '' }), { kind: 'ghost mini', k: 'preset-voice-reset' }) : null),
+            el('p', { className: 'why wrap', textContent: `Optionally bind your own ${T} voice model directly to ${VOICE_LABELS[activePreset]} in Classic mode.` }));
+        })() : null,
         local ? null : el('div', { className: 'setting' },
           el('span', {}, `${T} key`, el('small', { textContent: shared ? 'Shared with the Model page' : hasKey ? `Saved in ${where()}` : 'Needed for spoken replies' })),
           el('span', { className: 'row-btns' },

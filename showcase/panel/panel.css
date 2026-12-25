@@ -1,272 +1,283 @@
-/* The panel that opens from the menu bar or tray icon. Built on the setup guide's stylesheet (fonts, colours,
-   pixel frames, buttons, switches, fields), so it's the same LED-panel world; this file only lays it out.
-   One accent fill per view: the header's update button when there is one, otherwise Ask. */
+/* VisionQuest Obsidian & Mindspace Glass panel layout built on onboarding.css tokens.
+   One accent fill per view: the header's update button when there is one, otherwise Primary Action. */
 :root {
-  --gut: 16px;      /* the one inline gutter: header, pages and note */
-  --step: 10px;     /* gap inside a group */
-  --group: 22px;    /* gap between groups */
-  /* Type scale, four steps: the title, section heads, everything you read (descriptions, rows, empty
-     states), and the small print (dates, hints, timestamps, labels, buttons). */
-  --t-head: 13px; --t-body: 12px; --t-small: 11px;
-  /* Motion: the CRT switch-on when it opens, and the switch-off when it closes (main.rs waits --shut). */
-  --open: 240ms; --shut: 150ms;
+  --gut: 18px;
+  --step: 10px;
+  --group: 20px;
+  --t-head: 13.5px; --t-body: 12.5px; --t-small: 11.5px;
+  /* Motion: main.rs waits --shut before hiding the window. */
+  --open: 200ms; --shut: 150ms;
+  --side: 156px;
 }
-/* The window is transparent and so is the page; the frame is its own box (a body background would be
-   painted across the whole window), so the panel can switch on and off as its own shape. */
+
 html, body { height: 100%; background: transparent; }
 .frame {
   height: 100%; display: flex; flex-direction: column; overflow: hidden;
-  background:
-    radial-gradient(circle at 50% 50%, rgba(80, 210, 190, 0.07) 0.9px, transparent 1.3px) 0 0 / 8px 8px,
-    var(--bg);
-  color: var(--ink);
+  border-radius: 14px;
   border: 1px solid var(--line-hi);
+  background:
+    radial-gradient(560px 260px at 14% -10%, var(--accent-soft), transparent 65%),
+    radial-gradient(320px 200px at 92% 0%, var(--solar-soft), transparent 70%),
+    linear-gradient(180deg, rgba(13, 17, 25, 0.96), rgba(8, 10, 15, 0.98));
+  backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  color: var(--ink);
   transform-origin: 50% 0;
 }
-/* Above the icon (a taskbar at the bottom): it opens from its bottom edge. */
 .frame.from-bottom { transform-origin: 50% 100%; }
 
-/* Opening: a bright line at the icon's edge that opens out into the panel, like a CRT switching on. */
-.frame.opening { animation: crt-on var(--open) steps(8, end) both; }
-@keyframes crt-on {
-  0% { transform: scaleY(0.012); filter: brightness(2.6); opacity: 0.4; }
-  40% { transform: scaleY(1.01); filter: brightness(1.5); opacity: 1; }
-  100% { transform: none; filter: none; opacity: 1; }
+/* Smooth VisionQuest entrance and exit */
+.frame.opening { animation: vq-in var(--open) var(--ease) both; }
+@keyframes vq-in {
+  from { opacity: 0; transform: translateY(-6px) scale(0.982); }
+  to { opacity: 1; transform: none; }
 }
-/* Closing: it folds back into the line and goes dark. */
-.frame.shutting { animation: crt-off var(--shut) steps(5, end) both; pointer-events: none; }
-@keyframes crt-off {
-  0% { transform: none; filter: none; opacity: 1; }
-  60% { transform: scaleY(0.012); filter: brightness(2.6); opacity: 1; }
-  100% { transform: scaleY(0.012) scaleX(0); opacity: 0; }
+.frame.shutting { animation: vq-out var(--shut) var(--ease) both; pointer-events: none; }
+@keyframes vq-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(-4px) scale(0.985); }
 }
 .frame.shut { opacity: 0; }
 
-/* Rows dissolve in through an LED dither, one after another from top to bottom, and nothing slides: a
-   quarter of the dots, then half (a checkerboard), then three quarters, then the whole row. --i: the row's
-   place, set by panel.js (capped, so a long list doesn't wait). */
-:root {
-  --d1: conic-gradient(#000 0 25%, transparent 0);
-  --d2: conic-gradient(#000 0 25%, transparent 0 50%, #000 0 75%, transparent 0);
-  --d3: conic-gradient(transparent 0 25%, #000 0);
+/* Subtle staggered fade-in for panes and list items */
+.pane.enter > *, .pane.enter .list > li { animation: row-in 200ms var(--ease) both; animation-delay: calc(var(--i, 0) * 18ms); }
+@keyframes row-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
 }
-.pane.enter > *, .pane.enter .list > li { animation: dissolve-in 200ms step-end both; animation-delay: calc(var(--i, 0) * 26ms); }
-@keyframes dissolve-in {
-  0% { opacity: 0; }
-  25% { opacity: 1; -webkit-mask: var(--d1) 0 0 / 2px 2px; mask: var(--d1) 0 0 / 2px 2px; }
-  50% { opacity: 1; -webkit-mask: var(--d2) 0 0 / 2px 2px; mask: var(--d2) 0 0 / 2px 2px; }
-  75% { opacity: 1; -webkit-mask: var(--d3) 0 0 / 2px 2px; mask: var(--d3) 0 0 / 2px 2px; }
-  100% { opacity: 1; -webkit-mask: none; mask: none; }
-}
-/* A row being taken away (removed, forgotten, done, dropped) dissolves out the same way, then the list closes up. */
-.list > li.leaving { animation: dissolve-out 200ms step-end both; pointer-events: none; }
+.list > li.leaving { animation: row-out 160ms var(--ease) both; pointer-events: none; }
 .list > li.gone { display: none; }
-@keyframes dissolve-out {
-  0% { -webkit-mask: var(--d3) 0 0 / 2px 2px; mask: var(--d3) 0 0 / 2px 2px; }
-  33% { -webkit-mask: var(--d2) 0 0 / 2px 2px; mask: var(--d2) 0 0 / 2px 2px; }
-  67% { -webkit-mask: var(--d1) 0 0 / 2px 2px; mask: var(--d1) 0 0 / 2px 2px; }
-  100% { opacity: 0; }
+@keyframes row-out {
+  to { opacity: 0; transform: translateX(-6px); }
 }
 
-/* ---------- header: who, and what it's doing right now ---------- */
-.head { display: flex; align-items: center; gap: 8px; padding: 6px var(--gut) 6px 4px; }
-.head-text { min-width: 0; flex: 1; display: grid; }
-/* Jarvis stands on a small LED pad, like the setup guide's. */
-.avatar { flex: none; width: 100px; height: 74px; margin-inline-end: -10px; background: radial-gradient(closest-side, rgba(120, 255, 226, 0.10), transparent) 50% 92% / 70% 22% no-repeat; }
-/* Something it says (a new look, an update; not the setup guide's .quip bubble): in the status line's place for a moment, typed in its own font. */
+/* ---------- header ---------- */
+.head {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px var(--gut) 10px 8px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.03), transparent);
+}
+.head-text { min-width: 0; flex: 1; display: grid; gap: 2px; }
+.avatar {
+  flex: none; width: 92px; height: 68px; margin-inline-end: -6px;
+  background: radial-gradient(closest-side, var(--accent-soft), transparent) 50% 88% / 74% 26% no-repeat;
+}
 .head-text .by, .head-text .saying { grid-area: 2 / 1; }
 .saying {
-  margin: 4px 0 0; font: 700 var(--t-body)/1.4 var(--display); letter-spacing: 0.03em; color: var(--accent);
+  margin: 0; font: 600 var(--t-body)/1.35 var(--sans); color: var(--accent);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; visibility: hidden;
 }
-.saying.on { visibility: visible; animation: dissolve-in 200ms step-end both; }
+.saying.on { visibility: visible; animation: row-in 180ms var(--ease) both; }
 .by.quiet { visibility: hidden; }
-.who { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.who { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .who h1 {
-  margin: 0; font: 900 22px/1.1 var(--display); letter-spacing: 0.02em; color: var(--ink);
+  margin: 0; font: 700 18px/1.15 var(--display); letter-spacing: -0.02em; color: var(--ink);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-/* The version and the one update button beside the name: Check for updates, then Update to x (the one accent
-   fill while it's there), then Done. */
-.ver { flex: none; font: 500 var(--t-small)/1.25 var(--mono); color: var(--ink-3); }
+.ver {
+  flex: none; font: 500 10.5px/1.2 var(--mono); color: var(--ink-3);
+  padding: 2px 6px; border-radius: 5px; background: rgba(255, 255, 255, 0.05); border: 1px solid var(--line);
+}
 #head-update { flex: none; margin-inline-start: 2px; }
 #head-update[hidden] { display: none; }
-.by { margin: 2px 0 0; font-size: var(--t-small); line-height: 1.35; color: var(--ink-3); }
-/* Quit, top right: asks first (the .arm Confirm, like Forget). */
+.by { margin: 0; font-size: var(--t-small); line-height: 1.35; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .head-quit { flex: none; margin-inline-start: auto; font-size: var(--t-small); }
 
-/* ---------- look tiles: each look, live ---------- */
+/* Quick status & switcher pills in header */
+.head-pills { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 3px; }
+.head-pills:empty { display: none; }
+.pill {
+  appearance: none; display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 8px; border-radius: var(--radius-pill);
+  border: 1px solid var(--line); background: rgba(255, 255, 255, 0.04);
+  font: 600 10.5px/1.35 var(--sans); color: var(--ink-2); letter-spacing: 0.01em;
+  cursor: pointer; transition: border-color 140ms var(--ease), background-color 140ms var(--ease), color 140ms var(--ease);
+}
+.pill:hover { border-color: var(--line-hi); color: var(--ink); background: rgba(255, 255, 255, 0.08); }
+.pill.active { border-color: var(--line-hot); background: var(--accent-soft); color: var(--accent-hi); }
+.pill.live-dot::before {
+  content: ""; width: 6px; height: 6px; border-radius: 999px;
+  background: var(--solar); box-shadow: 0 0 8px rgba(245, 185, 66, 0.7);
+  animation: led-pulse 1.1s ease-in-out infinite;
+}
+.pill.static { cursor: default; }
+
+/* ---------- look tiles ---------- */
 .looks { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; }
 .looktile {
-  appearance: none; border: 0; cursor: pointer; display: grid; justify-items: center; gap: 2px; padding: 6px 4px 8px;
-  --bc: var(--line); --fill: var(--panel); color: var(--ink-2);
+  appearance: none; cursor: pointer; display: grid; justify-items: center; gap: 3px; padding: 8px 6px 9px;
+  border-radius: 10px; --bc: var(--line); --fill: rgba(255, 255, 255, 0.025); color: var(--ink-2);
 }
 .looktile canvas { display: block; width: 104px; height: 76px; }
-.looktile .name { font: 700 var(--t-small)/1.25 var(--mono); font-stretch: 87.5%; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; }
-.looktile:hover { --bc: var(--line-hi); color: var(--ink); }
-.looktile[aria-checked="true"] { --bc: var(--accent); --fill: #0a2a28; color: var(--accent); }
+.looktile .name { font: 600 var(--t-small)/1.25 var(--sans); letter-spacing: 0.01em; white-space: nowrap; }
+.looktile:hover { --bc: var(--line-hi); --fill: rgba(255, 255, 255, 0.05); color: var(--ink); }
+.looktile[aria-checked="true"] { --bc: var(--accent); --fill: var(--accent-soft); color: var(--accent-hi); }
 
-/* ---------- About: who made it ---------- */
-
-/* ---------- sidebar: one page per concern ---------- */
-.split { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--side) minmax(0, 1fr); border-top: 1px dashed var(--line); }
-:root { --side: 148px; }
-.side { display: flex; flex-direction: column; gap: 4px; padding: 12px 10px var(--gut); border-right: 1px dashed var(--line); overflow-y: auto; }
-.nav { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; }
-/* A page link: quiet text until it's hovered or current; the current one sits in the accent LED frame. */
-.navi {
-  appearance: none; border: 0; cursor: pointer; width: 100%;
-  display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 7px 8px; text-align: start;
-  font: 500 var(--t-body)/1.25 var(--mono); color: var(--ink-2); white-space: nowrap;
-  --bc: transparent; --fill: transparent;
-  transition: color 120ms steps(2, end);
+/* ---------- sidebar ---------- */
+.split { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--side) minmax(0, 1fr); border-top: 1px solid var(--line); }
+.side {
+  display: flex; flex-direction: column; gap: 4px; padding: 12px 10px var(--gut);
+  border-right: 1px solid var(--line); background: rgba(5, 7, 12, 0.42); overflow-y: auto;
 }
-.navi:hover { color: var(--ink); --fill: rgba(120, 255, 226, 0.05); }
-.navi[aria-current="page"] { color: var(--accent); font-weight: 700; --fill: #0a2a28; --bc: var(--accent); }
-/* Needs you (an update, no account): one small LED at the end, nothing more. */
-.navi .dot { display: none; width: 6px; height: 6px; margin-inline-start: auto; background: var(--accent); }
+.nav { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; }
+.navi {
+  appearance: none; cursor: pointer; width: 100%; position: relative;
+  display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 6px 10px; text-align: start;
+  border-radius: var(--radius-sm);
+  font: 500 var(--t-body)/1.25 var(--sans); color: var(--ink-2); white-space: nowrap;
+  --bc: transparent; --fill: transparent;
+}
+.navi:hover { color: var(--ink); --fill: rgba(255, 255, 255, 0.05); }
+.navi[aria-current="page"] {
+  color: var(--ink); font-weight: 600;
+  --fill: var(--accent-soft); --bc: rgba(255, 255, 255, 0.06);
+}
+.navi[aria-current="page"]::before {
+  content: ""; position: absolute; left: -1px; top: 7px; bottom: 7px; width: 3px;
+  border-radius: var(--radius-pill); background: var(--accent); box-shadow: 0 0 8px var(--accent-glow);
+}
+.navi .dot { display: none; width: 6px; height: 6px; border-radius: 999px; margin-inline-start: auto; background: var(--solar); box-shadow: 0 0 6px rgba(245, 185, 66, 0.6); }
 .navi.flag .dot { display: block; }
-.navi.ping { animation: navi-ping 240ms steps(3, end); }
-@keyframes navi-ping { 0% { filter: brightness(1.9); } 100% { filter: none; } }
+.navi.ping { animation: navi-ping 240ms var(--ease); }
+@keyframes navi-ping { 50% { --fill: rgba(255, 255, 255, 0.14); } }
 
 /* ---------- panes ---------- */
-/* Pages fit the window: long lists show a page at a time with arrows in the page's footer. A page of settings taller
-   than the window (Voice, with a voice model and key showing) scrolls, its scrollbar in the gutter clear of the text. */
 .body { min-height: 0; overflow: hidden; padding: 4px var(--gut) 0; display: flex; flex-direction: column; }
-.pane { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: var(--group); padding: 12px 0 var(--gut); }
+.pane { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: var(--group); padding: 14px 0 var(--gut); }
 .pane.paged { padding-bottom: 0; }
 .pane:not(.paged) { overflow-y: auto; margin-inline-end: calc(-1 * var(--gut)); padding-inline-end: var(--gut); }
-/* In a page that scrolls, a list keeps the height its rows need instead of shrinking to the room that is left. */
 .pane:not(.paged) .group.paged, .pane:not(.paged) .pagebox { flex: none; }
 .pane[hidden] { display: none; }
-/* A paged list takes the room left and shows as many rows as fit there (panel.js measures). */
 .group.paged { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-/* One tab's part of a page (Model, Listening): its sections stacked as on a page; on a paged tab it takes the room. */
 .tabpanel { display: flex; flex-direction: column; gap: var(--group); min-width: 0; min-height: 0; }
 .pane.paged .tabpanel { flex: 1; }
 .pagebox { flex: 1; min-height: 0; overflow: hidden; }
-/* An account: its row, and its key field under it while that's open. */
 .acct { display: grid; gap: 6px; padding: 4px 0; }
 .acct .note { white-space: normal; }
-/* A block that opens in place (panel.js grows it in): lays its rows out like the group around it. */
 .reveal { display: grid; gap: var(--step); min-width: 0; }
 .acct-name { display: inline-flex; align-items: center; gap: 10px; }
-/* The Add a server form: name and address, then the key and Save, then the images switch. */
 .addserver { display: grid; gap: 6px; }
 .addserver .keyform .field { flex: 1 1 0; min-width: 0; }
-/* The page's footer: what's about the whole list on the left, the page arrows on the right. */
+
+/* Home summary strip */
+.vq-strip {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;
+}
+.vq-stat {
+  padding: 9px 11px; border-radius: 9px;
+  border: 1px solid var(--line); background: rgba(255, 255, 255, 0.025);
+  min-width: 0;
+}
+.vq-stat span { display: block; font: 600 10px/1.2 var(--sans); letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-3); }
+.vq-stat strong { display: block; margin-top: 3px; font: 600 12px/1.3 var(--sans); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Page footer */
 .pfoot {
   flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  min-height: 44px; margin-top: calc(var(--step) - var(--group)); border-top: 1px dashed var(--line);
+  min-height: 44px; margin-top: calc(var(--step) - var(--group)); border-top: 1px solid var(--line);
 }
 .pfoot-l { min-width: 0; display: flex; align-items: center; }
 .pager { display: flex; align-items: center; gap: 8px; margin-inline-start: auto; }
 .pnum { min-width: 4.5em; text-align: center; font-size: var(--t-small); line-height: 1.25; color: var(--ink-2); font-variant-numeric: tabular-nums; }
-/* Memory: its two lists as tabs, with Get to know me at the end of the same row. */
-.mhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.tabs { display: flex; gap: 16px; min-width: 0; }
+
+/* Tabs */
+.mhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 1px; }
+.tabs { display: flex; gap: 18px; min-width: 0; }
 .mhead .link { flex: none; }
 .tab {
-  appearance: none; border: 0; background: none; cursor: pointer; padding: 4px 0 6px; display: flex; align-items: baseline; gap: 8px;
-  font: 700 var(--t-body)/1.3 var(--mono); font-stretch: 87.5%; color: var(--ink-3); white-space: nowrap;
-  box-shadow: inset 0 -2px 0 transparent; transition: color 120ms steps(2, end), box-shadow 120ms steps(2, end);
+  appearance: none; border: 0; background: none; cursor: pointer; padding: 4px 0 8px; display: flex; align-items: baseline; gap: 8px;
+  font: 600 var(--t-body)/1.3 var(--sans); color: var(--ink-3); white-space: nowrap;
+  box-shadow: inset 0 -2px 0 transparent; transition: color 140ms var(--ease), box-shadow 140ms var(--ease);
 }
 .tab:hover { color: var(--ink-2); }
 .tab[aria-selected="true"] { color: var(--ink); box-shadow: inset 0 -2px 0 var(--accent); }
-.tab:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+
 .group { display: grid; gap: var(--step); min-width: 0; }
 .group[hidden] { display: none; }
 .ghead { display: grid; gap: 3px; min-width: 0; }
-.ghead h2 { display: flex; align-items: baseline; gap: 8px; font-size: var(--t-head); }
+.ghead h2 { display: flex; align-items: baseline; gap: 8px; font: 600 var(--t-head)/1.3 var(--sans); letter-spacing: -0.01em; }
 .ghead h2 .n { font-weight: 500; color: var(--ink-3); }
-/* A description reads at the same size as the rows under it; it's quieter by colour, not by size. */
-/* A section's description wraps rather than being cut off: it's the only place that says what the section is for. */
-.ghead p { margin: 0; font-size: var(--t-body); line-height: 1.4; color: var(--ink-3); overflow-wrap: break-word; text-wrap: pretty; }
-.sub { margin: 0; font: 700 var(--t-small)/1.3 var(--mono); font-stretch: 87.5%; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
+.ghead p { margin: 0; font-size: var(--t-body); line-height: 1.45; color: var(--ink-3); overflow-wrap: break-word; text-wrap: pretty; }
+.sub { margin: 0; font: 600 10.5px/1.3 var(--sans); letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-3); }
 
-/* Buttons here are a size down from the guide's; mini ones (header, footer, row ends) a size down again. */
-.body .btn, .head .btn { padding: 8px 12px; font-size: var(--t-small); line-height: 1.25; white-space: nowrap; }
-.body .btn.mini, .head .btn.mini { padding: 5px 9px; }
-.actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+/* Buttons & quick actions */
+.body .btn, .head .btn { padding: 7px 12px; font-size: var(--t-small); line-height: 1.25; white-space: nowrap; }
+.body .btn.mini, .head .btn.mini { padding: 5px 10px; font-size: 11px; }
+.actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
 .actions .btn { width: 100%; }
 .actions .btn.wide { grid-column: 1 / -1; }
 
-
-/* ---------- lists: recent, memory, commitments ---------- */
+/* ---------- lists ---------- */
 .list { margin: 0; padding: 0; list-style: none; display: grid; }
 .item {
-  display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; align-items: center; gap: 8px;
-  min-height: 32px; padding: 6px 0; border-bottom: 1px dashed var(--line);
+  display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; align-items: center; gap: 9px;
+  min-height: 36px; padding: 7px 6px; margin-inline: -6px; border-radius: 7px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  transition: background-color 120ms var(--ease);
 }
+.item:hover { background: rgba(255, 255, 255, 0.03); }
 .item:last-child { border-bottom: 0; }
 .item .text { min-width: 0; font-size: var(--t-body); line-height: 1.35; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.item .meta { font-size: var(--t-small); line-height: 1.3; color: var(--ink-3); white-space: nowrap; }
-.item .text small { display: block; font-size: var(--t-small); line-height: 1.3; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; }
+.item .meta { font-size: 11px; line-height: 1.3; color: var(--ink-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.item .text small { display: block; font-size: var(--t-small); line-height: 1.35; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; }
 .item.ask .text { color: var(--ink-2); }
 .item.bad .text, .item .text small.late { color: var(--danger); }
-.mark { width: 8px; height: 8px; justify-self: center; background: #1e3f3d; }
+.mark { width: 6px; height: 6px; border-radius: 999px; justify-self: center; background: rgba(255, 255, 255, 0.18); }
 
-/* ---------- What's new: one change per row, the title and its kind on one line, the date, then a line or two ---------- */
-.item.wn { grid-template-columns: minmax(0, 1fr); align-items: start; gap: 3px; padding: 8px 0; }
+/* ---------- What's new ---------- */
+.item.wn { grid-template-columns: minmax(0, 1fr); align-items: start; gap: 4px; padding: 9px 6px; }
 .wn-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.wn-title { min-width: 0; font: 700 var(--t-body)/1.3 var(--mono); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* The kind: a solid LED fill and its word (never colour alone), brightest for New. */
-.wn-kind { flex: none; margin-inline-start: auto; padding: 2px 6px; font: 700 var(--t-small)/1.25 var(--mono); font-stretch: 87.5%; letter-spacing: 0.06em; text-transform: uppercase; }
+.wn-title { min-width: 0; font: 600 var(--t-body)/1.3 var(--sans); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wn-kind { flex: none; margin-inline-start: auto; padding: 2px 7px; border-radius: var(--radius-pill); font: 600 10px/1.25 var(--sans); letter-spacing: 0.04em; text-transform: uppercase; }
 .wn-kind.k-new { background: var(--accent); color: var(--accent-ink); }
-.wn-kind.k-improved { background: var(--line-hi); color: var(--ink); }
-.wn-kind.k-fixed { background: var(--line); color: var(--ink); }
-.wn-kind.k-removed { background: #12302e; color: var(--ink-2); }
-.wn-date { font-size: var(--t-small); line-height: 1.3; color: var(--ink-3); font-variant-numeric: tabular-nums; }
-.wn-text { margin: 0; min-height: 2.8em; font-size: var(--t-small); line-height: 1.4; color: var(--ink-2); } /* two lines kept, so every row is one height */
-/* This update's changes: lit like the current page in the sidebar, the rest as they were. */
-.item.wn.fresh { padding-inline: 10px; background: #0a2a28; color: var(--ink); border-bottom-color: var(--bg); }
-.item.did .mark { background: var(--accent-lo); }
+.wn-kind.k-improved { background: var(--accent-soft); color: var(--accent-hi); }
+.wn-kind.k-fixed { background: rgba(255, 255, 255, 0.09); color: var(--ink); }
+.wn-kind.k-removed { background: rgba(255, 255, 255, 0.04); color: var(--ink-2); }
+.wn-date { font-size: 11px; line-height: 1.3; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.wn-text { margin: 0; min-height: 2.8em; font-size: var(--t-small); line-height: 1.45; color: var(--ink-2); }
+.item.wn.fresh { padding-inline: 10px; margin-inline: -4px; background: var(--accent-soft); border-radius: 8px; border-bottom-color: transparent; }
+.item.did .mark { background: var(--accent); box-shadow: 0 0 6px var(--accent-glow); }
 .item.bad .mark { background: var(--danger); }
-/* A question: two stacked bars, like a quote, instead of a dot. */
-.item.ask .mark { background: none; border-left: 3px solid var(--ink-3); border-right: 3px solid var(--ink-3); height: 8px; width: 9px; }
+.item.ask .mark { background: none; border-left: 2px solid var(--ink-3); border-right: 2px solid var(--ink-3); border-radius: 0; height: 8px; width: 7px; }
 .row-btns { display: inline-flex; gap: 10px; }
-/* What to do when a list is empty: it wraps, never cut off, since it's the hint they need. */
-.empty { margin: 0; font-size: var(--t-body); line-height: 1.4; color: var(--ink-2); overflow-wrap: break-word; text-wrap: pretty; }
-.usage { margin: 0; font-size: var(--t-small); line-height: 1.4; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.empty { margin: 0; font-size: var(--t-body); line-height: 1.45; color: var(--ink-3); overflow-wrap: break-word; text-wrap: pretty; }
+.usage { margin: 0; font-size: 11px; line-height: 1.4; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 
-/* A long list: a search field once there are more than a page, and "Show more" at the end. */
 .find { display: flex; }
 .find .field { flex: 1; }
 .group > .link { justify-self: start; }
 
-/* A row action that asks first: Forget turns into Confirm in the same spot, then goes back if left alone.
-   Both words sit in the same cell so the row never shifts or wraps. */
+/* Confirm arm button */
 .arm { display: inline-grid; justify-items: end; }
-.arm > span { grid-area: 1 / 1; padding: 1px 6px; transition: opacity 90ms steps(2, end); }
+.arm > span { grid-area: 1 / 1; padding: 2px 7px; border-radius: 6px; transition: opacity 120ms var(--ease); }
 .arm > .yes { opacity: 0; }
 .arm[aria-pressed="true"] > .no { opacity: 0; }
-.arm[aria-pressed="true"] > .yes { opacity: 1; color: var(--accent-ink); background: var(--danger); animation: arm-blink 600ms steps(2, end) 2; }
-@keyframes arm-blink { 50% { background: #ff8a78; } }
+.arm[aria-pressed="true"] > .yes { opacity: 1; color: #2b0909; background: var(--danger); font-weight: 600; animation: arm-blink 700ms ease-in-out 2; }
+@keyframes arm-blink { 50% { background: #fca5a5; } }
 
-/* Memory and commitment rows: no marker, just the text and its tick (done) and X (forget, drop). Pressed, a tick or
-   X becomes Confirm in place and the row's other one folds away; both ease in and out. */
+/* Memory & commitment rows */
 .item.mem { grid-template-columns: minmax(0, 1fr) auto; }
 .row-btns.icons { gap: 0; }
 .ibtn {
   display: inline-flex; align-items: center; padding: 4px; margin-inline-start: 6px; max-width: 8em; overflow: hidden;
-  font-size: var(--t-small); line-height: 1.25; text-decoration: none; white-space: nowrap;
-  transition: max-width .2s var(--ease), opacity .16s var(--ease), padding .2s var(--ease), margin .2s var(--ease);
+  font-size: var(--t-small); line-height: 1.25; text-decoration: none; white-space: nowrap; border-radius: 6px;
+  transition: max-width 200ms var(--ease), opacity 160ms var(--ease), padding 200ms var(--ease), margin 200ms var(--ease);
 }
 .ibtn:first-child { margin-inline-start: 0; }
 .ibtn:hover { color: var(--accent-hi); }
-.ibtn.danger:hover { color: #ffcbc2; }
-.ibtn > span { display: inline-flex; align-items: center; overflow: hidden; transition: max-width .2s var(--ease), opacity .16s var(--ease), padding .2s var(--ease); }
+.ibtn.danger:hover { color: #fca5a5; }
+.ibtn > span { display: inline-flex; align-items: center; overflow: hidden; transition: max-width 200ms var(--ease), opacity 160ms var(--ease), padding 200ms var(--ease); }
 .ibtn > .no { max-width: 14px; }
 .ibtn > .no svg { display: block; flex: none; }
-.ibtn > .yes { max-width: 0; opacity: 0; padding: 1px 0; color: var(--accent-ink); background: var(--accent); }
-.ibtn.danger > .yes { background: var(--danger); }
+.ibtn > .yes { max-width: 0; opacity: 0; padding: 1px 0; border-radius: 5px; color: var(--accent-ink); background: var(--accent); font-weight: 600; }
+.ibtn.danger > .yes { background: var(--danger); color: #2b0909; }
 .ibtn[aria-pressed="true"] > .no { max-width: 0; opacity: 0; }
-.ibtn[aria-pressed="true"] > .yes { max-width: 6em; opacity: 1; padding: 1px 6px; }
+.ibtn[aria-pressed="true"] > .yes { max-width: 6em; opacity: 1; padding: 2px 7px; }
 .row-btns:has(> .ibtn[aria-pressed="true"]) > .ibtn:not([aria-pressed="true"]) { max-width: 0; opacity: 0; padding-inline: 0; margin-inline-start: 0; pointer-events: none; }
 
 /* ---------- settings ---------- */
-.setting { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 32px; }
-/* A dropdown shrinks before its label does: OpenRouter's long model names squashed the labels to a letter (#124). */
+.setting { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 34px; }
 .setting:has(> .field.select) { grid-template-columns: minmax(min(9em, 45%), 1fr) auto; }
 .setting > .field.select { min-width: 0; }
 .setting > .field.select select { width: 100%; text-overflow: ellipsis; }
@@ -274,19 +285,17 @@ html, body { height: 100%; background: transparent; }
 .setting > span small { display: block; font-size: var(--t-small); line-height: 1.35; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .setting .link { white-space: nowrap; }
 .picks { display: flex; flex-wrap: wrap; gap: 6px; }
-.picks .chord { padding: 4px; }
-.picks .cap { height: 26px; min-width: 0; padding: 0 9px 2px; font-size: var(--t-small); }
+.picks .chord { padding: 3px; border-radius: var(--radius-sm); }
+.picks .cap { height: 26px; min-width: 0; padding: 0 10px; font-family: var(--sans); font-size: var(--t-small); font-weight: 600; }
 .body .field { flex: 1; }
 .body .field.select { flex: 1 1 auto; }
-/* Same size as the buttons beside them. Desktop webviews only, so the iOS zoom-on-focus rule doesn't apply. */
-.body select, .body input { font-size: var(--t-small); padding: 8px 10px; line-height: 1.25; }
-/* The pixel-chevron dropdown (setup no longer has one, so it lives here). */
+.body select, .body input { font-size: var(--t-small); padding: 7px 10px; line-height: 1.25; }
 .body select {
-  appearance: none; min-width: 0; flex: 1; border: 0; color: var(--ink); padding-inline-end: 30px;
-  font-family: var(--mono); font-weight: 500; font-stretch: 87.5%; cursor: pointer;
-  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h2v2H0zM2 2h2v2H2zM4 4h2v2H4zM6 2h2v2H6zM8 0h2v2H8z' fill='%23b4d8d1'/%3E%3C/svg%3E") no-repeat right 12px center;
+  appearance: none; min-width: 0; flex: 1; border: 0; color: var(--ink); padding-inline-end: 28px;
+  font-family: var(--sans); font-weight: 500; cursor: pointer;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23a9b4c8' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5'/%3E%3C/svg%3E") no-repeat right 10px center;
 }
-.body select option { background: var(--panel); color: var(--ink); }
+.body select option { background: #0d1119; color: var(--ink); }
 .body select:focus-visible { outline: none; }
 .keyform { display: flex; gap: 6px; }
 .keyform[hidden] { display: none; }
@@ -295,74 +304,66 @@ html, body { height: 100%; background: transparent; }
 .ok { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: var(--t-body); line-height: 1.25; white-space: nowrap; }
 .setting > span small.late { color: var(--danger); white-space: normal; }
 .setting > span small.ok { color: var(--accent); }
-/* Changing a shortcut: the row says it's waiting for keys, in the accent like the setup guide's. */
 .setting.recording > span small { color: var(--accent); }
 .setting > span small.cmd { font-family: var(--mono); color: var(--ink-2); white-space: normal; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .spread { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .link.danger { color: var(--danger); }
 .links { display: flex; flex-wrap: wrap; gap: 4px 18px; }
 
-/* Why pick a choice: one line under it, quieter than the setting it explains. */
-.why { margin: -2px 0 0; font-size: var(--t-small); line-height: 1.4; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.why { margin: -2px 0 0; font-size: var(--t-small); line-height: 1.45; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .why.late { color: var(--danger); }
-/* A longer hint (a setting's small line, or a whole sentence under a choice) wraps instead of cutting off. */
 .why.wrap, .setting > span small.wrap { white-space: normal; }
 .setting small.bad { color: var(--danger); white-space: normal; }
 
-/* ---------- effort: how hard a model thinks, a slider under its model choice ---------- */
-/* A slot's block: its model row, then its Effort slider, full width like the rows. --t: the thumb's width, which the
-   thumb's travel and the stops' names both allow for. */
+/* ---------- effort slider ---------- */
 .slot { display: grid; gap: 6px; min-width: 0; }
-.effort { --t: 12px; display: grid; gap: 6px; min-width: 0; container-type: inline-size; }
+.effort { --t: 14px; display: grid; gap: 6px; min-width: 0; container-type: inline-size; }
 .effort-none { margin: 0; font-size: var(--t-small); line-height: 1.4; color: var(--ink-3); }
-/* The slider: a slim track in the accent, filled up to the stop (--p, 0 to 1); the thumb is a small square. */
-.effort-range { appearance: none; -webkit-appearance: none; display: block; width: 100%; height: 16px; margin: 0; padding: 0; background: transparent; cursor: pointer; }
+.effort-range { appearance: none; -webkit-appearance: none; display: block; width: 100%; height: 18px; margin: 0; padding: 0; background: transparent; cursor: pointer; }
 .effort-range:focus { outline: none; }
-/* Not the text fields' padding (.body input): the track runs the full width. */
 .body .effort-range { padding: 0; }
 .effort-range::-webkit-slider-runnable-track {
-  height: 4px; margin-top: 6px;
-  background: linear-gradient(to right, var(--accent) calc(var(--t) / 2 + (100% - var(--t)) * var(--p, 0)), var(--line) 0);
+  height: 4px; margin-top: 7px; border-radius: var(--radius-pill);
+  background: linear-gradient(to right, var(--accent) calc(var(--t) / 2 + (100% - var(--t)) * var(--p, 0)), rgba(255, 255, 255, 0.12) 0);
 }
-/* Centred on the 4px track: (4 - 12) / 2. */
 .effort-range::-webkit-slider-thumb {
-  -webkit-appearance: none; appearance: none; width: 12px; height: 12px; margin-top: -4px; border: 0; border-radius: 0;
-  background: var(--accent); box-shadow: 0 0 8px rgba(120, 255, 226, 0.6); cursor: pointer;
+  -webkit-appearance: none; appearance: none; width: 14px; height: 14px; margin-top: -5px; border: 2px solid var(--bg); border-radius: 50%;
+  background: var(--accent); box-shadow: 0 0 10px var(--accent-glow); cursor: pointer;
 }
-.effort-range::-moz-range-track { height: 4px; background: var(--line); }
-.effort-range::-moz-range-progress { height: 4px; background: var(--accent); }
-.effort-range::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 0; background: var(--accent); box-shadow: 0 0 8px rgba(120, 255, 226, 0.6); cursor: pointer; }
-.effort-range:focus-visible::-webkit-slider-thumb { background: var(--ink); box-shadow: 0 0 0 2px var(--bg); }
-.effort-range:focus-visible::-moz-range-thumb { background: var(--ink); box-shadow: 0 0 0 2px var(--bg); }
-/* The stops' names under their stops (--i of --n): the first and last flush with the ends of the track, the others
-   centred on the thumb's place. The current stop is lit. */
-.effort-ticks { position: relative; height: 1.2em; font: 500 var(--t-small)/1.2 var(--mono); }
+.effort-range::-moz-range-track { height: 4px; border-radius: var(--radius-pill); background: rgba(255, 255, 255, 0.12); }
+.effort-range::-moz-range-progress { height: 4px; border-radius: var(--radius-pill); background: var(--accent); }
+.effort-range::-moz-range-thumb { width: 14px; height: 14px; border: 2px solid var(--bg); border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent-glow); cursor: pointer; }
+.effort-range:focus-visible::-webkit-slider-thumb { background: var(--ink); box-shadow: 0 0 0 3px var(--accent-glow); }
+.effort-range:focus-visible::-moz-range-thumb { background: var(--ink); box-shadow: 0 0 0 3px var(--accent-glow); }
+.effort-ticks { position: relative; height: 1.2em; font: 500 10.5px/1.2 var(--sans); }
 .effort-ticks span { position: absolute; top: 0; left: calc(var(--t) / 2 + (100% - var(--t)) * var(--i) / (var(--n) - 1)); transform: translateX(-50%); color: var(--ink-3); white-space: nowrap; }
 .effort-ticks span:first-child { left: 0; transform: none; }
 .effort-ticks span:last-child { left: auto; right: 0; transform: none; }
-.effort-ticks span.on { color: var(--accent); font-weight: 700; }
-/* Narrow: the names of the middle stops step aside (they keep their place), so the ends and the lit stop never collide. */
+.effort-ticks span.on { color: var(--accent); font-weight: 600; }
 @container (max-width: 240px) {
   .effort-ticks span:not(:first-child):not(:last-child):not(.on) { visibility: hidden; }
 }
 .effort-hint { margin: 0; }
 
-/* Tooltip: a small LED-framed card against its control, dissolving in like the rows. */
+/* ---------- tooltip ---------- */
 .tip {
-  position: fixed; z-index: 20; width: max-content; padding: 6px 10px; --bc: var(--line-hi); --fill: #08201f;
-  font-size: var(--t-small); line-height: 1.45; color: var(--ink);
+  position: fixed; z-index: 20; width: max-content; max-width: 280px; padding: 7px 11px;
+  border-radius: 8px; --bc: var(--line-hi); --fill: rgba(13, 17, 25, 0.96);
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5);
+  font-size: 11px; line-height: 1.45; color: var(--ink);
 }
 .tip[hidden] { display: none; }
-.tip.in { animation: dissolve-in 140ms step-end both; }
+.tip.in { animation: row-in 140ms var(--ease) both; }
 @media (prefers-reduced-motion: reduce) { .tip.in { animation: none; } }
 
-/* ---------- note: what just happened after something you did here ---------- */
+/* ---------- footer note ---------- */
 .note {
-  margin: 0; padding: 9px var(--gut); border-top: 1px dashed var(--line);
-  font-size: var(--t-body); animation: dissolve-in 160ms step-end both; line-height: 1.4; color: var(--accent); background: var(--panel);
+  margin: 0; padding: 9px var(--gut); border-top: 1px solid var(--line);
+  font-size: var(--t-body); animation: row-in 160ms var(--ease) both; line-height: 1.4;
+  color: var(--accent-hi); background: rgba(11, 15, 23, 0.95);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-/* With Copy details: the line shortens first, the link stays whole at the end of the row. */
 .note:has(> .link) { display: flex; align-items: baseline; gap: 12px; }
 .note > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .note > .link { flex: none; padding: 0; }
@@ -370,8 +371,8 @@ html, body { height: 100%; background: transparent; }
 .note[hidden] { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
-  .frame.opening, .frame.shutting, .pane.enter > *, .pane.enter .list > li, .navi.ping, .list > li.leaving, .note, .arm[aria-pressed="true"] > .yes { animation: none; }
-  .navi, .arm > span, .tab, .ibtn, .ibtn > span { transition: none; }
+  .frame.opening, .frame.shutting, .pane.enter > *, .pane.enter .list > li, .navi.ping, .list > li.leaving, .note, .arm[aria-pressed="true"] > .yes, .pill.live-dot::before { animation: none; }
+  .navi, .arm > span, .tab, .ibtn, .ibtn > span, .pill, .item { transition: none; }
 }
 
 /* Arabic and Hebrew in a list (dir=auto on the text): the Arabic font first, for its own word spacing. */

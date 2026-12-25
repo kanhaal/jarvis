@@ -10,6 +10,80 @@
   const ADAPT = !!window.JARVIS_LINUX, MAX_LEAD = 1, JITTER = 0.5;
   let lead = LEAD, late = false;
   let ac = null, out = null, meter = null, buf = null, id = null, endAt = 0, live = [], lv = 0, replyGain = null;
+  let preset = 'jarvis', fxNodes = [];
+  const PRESETS = new Set(['jarvis', 'ultron', 'edith', 'neutral']);
+  const wireFx = () => {
+    if (!ac || !out || !meter) return;
+    try { out.disconnect?.(); } catch {}
+    for (const n of fxNodes) { try { n.disconnect?.(); } catch {} }
+    fxNodes = [];
+    if (typeof ac.createBiquadFilter !== 'function') { out.connect(meter); return; }
+    const bq = (type, freq, q, gain) => {
+      const f = ac.createBiquadFilter();
+      f.type = type;
+      if (f.frequency) f.frequency.value = freq;
+      if (q != null && f.Q) f.Q.value = q;
+      if (gain != null && f.gain) f.gain.value = gain;
+      fxNodes.push(f);
+      return f;
+    };
+    const comp = (threshold, knee, ratio, attack, release) => {
+      if (typeof ac.createDynamicsCompressor !== 'function') return null;
+      const c = ac.createDynamicsCompressor();
+      if (c.threshold) c.threshold.value = threshold;
+      if (c.knee) c.knee.value = knee;
+      if (c.ratio) c.ratio.value = ratio;
+      if (c.attack) c.attack.value = attack;
+      if (c.release) c.release.value = release;
+      fxNodes.push(c);
+      return c;
+    };
+    const chain = (...nodes) => {
+      const list = nodes.filter(Boolean);
+      let prev = out;
+      for (const n of list) { prev.connect(n); prev = n; }
+      prev.connect(meter);
+    };
+    if (preset === 'jarvis') {
+      chain(
+        bq('highpass', 75, 0.7),
+        bq('peaking', 220, 1.0, 1.8),
+        bq('peaking', 3100, 1.1, 2.6),
+        bq('highshelf', 7500, null, 1.8),
+        comp(-16, 12, 2.5, 0.008, 0.14),
+      );
+    } else if (preset === 'ultron') {
+      const hp = bq('highpass', 50, 0.7);
+      const ls = bq('lowshelf', 155, null, 3.8);
+      const dip = bq('peaking', 480, 1.2, -2.0);
+      const pres = bq('peaking', 2100, 1.4, 2.4);
+      const c = comp(-18, 10, 3.0, 0.006, 0.18);
+      out.connect(hp); hp.connect(ls); ls.connect(dip); dip.connect(pres);
+      if (typeof ac.createDelay === 'function') {
+        const dry = ac.createGain(), wet = ac.createGain(), merge = ac.createGain();
+        const delay = ac.createDelay(0.05), bp = bq('bandpass', 1600, 1.8);
+        if (dry.gain) dry.gain.value = 0.92;
+        if (wet.gain) wet.gain.value = 0.18;
+        if (delay.delayTime) delay.delayTime.value = 0.0075;
+        fxNodes.push(dry, wet, merge, delay);
+        pres.connect(dry); dry.connect(merge);
+        pres.connect(delay); delay.connect(bp); bp.connect(wet); wet.connect(merge);
+        if (c) { merge.connect(c); c.connect(meter); } else merge.connect(meter);
+      } else {
+        if (c) { pres.connect(c); c.connect(meter); } else pres.connect(meter);
+      }
+    } else if (preset === 'edith') {
+      chain(
+        bq('highpass', 110, 0.8),
+        bq('peaking', 320, 1.1, -1.5),
+        bq('peaking', 2800, 1.2, 2.8),
+        bq('highshelf', 6800, null, 2.2),
+        comp(-15, 10, 2.4, 0.005, 0.12),
+      );
+    } else {
+      out.connect(meter);
+    }
+  };
   // How fast the voice talks (characters a second), learned from each whole reply: its audio length against how much
   // text it said. Drawings pace their marks to it (ink.js).
   let rate = 15, secs = 0;
@@ -27,7 +101,7 @@
       ac = new AudioContext({ latencyHint: 'interactive' });
       out = ac.createGain();
       meter = ac.createAnalyser(); meter.fftSize = 512; buf = new Float32Array(meter.fftSize);
-      out.connect(meter); meter.connect(ac.destination);
+      wireFx(); meter.connect(ac.destination);
     }
     if (ac.state !== 'running') ac.resume().catch(() => {});
     return ac;
@@ -79,7 +153,15 @@
   };
 
   R.voiceOut = {
+    setPreset(name) {
+      const next = PRESETS.has(name) ? name : 'jarvis';
+      if (next === preset) return;
+      preset = next;
+      if (ac) wireFx();
+    },
+    preset: () => preset,
     handle(m) {
+      if (typeof m.preset === 'string' && m.preset !== preset) this.setPreset(m.preset);
       if (m.stop) return stop();
       if ('feel' in m) {
         if (!feels.has(m.id)) { feels.set(m.id, []); if (feels.size > 8) feels.delete(feels.keys().next().value); }
