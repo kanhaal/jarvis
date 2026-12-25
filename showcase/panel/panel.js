@@ -800,17 +800,17 @@
         picks('Voice provider', Object.entries(TTS_NAMES), tts, (x) => {
           if (x !== 'voicestudio' && !state[`${x}Key`]) { ui.key = x; note(`Add a ${TTS_NAMES[x]} key to hear me talk.`); } // its key field opens with it
           act(`tts:${x}`);
-        }, 'tts', { fish: 'A voice for each look, acted out with feeling. Billed to your Fish Audio account.', gemini: "Google's voices: pick one of 30. Billed to your Google AI Studio account.", voicestudio: 'The free VoiceStudio app on this computer, in the engine and voices you set up there. Nothing leaves your computer.' }),
+        }, 'tts', { fish: 'A voice for each look, acted out with feeling. Billed to your Fish Audio account.', gemini: 'J.A.R.V.I.S., Ultron or E.D.I.T.H. — powered by your Google AI Studio key.', voicestudio: 'The free VoiceStudio app on this computer, in the engine and voices you set up there. Nothing leaves your computer.' }),
         local ? el('div', { className: 'reveal', 'data-anim': 'studio' }, studioRows()) : null,
         local ? el('div', { className: 'reveal', 'data-anim': 'studio-speak' },
           el('p', { className: 'sub', textContent: 'How much it speaks' }),
           picks('How much it speaks', [['short', 'Short'], ['medium', 'Medium'], ['full', 'Everything']], state.voice?.studioSpeak ?? 'short', (x) => act(`studiospeak_${x}`), 'studiospeak'),
           el('p', { className: 'why wrap', textContent: 'VoiceStudio is slow. The full answer always shows as text.' })) : null,
-        tts === 'gemini' && hasKey && state.geminiVoices?.length ? el('div', { className: 'reveal', 'data-anim': 'gemini-voice' },
-          el('p', { className: 'sub', textContent: `Voice for ${state.name}` }),
+        ((tts === 'gemini' && hasKey) || ((state.voiceMode ?? 'live') === 'live' && !!state.geminiKey)) && state.geminiVoices?.length ? el('div', { className: 'reveal', 'data-anim': 'gemini-voice' },
+          el('p', { className: 'sub', textContent: (state.voiceMode ?? 'live') === 'live' && tts !== 'gemini' ? 'Live voice' : `Voice for ${state.name}` }),
           el('span', { className: 'px field select' },
             el('select', { 'aria-label': 'Gemini voice', 'data-k': 'geminivoice', on: { change: (e) => act(`geminivoice:${e.target.value}`) } },
-              state.geminiVoices.map((g) => el('option', { value: g.id, textContent: `${g.id} · ${g.style}`, selected: g.id === state.geminiVoice })))),
+              state.geminiVoices.map((g) => el('option', { value: g.id, textContent: `${g.name || g.id} · ${g.style}`, selected: g.id === state.geminiVoice })))),
         ) : null,
         tts === 'gemini' && hasKey && state.geminiModels?.length ? el('div', { className: 'reveal', 'data-anim': 'gemini-model' },
           el('p', { className: 'sub', textContent: 'Voice model' }),
@@ -1422,8 +1422,8 @@
       size: 'default', sizes: [['default', 'Default'], ['small', 'Small'], ['cursor', 'Cursor']],
       replies: 'voice', fishKey: true, fishModel: 'drama-3', fishFree: false,
       // ?tts=fish: Fish Audio as the voice, its key saved.
-      tts: new URLSearchParams(location.search).get('tts') === 'fish' ? 'fish' : 'gemini', geminiKey: new URLSearchParams(location.search).get('tts') !== 'fish', geminiVoice: 'Charon',
-      geminiVoices: [['Zephyr', 'Bright'], ['Puck', 'Upbeat'], ['Charon', 'Informative'], ['Kore', 'Firm']].map(([id, style]) => ({ id, style })),
+      tts: new URLSearchParams(location.search).get('tts') === 'fish' ? 'fish' : 'gemini', geminiKey: new URLSearchParams(location.search).get('tts') !== 'fish', geminiVoice: 'jarvis',
+      geminiVoices: [['jarvis', 'J.A.R.V.I.S.', 'British butler AI'], ['ultron', 'Ultron', 'Deep, resonant & sardonic'], ['edith', 'E.D.I.T.H.', 'Calm, crisp tactical AI']].map(([id, name, style]) => ({ id, name, style })),
       // &shared: speaking with the AI's Gemini key, none saved for the voice.
       geminiShared: new URLSearchParams(location.search).has('shared'), geminiModel: 'gemini-3.8-flash-lite-tts',
       geminiModels: [{ id: 'gemini-3.8-flash-lite-tts', name: 'Flash Lite', per10s: 0.0015 }, { id: 'gemini-3.8-flash-tts', name: 'Flash', per10s: 0.00225 }],

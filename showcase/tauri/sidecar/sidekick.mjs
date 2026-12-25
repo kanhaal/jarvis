@@ -59,7 +59,7 @@ import { becauseOf, createLimits, firstFree, isQuota, limitFrom, untilWords } fr
 import { SLOTS, isSetting, resolveEffort } from './effort.mjs';
 import { pickNotch } from './notch.mjs';
 import { DEFAULT_VOICE, FISH_CHOICES } from './fish.mjs';
-import { GEMINI_CHOICES, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_VOICES, setGeminiAccent } from './gemini.mjs';
+import { GEMINI_CHOICES, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_VOICES, geminiLiveAccent, geminiVoiceMeta, normalizeGeminiVoice, setGeminiAccent } from './gemini.mjs';
 import { createSecrets, retryLoad, runInput } from './secrets.mjs';
 import { showTrayIcon } from './wintray.mjs';
 import { createActivity } from './activity.mjs';
@@ -213,7 +213,8 @@ const LOOKS = [
 ];
 const lookVoice = () => (LOOKS.find(([id]) => id === config.look) ?? LOOKS[0])[2];
 // The look's voice with Gemini and with VoiceStudio: the user's pick for it, else its own default.
-const geminiVoice = () => config.geminiVoices?.[config.look] ?? GEMINI_LOOK_VOICES[config.look] ?? GEMINI_DEFAULT_VOICE;
+const geminiVoice = () => normalizeGeminiVoice(config.geminiVoices?.[config.look] ?? GEMINI_LOOK_VOICES[config.look] ?? GEMINI_DEFAULT_VOICE);
+const publicGeminiVoices = () => GEMINI_VOICES.map(({ id, name, style }) => ({ id, name, style }));
 const studioVoice = () => config.studioVoices?.[config.look] ?? null;
 // Its name is its look's: JARVIS, GlayOS, Ultren, Sarah, Adrian or Rita X. Jarvis is the app.
 const lookName = () => (LOOKS.find(([id]) => id === config.look) ?? LOOKS[0])[1];
@@ -252,6 +253,17 @@ let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel,
     if (!(one in config)) continue;
     if (config[one]) config[each] = { [config.look ?? DEFAULT_LOOK]: config[one], ...config[each] };
     delete config[one];
+  }
+  // Migrate legacy raw Google Gemini voice names (e.g. Charon, Puck, Kore) into the 3 presets (jarvis, ultron, edith).
+  if (config.liveVoice != null) {
+    const next = normalizeGeminiVoice(config.liveVoice);
+    if (next !== config.liveVoice) { config.liveVoice = next; brainMigrated = true; }
+  }
+  if (config.geminiVoices && typeof config.geminiVoices === 'object') {
+    for (const [lookId, savedVoice] of Object.entries(config.geminiVoices)) {
+      const next = normalizeGeminiVoice(savedVoice, GEMINI_LOOK_VOICES[lookId] ?? GEMINI_DEFAULT_VOICE);
+      if (next !== savedVoice) { config.geminiVoices[lookId] = next; brainMigrated = true; }
+    }
   }
   // Before the Second brain page: the setting was the root folder alone. Its locations are found in it, once.
   if (typeof config.secondBrain === 'string') { config.secondBrain = migrateBrain(config.secondBrain); brainMigrated = true; }
@@ -1671,7 +1683,7 @@ const stir = desk.stir;
 const LIVE_ACCENT = {
   jarvis: `Voice & character: You are J.A.R.V.I.S. — speak in a crisp, refined, composed British male accent (posh Received Pronunciation, calm British butler AI). Keep this exact British accent on every single word for the whole call; never slip into an American accent. Speak clearly at a poised, confident pace — warm, intelligent, slightly formal, with understated dry wit. Address the user naturally as "sir" now and then where it fits, and use crisp British phrasing ("Very good, sir", "Right away", "Allow me", "At your service", "Shall I..."). Keep replies tight and sharp.`,
 };
-const liveSystem = () => { const l = livePrompt('', { live: true }); return [system(), LIVE_ACCENT[config.look], l.turn, l.memory].filter(Boolean).join('\n\n'); };
+const liveSystem = () => { const l = livePrompt('', { live: true }); return [system(), geminiLiveAccent(liveVoiceOf(config, geminiVoice())) ?? LIVE_ACCENT[config.look], l.turn, l.memory].filter(Boolean).join('\n\n'); };
 const fastPath = createFastPath({
   enabled: () => config.fastActions !== false,
   allowActions: () => !!config.allowActions,
@@ -2259,8 +2271,9 @@ function setGeminiVoice(v) {
   config.liveVoice = v;
   saveConfig(); // this look's, and Live mode's voice
   if (tts().id === 'gemini') speech.setVoice(v);
+  if (liveCall.open) liveCall.hangUp('switch');
   menu(); if (onboarding) obState();
-  if (tts().id === 'gemini' && VOICE_ON()) speakLine('This is how I sound.');
+  if (tts().id === 'gemini' && VOICE_ON()) speakLine(geminiVoiceMeta(v)?.preview ?? 'This is how I sound.');
 }
 
 async function removeVoiceKey(id = tts().id) {
@@ -2666,7 +2679,7 @@ function panelState() {
     size: sizeNow(), sizes: SIZES,
     voiceMode: voiceModeOf(config), liveDuplex: !!config.liveDuplex, liveVision: config.liveVision !== false, fastActions: config.fastActions !== false, liveModel: liveModelOf(config), replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
     fishModel: config.fishModel, fishModels: FISH_CHOICES, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
-    geminiVoice: voiceModeOf(config) === 'live' ? liveVoiceOf(config, geminiVoice()) : geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
+    geminiVoice: voiceModeOf(config) === 'live' ? liveVoiceOf(config, geminiVoice()) : geminiVoice(), geminiVoices: publicGeminiVoices(), geminiShared: ttsKeys.gemini === 'shared',
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
     studio: tts().local ? studioState() : null,
     voice: VOICE_OK ? {
@@ -3379,7 +3392,7 @@ function obState() {
     size: sizeNow(),
     replies: VOICE_ON() ? 'voice' : 'text', // voice only when it can really speak: a service picked without its key yet shows as text
     tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
-    geminiVoice: geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
+    geminiVoice: geminiVoice(), geminiVoices: publicGeminiVoices(), geminiShared: ttsKeys.gemini === 'shared',
     liveVoice: liveVoiceOf(config, geminiVoice()), // the voice a Live call speaks in (the reply step in Live picks it)
     studio: tts().local ? studioState() : null,
     // The "Your second brain" step: the one saved (its root, or null) and where the default one goes.

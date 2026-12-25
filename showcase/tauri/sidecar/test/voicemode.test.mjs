@@ -40,15 +40,17 @@ assert.equal(setVoiceMode(c, 'nope'), false);
 assert.equal(c.voiceMode, 'classic');
 
 // The Live voice: the configured one, else the one closest to the current look's voice.
-assert.equal(liveVoiceOf({ liveVoice: 'Kore' }, 'Charon'), 'Kore');
-assert.equal(liveVoiceOf({ liveVoice: null }, 'Charon'), 'Charon');
-assert.equal(liveVoiceOf({}, 'Puck'), 'Puck');
-// Picking the Live voice saves a prebuilt one to liveVoice (what a Live call reads); anything else changes nothing.
+assert.equal(liveVoiceOf({ liveVoice: 'edith' }, 'jarvis'), 'edith');
+assert.equal(liveVoiceOf({ liveVoice: null }, 'jarvis'), 'jarvis');
+assert.equal(liveVoiceOf({}, 'ultron'), 'ultron');
+// Picking the Live voice saves one of the 3 presets to liveVoice (what a Live call reads); legacy/unknown names change nothing.
 const lv = {};
-assert.equal(setLiveVoice(lv, 'Puck', GEMINI_VOICES), true);
-assert.equal(liveVoiceOf(lv, 'Charon'), 'Puck');
+assert.equal(setLiveVoice(lv, 'ultron', GEMINI_VOICES), true);
+assert.equal(liveVoiceOf(lv, 'jarvis'), 'ultron');
+assert.equal(setLiveVoice(lv, 'Puck', GEMINI_VOICES), false);
+assert.equal(setLiveVoice(lv, 'Charon', GEMINI_VOICES), false);
 assert.equal(setLiveVoice(lv, 'Nobody', GEMINI_VOICES), false);
-assert.equal(lv.liveVoice, 'Puck');
+assert.equal(lv.liveVoice, 'ultron');
 
 // Wiring (sidekick.mjs runs at import, so it is read as text): defaults, menu pick that saves, panel state, panel row.
 const side = src('../sidekick.mjs'), panel = src('../../../panel/panel.js');

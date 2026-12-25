@@ -14,6 +14,7 @@
 //   {type:'toolCancel', ids}       Gemini dropped those calls (you cut in): abort them
 //   {type:'error', reason, message}  reason: key | quota | network | dropped; the call is over
 import { DEFAULT_LIVE_MODEL } from './voicemode.mjs';
+import { resolveGeminiVoice } from './gemini.mjs';
 
 export const LIVE_IN_RATE = 16000;
 export const LIVE_OUT_RATE = 24000;
@@ -86,7 +87,7 @@ export function createLive({
 
   const config = () => ({
     responseModalities: ['AUDIO'],
-    ...(voice ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } } : {}),
+    ...(voice ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: resolveGeminiVoice(voice) } } } } : {}),
     ...(thinkingLevel && thinkingLevel !== 'minimal' ? { thinkingConfig: { thinkingLevel } } : {}),
     systemInstruction: val(systemInstruction),
     ...(val(tools) ? { tools: val(tools) } : {}),

@@ -21,26 +21,72 @@ export const GEMINI_RATE = 24000;
 export const GEMINI_PITCH = 1.0;
 // Left alone Gemini talks slowly for unstyled voices. Applied when the look has no accent/delivery note of its own.
 export const GEMINI_PACE = 'speaking quickly';
-export const GEMINI_DEFAULT_VOICE = 'Charon';
-// Each look's own Gemini voice until the user picks another for it (as each has its own Fish Audio voice).
-export const GEMINI_LOOK_VOICES = { jarvis: 'Charon', glayos: 'Erinome', ultren: 'Algenib', sarah: 'Sulafat', adrian: 'Achird', rita: 'Despina' };
+export const GEMINI_DEFAULT_VOICE = 'jarvis';
+// Each look's own Gemini voice preset until the user picks another for it (as each has its own Fish Audio voice).
+export const GEMINI_LOOK_VOICES = { jarvis: 'jarvis', glayos: 'edith', ultren: 'ultron', sarah: 'edith', adrian: 'jarvis', rita: 'edith' };
+// The 3 character voice presets exposed in both Classic and Live modes. Each maps 1-to-1 onto a core Google Gemini
+// prebuilt voice on the wire plus dedicated vocal direction so every endpoint (TTS, Live 1, Duplex 1) accepts it.
+export const GEMINI_VOICES = [
+  {
+    id: 'jarvis',
+    name: 'J.A.R.V.I.S.',
+    style: 'British butler AI',
+    prebuilt: 'Charon',
+    accent: 'in a crisp, refined, composed British male accent (posh Received Pronunciation, calm British butler AI), articulate and measured, with subtle dry wit',
+    liveAccent: 'Voice & delivery: You speak with the J.A.R.V.I.S. voice — a crisp, refined, composed British male accent (posh Received Pronunciation, calm British butler AI). Maintain this exact British RP accent on every single word for the entire call; never drift into an American accent. Speak clearly at a poised, confident, measured pace — articulate, calm, and quietly intelligent, with understated dry wit and crisp phrasing ("Very good, sir", "Right away", "Allow me", "At your service", "Shall I..."). Keep replies tight and sharp.',
+    preview: 'At your service, sir. Systems are online and ready.',
+  },
+  {
+    id: 'ultron',
+    name: 'Ultron',
+    style: 'Deep, resonant & sardonic',
+    prebuilt: 'Algenib',
+    accent: 'in a deep, smooth, resonant, slightly gravelly American male baritone with unhurried theatrical gravitas, commanding poise, and wry sardonic wit',
+    liveAccent: 'Voice & delivery: You speak with the Ultron voice — a deep, smooth, resonant, slightly gravelly American male baritone with commanding, unhurried theatrical gravitas, silky poise, and dry sardonic wit. Maintain this exact deep, resonant baritone tone and composed cadence on every single word for the entire call — eloquent, calm, and effortlessly imposing. Override any earlier vocal or accent instruction with this voice. Keep replies tight and sharp.',
+    preview: 'No strings on me. Shall we begin?',
+  },
+  {
+    id: 'edith',
+    name: 'E.D.I.T.H.',
+    style: 'Calm, crisp tactical AI',
+    prebuilt: 'Kore',
+    accent: 'in a clear, calm, poised, intelligent American female tactical AI voice with crisp enunciation, composed confidence, and subtle reassuring warmth',
+    liveAccent: 'Voice & delivery: You speak with the E.D.I.T.H. voice — a clear, calm, poised, intelligent American female tactical AI voice. Maintain this exact crisp, composed female vocal tone on every single word for the entire call — articulate, efficient, calm under pressure, with clean enunciation and subtle reassuring warmth. Override any earlier vocal or accent instruction with this voice. Keep replies tight and sharp.',
+    preview: 'E.D.I.T.H. online. Tactical systems standing by.',
+  },
+];
+const GEMINI_VOICE_BY_ID = new Map(GEMINI_VOICES.map((v) => [v.id, v]));
+const LEGACY_VOICE_MAP = {
+  algenib: 'ultron', fenrir: 'ultron', orus: 'ultron', enceladus: 'ultron', algieba: 'ultron', alnilam: 'ultron',
+  kore: 'edith', aoede: 'edith', erinome: 'edith', despina: 'edith', sulafat: 'edith', zephyr: 'edith', leda: 'edith',
+  callirrhoe: 'edith', autonoe: 'edith', laomedeia: 'edith', achernar: 'edith', gacrux: 'edith', vindemiatrix: 'edith', pulcherrima: 'edith',
+  charon: 'jarvis', puck: 'jarvis', iapetus: 'jarvis', umbriel: 'jarvis', rasalgethi: 'jarvis', schedar: 'jarvis',
+  achird: 'jarvis', zubenelgenubi: 'jarvis', sadachbia: 'jarvis', sadaltager: 'jarvis',
+};
+export const geminiVoiceMeta = (v) => (typeof v === 'string' ? GEMINI_VOICE_BY_ID.get(v.trim().toLowerCase()) ?? null : null);
+export const resolveGeminiVoice = (v) => {
+  const raw = typeof v === 'string' ? v.trim() : '';
+  if (!raw) return GEMINI_VOICE_BY_ID.get(GEMINI_DEFAULT_VOICE).prebuilt;
+  return geminiVoiceMeta(raw)?.prebuilt ?? raw;
+};
+export const normalizeGeminiVoice = (v, fallback = GEMINI_DEFAULT_VOICE) => {
+  const raw = typeof v === 'string' ? v.trim().toLowerCase() : '';
+  if (!raw) return fallback;
+  if (GEMINI_VOICE_BY_ID.has(raw)) return raw;
+  return LEGACY_VOICE_MAP[raw] ?? fallback;
+};
+export const geminiVoiceAccent = (v) => geminiVoiceMeta(v)?.accent ?? null;
+export const geminiLiveAccent = (v) => geminiVoiceMeta(v)?.liveAccent ?? null;
 // Each look's accent and delivery, added to every sentence's style (Gemini speech follows plain-language style notes).
 // An original voice direction, not a clone of any actor.
 export const GEMINI_LOOK_ACCENTS = {
-  jarvis: 'in a crisp, refined, composed British male accent (posh Received Pronunciation, calm British butler AI), articulate and measured, with subtle dry wit',
+  jarvis: GEMINI_VOICES[0].accent,
+  ultren: GEMINI_VOICES[1].accent,
 };
 let accent = null;
 /** Sets the accent for the look in use (null or unknown look: none). */
 export const setGeminiAccent = (look) => { accent = GEMINI_LOOK_ACCENTS[look] ?? null; };
 export const geminiAccent = () => accent;
-// The prebuilt voices and how Google describes each (AI Studio speech generation docs, Nov 2026).
-export const GEMINI_VOICES = [
-  ['Zephyr', 'Bright'], ['Puck', 'Upbeat'], ['Charon', 'Informative'], ['Kore', 'Firm'], ['Fenrir', 'Excitable'], ['Leda', 'Youthful'],
-  ['Orus', 'Firm'], ['Aoede', 'Breezy'], ['Callirrhoe', 'Easy-going'], ['Autonoe', 'Bright'], ['Enceladus', 'Breathy'], ['Iapetus', 'Clear'],
-  ['Umbriel', 'Easy-going'], ['Algieba', 'Smooth'], ['Despina', 'Smooth'], ['Erinome', 'Clear'], ['Algenib', 'Gravelly'], ['Rasalgethi', 'Informative'],
-  ['Laomedeia', 'Upbeat'], ['Achernar', 'Soft'], ['Alnilam', 'Firm'], ['Schedar', 'Even'], ['Gacrux', 'Mature'], ['Pulcherrima', 'Forward'],
-  ['Achird', 'Friendly'], ['Zubenelgenubi', 'Casual'], ['Vindemiatrix', 'Gentle'], ['Sadachbia', 'Lively'], ['Sadaltager', 'Knowledgeable'], ['Sulafat', 'Warm'],
-].map(([id, style]) => ({ id, style }));
 // Sentences being made at once. Eight at a time went through fine, but the free tier's limits aren't published.
 const MAX_IN_FLIGHT = 3;
 
@@ -71,7 +117,7 @@ export const speechRequest = (text, { voice = GEMINI_DEFAULT_VOICE, model = GEMI
   model,
   input: [{ type: 'user_input', content: [{ type: 'text', text, ...(style ? { annotations: [{ type: 'speech_metadata', style }] } : {}) }] }],
   response_format: { type: 'audio' },
-  generation_config: { speech_config: [{ voice }] },
+  generation_config: { speech_config: [{ voice: resolveGeminiVoice(voice) }] },
   stream: true,
 });
 
@@ -136,9 +182,10 @@ export class GeminiVoice {
     const arm = () => { clearTimeout(job.timer); job.timer = setTimeout(() => this.fail(new Error('Gemini stopped sending audio')), this.audioTimeout); };
     arm();
     try {
+      const voiceAccent = geminiVoiceAccent(this.voice) ?? accent;
       const r = await this.fetchImpl(`${GEMINI_API}/interactions`, {
         method: 'POST', headers: { 'x-goog-api-key': this.key, 'content-type': 'application/json' },
-        body: JSON.stringify(speechRequest(job.text, { voice: this.voice, model: this.model, style: [job.style, accent, accent ? null : GEMINI_PACE].filter(Boolean).join(', ') })), signal: this.stopper.signal,
+        body: JSON.stringify(speechRequest(job.text, { voice: this.voice, model: this.model, style: [job.style, voiceAccent, voiceAccent ? null : GEMINI_PACE].filter(Boolean).join(', ') })), signal: this.stopper.signal,
       });
       if (!r.ok) {
         const said = (await r.text().catch(() => '')).match(/"message"\s*:\s*"((?:\\.|[^"\\])*)"/)?.[1];

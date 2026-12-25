@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { GeminiVoice, geminiAccount, plain, speechRequest, GEMINI_API, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_ACCENTS, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_TAGS, GEMINI_VOICES, setGeminiAccent, geminiAccent } from '../gemini.mjs';
+import { GeminiVoice, geminiAccount, plain, speechRequest, GEMINI_API, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_ACCENTS, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_TAGS, GEMINI_VOICES, setGeminiAccent, geminiAccent, resolveGeminiVoice, normalizeGeminiVoice, geminiVoiceMeta, geminiVoiceAccent, geminiLiveAccent } from '../gemini.mjs';
 import { VOICE_CUES } from '../speech.mjs';
 
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
@@ -33,11 +33,32 @@ const run = (opts = {}, answer = null) => {
   return { v, got, calls };
 };
 
-// The voices: 30 of them, no doubles, the default among them.
-assert.equal(GEMINI_VOICES.length, 30);
-assert.equal(new Set(GEMINI_VOICES.map((x) => x.id)).size, 30);
-assert.ok(GEMINI_VOICES.some((x) => x.id === GEMINI_DEFAULT_VOICE));
-assert.ok(GEMINI_VOICES.every((x) => x.id && x.style));
+// The voices: ONLY 3 character presets, default is jarvis, each with full wire + direction metadata.
+assert.equal(GEMINI_VOICES.length, 3);
+assert.deepEqual(GEMINI_VOICES.map((x) => x.id), ['jarvis', 'ultron', 'edith']);
+assert.equal(GEMINI_DEFAULT_VOICE, 'jarvis');
+assert.ok(GEMINI_VOICES.every((x) => x.id && x.name && x.style && x.prebuilt && x.accent && x.liveAccent && x.preview));
+assert.equal(geminiVoiceMeta('JARVIS')?.prebuilt, 'Charon');
+assert.equal(geminiVoiceMeta('nope'), null);
+assert.equal(resolveGeminiVoice('jarvis'), 'Charon');
+assert.equal(resolveGeminiVoice('ultron'), 'Algenib');
+assert.equal(resolveGeminiVoice('edith'), 'Kore');
+assert.equal(resolveGeminiVoice('Puck'), 'Puck', 'raw wire names pass through unchanged');
+assert.equal(resolveGeminiVoice(''), 'Charon');
+assert.equal(resolveGeminiVoice(null), 'Charon');
+assert.equal(normalizeGeminiVoice('jarvis'), 'jarvis');
+assert.equal(normalizeGeminiVoice('ultron'), 'ultron');
+assert.equal(normalizeGeminiVoice('edith'), 'edith');
+assert.equal(normalizeGeminiVoice('Charon'), 'jarvis');
+assert.equal(normalizeGeminiVoice('Algenib'), 'ultron');
+assert.equal(normalizeGeminiVoice('Fenrir'), 'ultron');
+assert.equal(normalizeGeminiVoice('Kore'), 'edith');
+assert.equal(normalizeGeminiVoice('Aoede'), 'edith');
+assert.equal(normalizeGeminiVoice('Zephyr'), 'edith');
+assert.equal(normalizeGeminiVoice('Sulafat'), 'edith');
+assert.equal(normalizeGeminiVoice('UnknownVoice', 'ultron'), 'ultron');
+assert.equal(geminiVoiceAccent('ultron'), GEMINI_VOICES[1].accent);
+assert.equal(geminiLiveAccent('edith'), GEMINI_VOICES[2].liveAccent);
 
 // Fish voice cues never reach Gemini (it would read them out); the first mood becomes the style.
 assert.deepEqual(plain('[warm] Hello there.'), { text: 'Hello there.', style: 'warm' });
@@ -50,12 +71,15 @@ for (const c of Object.keys(GEMINI_TAGS)) assert.ok([...VOICE_CUES.sounds, ...VO
 assert.deepEqual(plain('Dear [Landlord Name], hello.'), { text: 'Dear [Landlord Name], hello.', style: null }, "a draft's brackets stay");
 assert.deepEqual(plain('[warm]'), { text: '', style: 'warm' });
 
-// The request: the documented shape, and no style note when there's no cue.
+// The request: the documented shape, preset resolution, raw pass-through, and no style note when there's no cue.
 assert.deepEqual(speechRequest('Hi.', { voice: 'Kore', style: 'warm' }), {
   model: GEMINI_MODEL,
   input: [{ type: 'user_input', content: [{ type: 'text', text: 'Hi.', annotations: [{ type: 'speech_metadata', style: 'warm' }] }] }],
   response_format: { type: 'audio' }, generation_config: { speech_config: [{ voice: 'Kore' }] }, stream: true,
 });
+assert.equal(speechRequest('Hi.', { voice: 'jarvis' }).generation_config.speech_config[0].voice, 'Charon');
+assert.equal(speechRequest('Hi.', { voice: 'ultron' }).generation_config.speech_config[0].voice, 'Algenib');
+assert.equal(speechRequest('Hi.', { voice: 'edith' }).generation_config.speech_config[0].voice, 'Kore');
 assert.equal('annotations' in speechRequest('Hi.').input[0].content[0], false);
 
 { // Each sentence is its own request, started at once; audio comes out in the order said, whatever arrives first.
@@ -166,12 +190,13 @@ for (const s of [400, 401, 403]) assert.deepEqual(await geminiAccount('k', { fet
 assert.deepEqual(await geminiAccount('k', { fetchImpl: fake(503) }), { ok: false, reason: 'network' });
 assert.deepEqual(await geminiAccount('k', { fetchImpl: async () => { throw new Error('offline'); } }), { ok: false, reason: 'network' });
 
-// Each look has its own Gemini voice, one of Gemini's, and no two looks share one.
+// Each look maps to one of the 3 Gemini voice presets.
 assert.deepEqual(Object.keys(GEMINI_LOOK_VOICES), ['jarvis', 'glayos', 'ultren', 'sarah', 'adrian', 'rita'], 'the same looks as sidekick.mjs LOOKS');
 for (const v of Object.values(GEMINI_LOOK_VOICES)) assert.ok(GEMINI_VOICES.some((x) => x.id === v), `${v} is a Gemini voice`);
-assert.equal(new Set(Object.values(GEMINI_LOOK_VOICES)).size, 6);
+assert.equal(new Set(Object.values(GEMINI_LOOK_VOICES)).size, 3);
 
-// Per-look accent rides on the sentence style for Jarvis and clears when another look is chosen.
+// Per-look accent rides on the sentence style for Jarvis and clears when another look is chosen;
+// explicit character voice presets always use their own wire voice and accent.
 {
   setGeminiAccent('jarvis');
   assert.equal(geminiAccent(), GEMINI_LOOK_ACCENTS.jarvis);
@@ -180,6 +205,14 @@ assert.equal(new Set(Object.values(GEMINI_LOOK_VOICES)).size, 6);
   await tick();
   assert.equal(calls[0].sent.input[0].content[0].annotations[0].style, `warm, ${GEMINI_LOOK_ACCENTS.jarvis}`);
   v.abort();
+  for (const [preset, wire, expectedAccent] of [['ultron', 'Algenib', GEMINI_VOICES[1].accent], ['edith', 'Kore', GEMINI_VOICES[2].accent]]) {
+    const res = run({ voice: preset });
+    res.v.open(); res.v.say('[warm] Online.');
+    await tick();
+    assert.equal(res.calls[0].sent.generation_config.speech_config[0].voice, wire);
+    assert.equal(res.calls[0].sent.input[0].content[0].annotations[0].style, `warm, ${expectedAccent}`);
+    res.v.abort();
+  }
   setGeminiAccent('sarah');
   assert.equal(geminiAccent(), null);
   setGeminiAccent(null);

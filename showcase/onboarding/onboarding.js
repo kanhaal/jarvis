@@ -606,10 +606,10 @@
       showRow($('studio-row'), mode === 'voice' && !!t.local);
       $('studio-status').textContent = !vs || vs.checking ? 'Checking VoiceStudio…' : vs.ok ? `VoiceStudio is ready${vs.engine ? ` · ${vs.engine}` : ''}` : vs.message || "VoiceStudio isn't available.";
       $('studio-status').className = vs && !vs.checking && !vs.ok ? 'bad' : '';
-      // The voices, once it can speak: Gemini's ("Kore · Firm"), or the ones saved in VoiceStudio.
+      // The voices, once it can speak: J.A.R.V.I.S., Ultron or E.D.I.T.H., or the ones saved in VoiceStudio.
       showRow($('gvoice-row'), mode === 'voice' && t !== TTS.fish && saved);
       const voices = t.local ? [{ id: 'default', label: 'Engine default' }, ...(vs?.voices ?? []).map((v) => ({ id: v.id, label: v.name }))]
-        : (state?.geminiVoices ?? []).map((v) => ({ id: v.id, label: `${v.id} · ${v.style}` }));
+        : (state?.geminiVoices ?? []).map((v) => ({ id: v.id, label: `${v.name || v.id} · ${v.style}` }));
       const list = JSON.stringify(voices);
       if ($('gvoice').dataset.list !== list) { $('gvoice').dataset.list = list; $('gvoice').replaceChildren(...voices.map((v) => el('option', { value: v.id, textContent: v.label }))); }
       const picked = t.local ? vs?.voice ?? 'default' : state?.geminiVoice;
@@ -632,12 +632,12 @@
       nav();
     },
     renderLive() {
-      $('voice-lead').textContent = "In Live I talk back in real time with Gemini's voice. Pick the one you like.";
+      $('voice-lead').textContent = 'In Live I talk back in real time. Pick J.A.R.V.I.S., Ultron or E.D.I.T.H.';
       $('replies').hidden = true;
       for (const id of ['tts-row', 'studio-row', 'fish-form', 'fish-change']) showRow($(id), false);
       $('fish-error').hidden = true;
       showRow($('gvoice-row'), true);
-      const voices = (state?.geminiVoices ?? []).map((v) => ({ id: v.id, label: `${v.id} · ${v.style}` }));
+      const voices = (state?.geminiVoices ?? []).map((v) => ({ id: v.id, label: `${v.name || v.id} · ${v.style}` }));
       const list = JSON.stringify(voices);
       if ($('gvoice').dataset.list !== list) { $('gvoice').dataset.list = list; $('gvoice').replaceChildren(...voices.map((v) => el('option', { value: v.id, textContent: v.label }))); }
       if (state?.liveVoice) $('gvoice').value = state.liveVoice;
@@ -1480,8 +1480,8 @@
       bind: q.get('session') === 'wayland' ? Object.fromEntries(['summon', 'talk', 'ask', 'list', 'panel'].map((k) => [k, `'/home/sam/Apps/Jarvis 0.1.33.AppImage' --${k}`])) : null,
       // &voicemode=classic: Classic picked in an earlier run.
       voiceMode: q.get('voicemode') === 'classic' ? 'classic' : 'live',
-      tts: q.get('tts') === 'fish' ? 'fish' : 'gemini', geminiKey: q.get('gemini') === '1', geminiVoice: 'Charon', liveVoice: 'Charon',
-      geminiVoices: [['Zephyr', 'Bright'], ['Puck', 'Upbeat'], ['Charon', 'Informative'], ['Kore', 'Firm']].map(([id, style]) => ({ id, style })),
+      tts: q.get('tts') === 'fish' ? 'fish' : 'gemini', geminiKey: q.get('gemini') === '1', geminiVoice: 'jarvis', liveVoice: 'jarvis',
+      geminiVoices: [['jarvis', 'J.A.R.V.I.S.', 'British butler AI'], ['ultron', 'Ultron', 'Deep, resonant & sardonic'], ['edith', 'E.D.I.T.H.', 'Calm, crisp tactical AI']].map(([id, name, style]) => ({ id, name, style })),
       keys: q.get('platform') === 'win32' ? { talk: ['control', 'option'], write: ['control', 'shift'], summon: 'Control+Shift+KeyS', snap: 'Control+Shift+KeyA' } : { talk: ['control', 'option'], write: win ? ['control', 'shift'] : ['option', 'command'], summon: 'Control+Alt+KeyS', snap: 'Control+Alt+KeyA' }, connected: null,
       voiceModel: win ? { status: q.get('model') || 'missing', done: q.get('model') === 'downloading' ? 281601575 : 0, total: 670479942, error: q.get('model') === 'error' ? 'Download failed. Check your internet.' : null, size: '670 MB' } : null,
       oauth: [['anthropic', 'Claude', 'Anthropic'], ['openai', 'ChatGPT', 'OpenAI']].map(([id, name, company]) => ({ id, name, company, connected: false })),

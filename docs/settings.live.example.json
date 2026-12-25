@@ -1,7 +1,7 @@
 {
   "voiceMode": "live",
   "liveModel": "gemini-live-1",
-  "liveVoice": "Charon",
+  "liveVoice": "jarvis",
   "allowActions": false,
   "secondBrain": { "root": "~/Notes" }
 }

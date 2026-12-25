@@ -393,4 +393,13 @@ const audio = (data) => ({ serverContent: { modelTurn: { parts: [{ inlineData: {
   assert.ok(!out.some((e) => e.type === 'error'));
 }
 
+{ // Character voice presets resolve 1-to-1 to Google prebuilt voice names on the wire.
+  for (const [preset, wire] of [['jarvis', 'Charon'], ['ultron', 'Algenib'], ['edith', 'Kore']]) {
+    const { t, live } = setup({ live: { voice: preset } });
+    await live.start();
+    assert.equal(t.calls[0].params.config.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, wire);
+    live.stop();
+  }
+}
+
 console.log('live ok');

@@ -34,7 +34,7 @@ for (const [name, c] of [['classic', classic], ['live', live]]) {
 assert.equal(voiceModeOf(classic), 'classic');
 assert.equal(voiceModeOf(live), 'live');
 assert.equal(live.liveModel, 'gemini-live-1');
-assert.equal(live.liveVoice, 'Charon');
+assert.equal(live.liveVoice, 'jarvis');
 
 // The README points to both.
 const readme = src('../../../../README.md');
