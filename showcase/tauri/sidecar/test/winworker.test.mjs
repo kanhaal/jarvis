@@ -153,4 +153,31 @@ const writeFake = (name, body) => {
   assert.deepEqual(workerCalls[0], { op: 'media_vk', params: { vk: 0xB0 } });
 }
 
+// Serialized queue starts each call's timeout only upon dispatch (slow op + short-timeout fast op both succeed).
+{
+  const script = path.join(TMP, 'serial-worker.mjs');
+  fs.writeFileSync(script, `
+    import { createInterface } from 'node:readline';
+    const rl = createInterface({ input: process.stdin });
+    rl.on('line', (line) => {
+      const m = JSON.parse(line);
+      const delay = m.op === 'slow' ? 85 : 5;
+      setTimeout(() => process.stdout.write(JSON.stringify({ id: m.id, ok: true, op: m.op, pid: process.pid }) + '\\n'), delay);
+    });
+  `);
+  let spawns = 0;
+  const w = createWinWorker({
+    spawnFn: (_c, _a, opts) => { spawns++; return spawn(process.execPath, [script], opts); },
+  });
+  const [rSlow, rFast] = await Promise.all([
+    w.call('slow', {}, { timeout: 500 }),
+    w.call('fast', {}, { timeout: 45 }),
+  ]);
+  assert.equal(spawns, 1, 'both calls share the same worker process');
+  assert.equal(rSlow?.ok, true, 'slow call succeeds');
+  assert.equal(rFast?.ok, true, 'fast call timeout starts only after dispatch');
+  assert.equal(rSlow.pid, rFast.pid);
+  w.dispose();
+}
+
 console.log('winworker tests: passed');

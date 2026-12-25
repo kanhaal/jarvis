@@ -746,7 +746,7 @@ const handsClient = HANDS_BIN ? createHandsClient({
   runOneShot: (args, opts) => (HANDS_BIN.endsWith('.mjs') ? run(process.execPath, [HANDS_BIN, ...args], opts) : run(HANDS_BIN, args, opts)),
 }) : null;
 const winWorker = process.platform === 'win32' ? createWinWorker() : null;
-const fastHands = process.platform === 'win32' && HANDS_OK && handsClient ? (args) => handsClient.callJson(args, { timeout: 3000 }) : null;
+const fastHands = process.platform === 'win32' && HANDS_OK && handsClient ? (args) => handsClient.callJson(args, { timeout: 3000, priority: 'high' }) : null;
 let screenStream = null;
 const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn, syncLiveShot } = createTools({
   focus: HANDS_OK ? { start: (m, t) => startFocus(m, t), stop: () => stopFocus() } : null,
@@ -764,7 +764,7 @@ const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn,
   onInkGone: (why) => logLine('ink_gone', { why }),
   askShell: (msg) => shellCall(msg),
   workdir: WORKDIR, fileDir: brainDir, readOnly: rawDirs,
-  pointScale: () => pointScale(config.model ?? ''),
+  pointScale: () => pointScale(liveCall.open ? liveModelOf(config) : (config.model ?? '')),
   handsClient,
   winWorker,
   fastActions: () => config.fastActions !== false,
@@ -1097,7 +1097,7 @@ let frontNow = ''; // set just before each request (whereNow)
 const crewLine = () => { const t = crewText(crewNow(), (sp) => modelName(sp.model), config.delegate); return t ? `${t}\n` : ''; };
 // live: for a Live call, with its own Voice line, and the facts the last Classic request used are left alone.
 // Other apps in a call: one-shot actions stay here; a long task goes to an operator agent on Classic's model (agents.mjs).
-const LIVE_VOICE_LINE = () => `- Voice: this is a Live call: ${userName} just talks, with nothing to hold, and you hear when they stop${HOTKEYS_OK ? `; a tap of ${talkWords()} hangs up` : ''}${MAC && keys().highlight ? `; holding ${highlightWords()} and circling something shows it to you` : ''}.${HANDS_OK ? `\n- Other apps in this call: do one click, one scroll or opening a link yourself, then take_screenshot after each step to check it worked before the next (nothing changed: try a different step, never the same one again). Filling in a few fields from what you know about them is the exception: do it yourself, as the fill-in rule says, since an operator doesn't know the values. A task with many steps across apps or windows (filling a long form, copying things from one app into another, several clicks in a row) is too long for a call: call send_agent with type operator and a complete brief (every app, page, name and value), and only once it has started say one short line ("My operator's on it, I'll tell you when it's done"); if it fails, say plainly that it didn't start and why. Then keep talking with ${userName}. While an operator works, don't use act_in_app yourself; when its news comes, tell them briefly.` : ''}`;
+const LIVE_VOICE_LINE = () => `- Voice: this is a Live call: ${userName} just talks, with nothing to hold, and you hear when they stop${HOTKEYS_OK ? `; a tap of ${talkWords()} hangs up` : ''}${MAC && keys().highlight ? `; holding ${highlightWords()} and circling something shows it to you` : ''}.${HANDS_OK ? `\n- Other apps in this call: ${config.liveVision !== false ? "do one click, one scroll or opening a link yourself — Live screen vision already shows the updated screen after each step, so don't call take_screenshot after acting unless tiny text needs a closer look" : 'do one click, one scroll or opening a link yourself, then take_screenshot after each step to check it worked before the next (nothing changed: try a different step, never the same one again)'}. Filling in a few fields from what you know about them is the exception: do it yourself, as the fill-in rule says, since an operator doesn't know the values. A task with many steps across apps or windows (filling a long form, copying things from one app into another, several clicks in a row) is too long for a call: call send_agent with type operator and a complete brief (every app, page, name and value), and only once it has started say one short line ("My operator's on it, I'll tell you when it's done"); if it fails, say plainly that it didn't start and why. Then keep talking with ${userName}. While an operator works, don't use act_in_app yourself; when its news comes, tell them briefly.` : ''}`;
 const livePrompt = (context = '', { live = false } = {}) => {
   const facts = pickFacts(context, 40), total = listFacts().length;
   if (!live) lastFactIds = facts.map((f) => f.id);
@@ -1723,9 +1723,6 @@ const fastPath = createFastPath({
   },
   onExecuted: ({ label, ms, ok, intent }) => {
     logLine('fast_path', { key: intent.key, ms, ok });
-    if (ok && liveCall.open && !liveCall.duplex && intent.kind !== 'stop') {
-      liveCall.pushNote(`[Already executed locally: ${label} — briefly acknowledge, do not re-run.]`);
-    }
   },
 });
 screenStream = createScreenStream({
@@ -1733,7 +1730,7 @@ screenStream = createScreenStream({
   capture: async ({ prevSig } = {}) => {
     if (!handsClient) return { ok: false };
     if (process.platform === 'win32') {
-      return handsClient.callJson(['capture-mem', 'screen', '768', '62', 'privacy', ...(prevSig ? [prevSig] : [])], { timeout: 4000 });
+      return handsClient.callJson(['capture-mem', 'screen', '768', '62', 'privacy', ...(prevSig ? [prevSig] : [])], { timeout: 4000, priority: 'low', coalesceKey: 'capture-mem' });
     }
     if (MAC) {
       const front = await handsClient.callJson(['front'], { timeout: 1000 }).catch(() => ({}));
@@ -1763,19 +1760,21 @@ const makeLiveBrainWith = async (emit, useDuplex) => {
   const model = useDuplex ? DUPLEX_LIVE_MODEL : (config.liveModel && config.liveModel !== 'gemini-3.8-live' ? config.liveModel : DEFAULT_LIVE_MODEL);
   return createLiveBrain({
     emit, key, model, duplex: useDuplex, liveVision: config.liveVision !== false, fastActions: fast,
+    dedupeTool: (name, args) => fastPath.consumeToolCall(name, args),
     prefixPaddingMs: fast ? 60 : 80, silenceDurationMs: fast ? 180 : 280,
     thinkingLevel: liveThinkingOf(config, useDuplex),
     voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId,
   });
 };
 const liveCall = createLiveCall({
-  ...(MAC ? {} : { echoGate: true, cutIn: { rms: 0.09, holdMs: 110 }, echoTailMs: LINUX ? 550 : 280 }),
+  ...(MAC ? {} : { echoGate: true, cutIn: { rms: 0.09, holdMs: 80 }, echoTailMs: LINUX ? 500 : 200 }),
   makeBrain: (emit) => makeLiveBrainWith(emit, !!config.liveDuplex),
   fallbackBrain: (emit) => makeLiveBrainWith(emit, false),
   onFallback: () => say('Duplex quota reached — using Gemini Live 1.', 'happy'),
   liveVision: () => config.liveVision !== false,
   preCapture: () => config.fastActions !== false,
   fastAudio: () => config.fastActions !== false,
+  bargePreRoll: () => config.fastActions !== false,
   onConnecting: () => { if (config.liveVision !== false) screenStream.preCapture(); },
   ui, send, ask, anim: (name, args) => anim(name, args),
   toClassic: () => switchVoiceMode('classic'),

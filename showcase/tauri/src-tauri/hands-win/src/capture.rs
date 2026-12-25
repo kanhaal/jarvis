@@ -19,8 +19,8 @@ pub struct Shot {
     pub rgba: Vec<u8>,
 }
 
-/// Draws into a fresh top-down 32-bit bitmap and hands back its pixels (BGRA turned into RGBA, opaque).
-fn with_bitmap(w: i32, h: i32, draw: impl FnOnce(HDC) -> bool) -> Option<Shot> {
+/// Draws into a fresh top-down 32-bit bitmap and hands back its raw GDI BGRA pixels (zero per-pixel swap).
+fn with_bitmap_raw(w: i32, h: i32, draw: impl FnOnce(HDC) -> bool) -> Option<Shot> {
     if w <= 0 || h <= 0 {
         return None;
     }
@@ -48,7 +48,7 @@ fn with_bitmap(w: i32, h: i32, draw: impl FnOnce(HDC) -> bool) -> Option<Shot> {
         let old = SelectObject(mem, bmp.into());
         let ok = draw(mem);
         let n = (w * h * 4) as usize;
-        let mut rgba = std::slice::from_raw_parts(bits as *const u8, n).to_vec();
+        let rgba = std::slice::from_raw_parts(bits as *const u8, n).to_vec();
         SelectObject(mem, old);
         let _ = DeleteObject(bmp.into());
         let _ = DeleteDC(mem);
@@ -56,12 +56,29 @@ fn with_bitmap(w: i32, h: i32, draw: impl FnOnce(HDC) -> bool) -> Option<Shot> {
         if !ok {
             return None;
         }
-        for p in rgba.chunks_exact_mut(4) {
-            p.swap(0, 2);
-            p[3] = 255;
-        }
         Some(Shot { w: w as usize, h: h as usize, rgba })
     }
+}
+
+/// Draws into a fresh top-down 32-bit bitmap and hands back its pixels (BGRA turned into RGBA, opaque).
+fn with_bitmap(w: i32, h: i32, draw: impl FnOnce(HDC) -> bool) -> Option<Shot> {
+    let mut s = with_bitmap_raw(w, h, draw)?;
+    for p in s.rgba.chunks_exact_mut(4) {
+        p.swap(0, 2);
+        p[3] = 255;
+    }
+    Some(s)
+}
+
+/// Raw GDI BGRA pixels on screen in a physical-pixel rect (avoids full-frame R/B swap for capture-mem).
+pub fn grab_screen_bgra(r: RECT) -> Option<Shot> {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    with_bitmap_raw(w, h, |mem| unsafe {
+        let screen = GetDC(None);
+        let ok = BitBlt(mem, 0, 0, w, h, Some(screen), r.left, r.top, SRCCOPY | CAPTUREBLT).is_ok();
+        ReleaseDC(None, screen);
+        ok
+    })
 }
 
 /// What's on screen in a physical-pixel rect. Jarvis' overlays are left out (they're excluded from capture).
@@ -82,6 +99,20 @@ fn crop(s: &Shot, x: usize, y: usize, w: usize, h: usize) -> Shot {
         rgba.extend_from_slice(&s.rgba[(row * s.w + x) * 4..(row * s.w + x + w) * 4]);
     }
     Shot { w, h, rgba }
+}
+
+/// Raw BGRA pixels for a window's visible frame (falls back to screen grab if PrintWindow returns blank).
+pub fn grab_window_bgra(h: HWND) -> Option<(Shot, RECT)> {
+    let (wr, fr) = (window_rect_px(h), frame_px(h));
+    let full = with_bitmap_raw(wr.right - wr.left, wr.bottom - wr.top, |mem| unsafe { PrintWindow(h, mem, PRINT_WINDOW_FLAGS(2)).as_bool() });
+    if let Some(full) = full {
+        let s = crop(&full, (fr.left - wr.left).max(0) as usize, (fr.top - wr.top).max(0) as usize, (fr.right - fr.left) as usize, (fr.bottom - fr.top) as usize);
+        let blank = s.rgba.chunks_exact(4).all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0);
+        if s.w > 0 && s.h > 0 && !blank {
+            return Some((s, fr));
+        }
+    }
+    grab_screen_bgra(fr).map(|s| (s, fr))
 }
 
 /// A window's own pixels, as it draws them (even when it's covered), cut to its visible frame. Falls back to what's on
@@ -108,6 +139,23 @@ pub fn pixels_of(win: Option<&Win>) -> Option<(Shot, Rect)> {
             grab_screen(m.px).map(|s| (s, m.pt()))
         }
     }
+}
+
+/// Encodes a raw GDI BGRA picture into memory as JPEG in a single BGRA->RGB downsample pass (never enlarged).
+pub fn encode_jpeg_bgra(s: &Shot, max: Option<u32>, quality: u8) -> Result<(Vec<u8>, [u32; 2]), String> {
+    let long = s.w.max(s.h) as u32;
+    let (nw, nh) = match max {
+        Some(m) if long > m && m > 0 => {
+            let k = m as f64 / long as f64;
+            (((s.w as f64 * k).round() as u32).max(1), ((s.h as f64 * k).round() as u32).max(1))
+        }
+        _ => (s.w as u32, s.h as u32),
+    };
+    let rgb_bytes = crate::logic::downsample_bgra_to_rgb(&s.rgba, s.w, s.h, nw as usize, nh as usize);
+    let rgb = RgbImage::from_raw(nw, nh, rgb_bytes).ok_or("bad picture")?;
+    let mut buf = Vec::with_capacity(48 * 1024);
+    JpegEncoder::new_with_quality(&mut buf, quality).encode_image(&rgb).map_err(|e| e.to_string())?;
+    Ok((buf, [nw, nh]))
 }
 
 /// Encodes the picture into memory as JPEG in a single RGBA->RGB downsample pass (never enlarged).

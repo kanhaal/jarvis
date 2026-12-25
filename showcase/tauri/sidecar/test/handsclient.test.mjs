@@ -119,4 +119,43 @@ const writeFake = (name, body) => {
   client.dispose();
 }
 
+{ // Priority queue, coalesceKey, dispatch-time timeouts, and non-destructive queued abort.
+  const order = [];
+  const script = writeFake('prio.mjs', `
+    import { createInterface } from 'node:readline';
+    const rl = createInterface({ input: process.stdin });
+    rl.on('line', (line) => {
+      const m = JSON.parse(line);
+      const ms = m.cmd === 'block' ? 90 : m.cmd === 'ping' ? 10 : 5;
+      setTimeout(() => process.stdout.write(JSON.stringify({ id: m.id, result: { ok: true, cmd: m.cmd, tag: m.args[0] ?? '', pid: process.pid } }) + '\\n'), ms);
+    });
+  `);
+  let spawns = 0;
+  const client = createHandsClient({
+    bin: 'prio-hands',
+    daemonEnabled: true,
+    spawnFn: (_b, _a, opts) => { spawns++; return spawn(process.execPath, [script], opts); },
+    runOneShot: async () => { throw new Error('should not fall back'); },
+  });
+  const blockP = client.callJson(['block', '0'], { timeout: 500 }).then((r) => { order.push(`block:${r.tag}`); return r; });
+  const low1P = client.callJson(['cap', 'old'], { priority: 'low', coalesceKey: 'shot', timeout: 500 });
+  const low2P = client.callJson(['cap', 'new'], { priority: 'low', coalesceKey: 'shot', timeout: 500 }).then((r) => { order.push(`low:${r.tag}`); return r; });
+  const ac = new AbortController();
+  const abortP = client.call(['aborted', 'x'], { priority: 'normal', signal: ac.signal });
+  const highP = client.callJson(['fast', 'hi'], { priority: 'high', timeout: 40 }).then((r) => { order.push(`high:${r.tag}`); return r; });
+  ac.abort();
+
+  const [b, l1, l2, ab, h] = await Promise.all([blockP, low1P, low2P, abortP, highP]);
+  assert.equal(spawns, 1, 'queued abort and short queued timeout keep the daemon alive');
+  assert.equal(b.cmd, 'block');
+  assert.equal(l1.skipped, 'coalesced', 'superseded coalesced call resolves cleanly');
+  assert.equal(ab.err?.code, 'ABORT_ERR', 'aborted queued call reports ABORT_ERR');
+  assert.equal(h.cmd, 'fast', 'short-timeout queued high call succeeds once dispatched');
+  assert.equal(l2.tag, 'new', 'latest coalesced call runs');
+  assert.deepEqual(order, ['block:0', 'high:hi', 'low:new'], 'high priority jumps ahead of low priority');
+  assert.equal(h.pid, b.pid);
+  assert.equal(l2.pid, b.pid);
+  client.dispose();
+}
+
 console.log('handsclient tests: passed');

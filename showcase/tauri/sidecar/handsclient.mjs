@@ -11,24 +11,54 @@ export function createHandsClient({
   let child = null;
   let rl = null;
   let disabled = !daemonEnabled || !bin || bin.endsWith('.mjs');
+  let disposed = false;
   let nextId = 1;
+  let active = null;
   let activeOnLine = null;
   let stderrBuf = '';
   let everResponded = false;
-  const pending = new Map();
+  let restartTimer = null;
+  const queue = [];
+  const PRIO = { high: 0, normal: 1, low: 2 };
 
-  function failAll(reason) {
+  const abortErr = () => Object.assign(new Error('aborted'), { code: 'ABORT_ERR' });
+  const clearRestart = () => { if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; } };
+
+  function failQueue(reason) {
     const err = new Error(reason);
-    for (const [id, p] of pending) {
-      pending.delete(id);
-      clearTimeout(p.timer);
-      p.cleanup();
-      p.resolve({ err, stdout: '', stderr: stderrBuf });
+    while (queue.length) {
+      const item = queue.shift();
+      item.cleanup();
+      item.resolve({ err, stdout: '', stderr: stderrBuf });
     }
+  }
+
+  function failActive(reason) {
+    if (!active) return;
+    const entry = active;
+    active = null;
     activeOnLine = null;
+    clearTimeout(entry.timer);
+    entry.cleanup();
+    entry.resolve({ err: new Error(reason), stdout: '', stderr: stderrBuf });
+  }
+
+  function failAll(reason, includeQueue = true) {
+    failActive(reason);
+    if (includeQueue) failQueue(reason);
+  }
+
+  function schedulePump() {
+    if (disposed || disabled || active || !queue.length || restartTimer) return;
+    restartTimer = setTimeout(() => {
+      restartTimer = null;
+      pump();
+    }, 0);
+    restartTimer.unref?.();
   }
 
   function teardown() {
+    clearRestart();
     if (rl) { try { rl.close(); } catch {} rl = null; }
     if (child) {
       const c = child;
@@ -39,7 +69,7 @@ export function createHandsClient({
   }
 
   function ensureDaemon() {
-    if (disabled) return null;
+    if (disabled || disposed) return null;
     if (child && !child.killed && child.exitCode == null) return child;
     stderrBuf = '';
     everResponded = false;
@@ -61,17 +91,18 @@ export function createHandsClient({
         // Likely an older binary that doesn't know --daemon.
         disabled = true;
         teardown();
-        failAll('daemon unsupported');
+        failAll('daemon unsupported', true);
         return;
       }
-      const entry = pending.get(id);
-      if (!entry) return;
+      if (!active || active.id !== id) return;
       everResponded = true;
-      pending.delete(id);
+      const entry = active;
+      active = null;
+      activeOnLine = null;
       clearTimeout(entry.timer);
       entry.cleanup();
-      if (pending.size === 0) activeOnLine = null;
       entry.resolve({ err: null, stdout: JSON.stringify(msg.result ?? {}), stderr: '' });
+      pump();
     });
     let errLineBuf = '';
     c.stderr?.on('data', (chunk) => {
@@ -87,29 +118,108 @@ export function createHandsClient({
     });
     c.on('error', () => {
       if (child === c) {
-        if (!everResponded) disabled = true;
+        const wasReady = everResponded;
+        if (!wasReady) disabled = true;
         teardown();
-        failAll('daemon error');
+        failAll('daemon error', !wasReady || disposed || disabled);
+        if (wasReady && !disposed && !disabled && queue.length) schedulePump();
       }
     });
     c.on('close', (code) => {
       if (child === c) {
-        if (!everResponded && code !== 0) disabled = true;
+        const wasReady = everResponded;
+        if (!wasReady && code !== 0) disabled = true;
         child = null;
         if (rl) { try { rl.close(); } catch {} rl = null; }
-        failAll(`daemon exited (${code ?? '?'})`);
+        failAll(`daemon exited (${code ?? '?'})`, !wasReady || disposed || disabled);
+        if (wasReady && !disposed && !disabled && queue.length) schedulePump();
       }
     });
     return c;
   }
 
-  function callDaemon(args, { timeout = 120_000, onLine, signal } = {}) {
+  function pump() {
+    if (active || disabled || disposed || !queue.length) return;
     const c = ensureDaemon();
-    if (!c) return null;
-    if (signal?.aborted) {
-      return Promise.resolve({ err: Object.assign(new Error('aborted'), { code: 'ABORT_ERR' }), stdout: '', stderr: '' });
+    if (!c) {
+      failQueue('daemon unsupported');
+      return;
+    }
+    const item = queue.shift();
+    item.cleanup();
+    if (item.opts?.signal?.aborted) {
+      item.resolve({ err: abortErr(), stdout: '', stderr: '' });
+      pump();
+      return;
     }
     const id = nextId++;
+    const timeout = item.opts?.timeout ?? 120_000;
+    const onLine = item.opts?.onLine ?? null;
+    const signal = item.opts?.signal;
+    const onAbort = () => {
+      if (active?.id !== id) return;
+      const wasReady = everResponded;
+      const entry = active;
+      active = null;
+      activeOnLine = null;
+      clearTimeout(entry.timer);
+      entry.cleanup();
+      // Kill active daemon so an in-flight blocking UI action stops immediately.
+      teardown();
+      entry.resolve({ err: abortErr(), stdout: '', stderr: '' });
+      if (wasReady && !disposed && !disabled && queue.length) schedulePump();
+      else if (!wasReady || disposed || disabled) failQueue('aborted');
+    };
+    const cleanup = () => signal?.removeEventListener('abort', onAbort);
+    const timer = setTimeout(() => {
+      if (active?.id !== id) return;
+      const wasReady = everResponded;
+      const entry = active;
+      active = null;
+      activeOnLine = null;
+      entry.cleanup();
+      teardown();
+      entry.resolve({ err: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }), stdout: '', stderr: stderrBuf });
+      if (wasReady && !disposed && !disabled && queue.length) schedulePump();
+      else if (!wasReady || disposed || disabled) failQueue('timed out');
+    }, timeout);
+    timer.unref?.();
+    activeOnLine = onLine;
+    active = { id, timer, cleanup, resolve: item.resolve };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      c.stdin.write(`${JSON.stringify({ id, cmd: item.args[0], args: item.args.slice(1) })}\n`);
+    } catch (e) {
+      if (active?.id === id) {
+        active = null;
+        activeOnLine = null;
+        clearTimeout(timer);
+        cleanup();
+      }
+      const wasReady = everResponded;
+      teardown();
+      item.resolve({ err: e, stdout: '', stderr: stderrBuf });
+      if (wasReady && !disposed && !disabled && queue.length) schedulePump();
+      else if (!wasReady || disposed || disabled) failQueue(e?.message || 'daemon write failed');
+    }
+  }
+
+  function callDaemon(args, opts = {}) {
+    if (opts?.signal?.aborted) {
+      return Promise.resolve({ err: abortErr(), stdout: '', stderr: '' });
+    }
+    if (disabled || disposed) return null;
+    const priority = PRIO[opts.priority] ?? PRIO.normal;
+    const coalesceKey = opts.coalesceKey || null;
+    if (coalesceKey) {
+      for (let i = queue.length - 1; i >= 0; i--) {
+        if (queue[i].coalesceKey === coalesceKey) {
+          const [old] = queue.splice(i, 1);
+          old.cleanup();
+          old.resolve({ err: null, stdout: '{"ok":true,"skipped":"coalesced"}', stderr: '' });
+        }
+      }
+    }
     return new Promise((resolve) => {
       let settled = false;
       const done = (res) => {
@@ -117,51 +227,39 @@ export function createHandsClient({
         settled = true;
         resolve(res);
       };
-      const onAbort = () => {
-        if (!pending.has(id)) return;
-        pending.delete(id);
-        clearTimeout(timer);
-        // Kill active daemon so an in-flight blocking UI action stops immediately.
-        teardown();
-        failAll('aborted');
-        done({ err: Object.assign(new Error('aborted'), { code: 'ABORT_ERR' }), stdout: '', stderr: '' });
-      };
-      const cleanup = () => signal?.removeEventListener('abort', onAbort);
-      const timer = setTimeout(() => {
-        if (!pending.has(id)) return;
-        pending.delete(id);
-        cleanup();
-        teardown();
-        failAll('timed out');
-        done({ err: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }), stdout: '', stderr: stderrBuf });
-      }, timeout);
-      if (onLine) activeOnLine = onLine;
-      signal?.addEventListener('abort', onAbort, { once: true });
-      pending.set(id, { resolve: done, timer, cleanup });
-      try {
-        c.stdin.write(`${JSON.stringify({ id, cmd: args[0], args: args.slice(1) })}\n`);
-      } catch (e) {
-        pending.delete(id);
-        clearTimeout(timer);
-        cleanup();
-        teardown();
-        done({ err: e, stdout: '', stderr: stderrBuf });
+      const item = { args, opts, priority, coalesceKey, resolve: done, cleanup: () => {} };
+      if (opts?.signal) {
+        const onQueuedAbort = () => {
+          const idx = queue.indexOf(item);
+          if (idx < 0) return;
+          queue.splice(idx, 1);
+          item.cleanup();
+          item.resolve({ err: abortErr(), stdout: '', stderr: '' });
+        };
+        item.cleanup = () => opts.signal.removeEventListener('abort', onQueuedAbort);
+        opts.signal.addEventListener('abort', onQueuedAbort, { once: true });
       }
+      let insertAt = queue.length;
+      while (insertAt > 0 && queue[insertAt - 1].priority > priority) insertAt--;
+      queue.splice(insertAt, 0, item);
+      pump();
     });
   }
 
   async function call(args, opts = {}) {
-    if (!disabled) {
+    if (!disabled && !disposed) {
       const res = await callDaemon(args, opts);
       if (res && !res.err) return res;
       if (opts?.signal?.aborted) return res;
       // Older binaries print {"ok":false,"error":"unknown command --daemon"} and exit.
       if (!everResponded && (disabled || /daemon unsupported|unknown command/i.test(res?.stdout || res?.err?.message || ''))) {
         disabled = true;
+        failQueue('daemon unsupported');
         return runOneShot(args, opts);
       }
       if (res && /daemon exited|daemon error/i.test(res.err?.message || '') && !everResponded) {
         disabled = true;
+        failQueue('daemon unsupported');
         return runOneShot(args, opts);
       }
       if (res) return res;
@@ -177,9 +275,16 @@ export function createHandsClient({
   }
 
   function warm() {
-    if (disabled || (child && !child.killed && child.exitCode == null)) return false;
+    if (disabled || disposed) return false;
+    const hadChild = !!child && !child.killed && child.exitCode == null;
+    if (hadChild && everResponded) return false;
     try {
-      return !!ensureDaemon();
+      const c = ensureDaemon();
+      if (!c) return false;
+      if (!everResponded && !active && !queue.length) {
+        call(['ping'], { timeout: 5000, priority: 'low' }).catch(() => {});
+      }
+      return true;
     } catch {
       return false;
     }
@@ -189,10 +294,11 @@ export function createHandsClient({
     call,
     callJson,
     warm,
-    get usingDaemon() { return !disabled && !!child; },
+    get usingDaemon() { return !disabled && !disposed && !!child; },
     dispose() {
+      disposed = true;
       teardown();
-      failAll('disposed');
+      failAll('disposed', true);
     },
   };
 }

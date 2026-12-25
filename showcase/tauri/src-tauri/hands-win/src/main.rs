@@ -128,6 +128,7 @@ fn dispatch(cmd: &str, args: &[String]) -> Value {
     let arg = |i: usize| args.get(i).map(String::as_str);
     let err = |msg: &str| json!({ "ok": false, "error": msg });
     match cmd {
+        "ping" => json!({ "ok": true }),
         "trusted" | "guide" | "screencheck" => json!({ "ok": false, "unsupported": true, "error": "Not needed on Windows." }),
         "windows" => {
             let front = win::front_pid();
@@ -202,7 +203,7 @@ fn dispatch(cmd: &str, args: &[String]) -> Value {
             }
             let (shot, mut o) = if target == "screen" {
                 let m = win::primary();
-                let Some(s) = capture::grab_screen(m.px) else { return err("Screen capture failed.") };
+                let Some(s) = capture::grab_screen_bgra(m.px) else { return err("Screen capture failed.") };
                 let mut obj = json!({ "ok": true, "what": "screen", "mime": "image/jpeg", "bounds": m.pt().ints() });
                 if let Some(f) = &front_win {
                     let title = if win::front_pid() == Some(f.pid) { win::front_title() } else { f.title.clone() };
@@ -211,10 +212,10 @@ fn dispatch(cmd: &str, args: &[String]) -> Value {
                 (s, obj)
             } else {
                 let Some(w) = resolve(target) else { return err(&no_window(target)) };
-                let Some((s, _)) = capture::grab_window(win::hwnd(w.id)) else { return err("Window capture failed.") };
+                let Some((s, _)) = capture::grab_window_bgra(win::hwnd(w.id)) else { return err("Window capture failed.") };
                 (s, json!({ "ok": true, "mime": "image/jpeg", "window": win_info(&w) }))
             };
-            let sig = logic::frame_signature(&shot.rgba, shot.w, shot.h);
+            let sig = logic::frame_signature_bgra(&shot.rgba, shot.w, shot.h);
             let sig_b64 = logic::base64_encode(&sig);
             if let Some(prev) = prev_sig {
                 if logic::signature_diff(&prev, &sig) < 0.025 {
@@ -225,7 +226,7 @@ fn dispatch(cmd: &str, args: &[String]) -> Value {
                     return u;
                 }
             }
-            match capture::encode_jpeg(&shot, max, quality) {
+            match capture::encode_jpeg_bgra(&shot, max, quality) {
                 Ok((buf, px)) => {
                     o["pixels"] = json!(px);
                     o["data"] = json!(logic::base64_encode(&buf));

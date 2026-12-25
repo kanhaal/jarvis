@@ -887,6 +887,20 @@ pub fn self_test() -> Vec<(&'static str, bool)> {
                 && fast_vk("delete").is_none()
                 && fast_vk("enter").is_none()
         }),
+        ("BGRA signature and downsample match RGBA equivalents", {
+            let rgba: Vec<u8> = (0..(16 * 16)).flat_map(|i| {
+                let r = ((i * 37) & 0xFF) as u8;
+                let g = ((i * 73) & 0xFF) as u8;
+                let b = ((i * 19) & 0xFF) as u8;
+                [r, g, b, 255]
+            }).collect();
+            let bgra: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+            frame_signature_bgra(&bgra, 16, 16) == frame_signature(&rgba, 16, 16)
+                && downsample_bgra_to_rgb(&bgra, 16, 16, 16, 16) == downsample_rgba_to_rgb(&rgba, 16, 16, 16, 16)
+                && downsample_bgra_to_rgb(&bgra, 16, 16, 8, 8) == downsample_rgba_to_rgb(&rgba, 16, 16, 8, 8)
+                && downsample_bgra_to_rgb(&[], 0, 0, 1, 1).is_empty()
+                && frame_signature_bgra(&[], 0, 0).is_empty()
+        }),
     ]
 }
 
@@ -1007,6 +1021,36 @@ pub fn fast_vk(name: &str) -> Option<u16> {
     }
 }
 
+/// Single-pass BGRA downsample directly into RGB bytes (avoids swapping R/B across full-res capture).
+pub fn downsample_bgra_to_rgb(bgra: &[u8], w: usize, h: usize, nw: usize, nh: usize) -> Vec<u8> {
+    if w == 0 || h == 0 || nw == 0 || nh == 0 || bgra.len() < w.saturating_mul(h).saturating_mul(4) {
+        return Vec::new();
+    }
+    let mut rgb = Vec::with_capacity(nw.saturating_mul(nh).saturating_mul(3));
+    if nw == w && nh == h {
+        for p in bgra[..w * h * 4].chunks_exact(4) {
+            rgb.push(p[2]);
+            rgb.push(p[1]);
+            rgb.push(p[0]);
+        }
+        return rgb;
+    }
+    let x_step = (w as u64 * 65536) / nw as u64;
+    let y_step = (h as u64 * 65536) / nh as u64;
+    for dy in 0..nh {
+        let sy = (((dy as u64 * y_step) + y_step / 2) >> 16) as usize;
+        let row = sy.min(h - 1) * w;
+        for dx in 0..nw {
+            let sx = (((dx as u64 * x_step) + x_step / 2) >> 16) as usize;
+            let i = (row + sx.min(w - 1)) * 4;
+            rgb.push(bgra[i + 2]);
+            rgb.push(bgra[i + 1]);
+            rgb.push(bgra[i]);
+        }
+    }
+    rgb
+}
+
 /// Fast 8x8 luminance signature (64 bytes) sampled evenly across an RGBA frame for delta-gating.
 pub fn frame_signature(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
     if w == 0 || h == 0 || rgba.len() < w.saturating_mul(h).saturating_mul(4) {
@@ -1021,6 +1065,29 @@ pub fn frame_signature(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
             let x = x.min(w - 1);
             let i = (y * w + x) * 4;
             let luma = (rgba[i] as u32 * 299 + rgba[i + 1] as u32 * 587 + rgba[i + 2] as u32 * 114) / 1000;
+            sig.push(luma as u8);
+        }
+    }
+    sig
+}
+
+/// Fast 8x8 luminance signature (64 bytes) sampled directly from raw GDI BGRA pixels (no full-frame swap).
+pub fn frame_signature_bgra(bgra: &[u8], w: usize, h: usize) -> Vec<u8> {
+    if w == 0 || h == 0 || bgra.len() < w.saturating_mul(h).saturating_mul(4) {
+        return Vec::new();
+    }
+    let mut sig = Vec::with_capacity(64);
+    for gy in 0..8 {
+        let y = (gy * h + h / 2) / 8;
+        let y = y.min(h - 1);
+        for gx in 0..8 {
+            let x = (gx * w + w / 2) / 8;
+            let x = x.min(w - 1);
+            let i = (y * w + x) * 4;
+            let b = bgra[i] as u32;
+            let g = bgra[i + 1] as u32;
+            let r = bgra[i + 2] as u32;
+            let luma = (r * 299 + g * 587 + b * 114) / 1000;
             sig.push(luma as u8);
         }
     }

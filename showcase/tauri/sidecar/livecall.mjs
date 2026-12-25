@@ -64,13 +64,14 @@ const silenceFor = (data) => {
 export function createLiveCall({
   makeBrain, fallbackBrain = null, ui, send, ask, toClassic, anim = () => null, hangUpHint = '', newTurn = () => {},
   log = () => {}, inkStarted = () => {}, onEnd = () => {}, onTurn = () => {}, onPartial = () => {}, onOpen = () => {}, onClose = () => {},
-  onFallback = () => {}, onConnecting = () => {}, liveVision = false, preCapture = false, fastAudio = false,
+  onFallback = () => {}, onConnecting = () => {}, liveVision = false, preCapture = false, fastAudio = false, bargePreRoll = false,
   holdMs = DRAW_HOLD_MS, cutIn = CUT_IN, echoGate = false, echoTailMs = 350, now = Date.now,
 }) {
   let brain = null, call = 0, capturing = false, opening = false;
-  let ready = false, usedFallback = false, pending = [], prePcm = []; // ready: the call is up; pending: crops; prePcm: buffered mic frames while connecting
+  let ready = false, usedFallback = false, pending = [], prePcm = [], loudFrames = []; // ready: the call is up; pending: crops; prePcm: buffered mic frames while connecting; loudFrames: barge-in onset
   const preCapOn = () => (typeof preCapture === 'function' ? !!preCapture() : !!preCapture);
   const fastAudOn = () => (typeof fastAudio === 'function' ? !!fastAudio() : !!fastAudio);
+  const preRollOn = () => (typeof bargePreRoll === 'function' ? !!bargePreRoll() : !!bargePreRoll);
   let turn = null; // her reply on screen: { shown, speech }
   let request; // the request their turn started (newTurn's), for the log
   let speechId = null; // the reply audio playing now
@@ -114,7 +115,7 @@ export function createLiveCall({
   const closed = () => {
     flushDraws();
     const wasReady = ready;
-    ready = false; pending = []; prePcm = [];
+    ready = false; pending = []; prePcm = []; loudFrames = [];
     capture(false);
     ui({ kind: 'speech', stop: true });
     endTurn();
@@ -170,6 +171,7 @@ export function createLiveCall({
         ui({ kind: 'speech', stop: true });
         speechId = null;
         playEnd = 0;
+        loudFrames = [];
         endTurn();
         return;
       case 'caption':
@@ -230,7 +232,7 @@ export function createLiveCall({
   }
 
   // A call still being made: dropped before it opens (whatever it makes is stopped), and its crops with it.
-  const dropOpening = () => { opening = false; call++; pending = []; prePcm = []; capture(false); ui({ kind: 'live', state: 'closed' }); };
+  const dropOpening = () => { opening = false; call++; pending = []; prePcm = []; loudFrames = []; capture(false); ui({ kind: 'live', state: 'closed' }); };
 
   // What each call heard, for the log (no words, only counts and levels): mic seconds and level, Gemini's turns,
   // how many characters it transcribed from him, and how many chunks of her voice came back.
@@ -310,19 +312,34 @@ export function createLiveCall({
       const { rms, ms } = frameLevel(data);
       stats.ms += ms; stats.sq += rms * rms * ms; stats.peak = Math.max(stats.peak, rms);
       if (echoGate && speaking()) {
-        loudMs = rms >= cutIn.rms ? loudMs + ms : 0;
-        if (loudMs >= cutIn.holdMs) {
-          // Sustained barge-in over the speakers: stop Jarvis, open the gate, and forward this frame.
+        if (rms >= cutIn.rms) {
+          loudMs += ms;
+          if (loudMs >= cutIn.holdMs) {
+            // Sustained barge-in over the speakers: stop Jarvis, open the gate, flush onset syllables, and forward this frame.
+            loudMs = 0;
+            if (speechId) { cutId = speechId; speechId = null; }
+            playEnd = 0;
+            ui({ kind: 'speech', stop: true });
+            if (preRollOn()) {
+              for (const f of loudFrames.splice(0)) brain.pushAudio(f);
+            } else {
+              loudFrames = [];
+            }
+            brain.pushAudio(data);
+            return;
+          }
+          if (preRollOn()) {
+            loudFrames.push(data);
+            if (loudFrames.length > 8) loudFrames.shift();
+          }
+        } else {
           loudMs = 0;
-          if (speechId) { cutId = speechId; speechId = null; }
-          playEnd = 0;
-          ui({ kind: 'speech', stop: true });
-          brain.pushAudio(data);
-          return;
+          loudFrames = [];
         }
         brain.pushAudio(silenceFor(data));
         return;
       }
+      loudFrames = [];
       brain.pushAudio(data);
       if (!speechId) { loudMs = 0; return; }
       loudMs = rms >= cutIn.rms ? loudMs + ms : 0;

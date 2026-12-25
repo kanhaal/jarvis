@@ -276,6 +276,12 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   // look gives the same again.
   const beforeRunning = (msg) => Object.assign(new Error(msg), { ranNothing: true });
   async function shotPoint(x, y) {
+    if (liveVision() && (!lastShot || lastShot.turn !== turn || lastShot.used)) {
+      const cached = liveFrame(2500);
+      if (cached?.pixels && cached?.bounds && (!lastShot?.used || (cached.at ?? 0) > (lastShot.usedAt ?? 0))) {
+        syncLiveShot(cached);
+      }
+    }
     const problem = shotProblem(lastShot, turn);
     if (problem) throw lastShot?.unmapped ? new Error(problem) : beforeRunning(problem);
     if (lastShot.win != null) {
@@ -284,6 +290,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     }
     return toScreen(lastShot, x, y);
   }
+  const callHands = (args, opts) => (handsClient ? handsClient.call(args, opts) : runHands(args, opts));
   // The control that read_window listed at this id, wherever it is now.
   async function liveControls(spec) {
     // Only the controls: the page's text isn't needed to re-find ids.
@@ -312,7 +319,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       else if (ev.ev === 'step' && Array.isArray(ev.bounds) && ev.bounds.length === 4 && ev.bounds.every(Number.isFinite)) ui({ kind: 'hands', step: { bounds: ev.bounds } });
     } : undefined;
     let r;
-    try { r = await (handsClient ? handsClient.call(args, { timeout: 120_000, onLine }) : runHands(args, { timeout: 120_000, onLine })); } finally { if (acting) ui({ kind: 'hands', on: false }); }
+    try { r = await callHands(args, { timeout: 120_000, onLine, priority: acting ? 'high' : 'normal' }); } finally { if (acting) ui({ kind: 'hands', on: false }); }
     let res;
     try { res = JSON.parse(r.stdout.trim().split('\n').pop() || '{}'); } catch { throw new Error(`hands helper failed: ${r.stderr.trim().slice(0, 200) || 'no output'}`); }
     if (res.ok === false && !res.cancelled) {
@@ -492,7 +499,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   // Its rect and app too, so a click can be told to be in it.
   const frontWin = async () => {
     if (!HANDS) return null;
-    const r = await runHands(['locate', 'front'], { timeout: 900 });
+    const r = await callHands(['locate', 'front'], { timeout: 900, priority: 'low' });
     try { const w = JSON.parse(r.stdout.trim().split('\n').pop() || '{}').window; return w ? { key: `${w.id}|${(w.bounds ?? []).map((v) => Math.round(v / 4)).join(',')}`, rect: w.bounds ?? null, app: w.app ?? '' } : null; } catch { return null; }
   };
   const frontKey = async () => (await frontWin())?.key ?? '';
@@ -501,7 +508,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   const pageOf = ({ url, title } = {}) => (url ? String(url).replace(/#.*$/, '') : String(title ?? '').replace(/^\(\d+\)\s*/, '').replace(/\s+[—–-]\s+Edited$/i, '').trim());
   const frontPage = async () => {
     if (!HANDS) return '';
-    const r = await runHands(['front'], { timeout: 900 });
+    const r = await callHands(['front'], { timeout: 900, priority: 'low' });
     try { return pageOf(JSON.parse(r.stdout.trim().split('\n').pop() || '{}')); } catch { return ''; }
   };
   // The screen under the drawing changed: all of it fades (cards too), and the model is told nothing is there.
@@ -704,7 +711,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           : src.id != null ? [{ do: 'click', id: m.at.live }, { do: 'type', text: m.text }]
             : [{ do: 'click_at', x: m.at.rect[0] + m.at.rect[2] / 2, y: m.at.rect[1] + m.at.rect[3] / 2, global: true }, { do: 'type', text: m.text }];
         await runAct({ steps, ...app });
-        if (lastShot) lastShot.used = true;
+        if (lastShot) { lastShot.used = true; lastShot.usedAt = Date.now(); }
       }
     }
   }
@@ -788,7 +795,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
         notes.push(`Beat ${n}: ${r === 'timeout' ? `no ${w} within ${w === 'click' ? 2 : 1} minute${w === 'click' ? 's' : ''}, so I stopped there` : `${userName} ${r}`}.`);
         if (r === 'timeout') break;
         // They clicked: the screen has changed under the old screenshot.
-        if (lastShot) lastShot.used = true;
+        if (lastShot) { lastShot.used = true; lastShot.usedAt = Date.now(); }
         await new Promise((res) => setTimeout(res, 350));
       }
     } finally { ink.active--; }
@@ -960,7 +967,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
             }
           } finally {
             try { onActBusy(false); } catch {}
-            if (lastShot && mapped.some((s) => s.do !== 'wait')) lastShot.used = true;
+            if (lastShot && mapped.some((s) => s.do !== 'wait')) { lastShot.used = true; lastShot.usedAt = Date.now(); }
             if (mapped.some((s) => CHANGING.has(s.do))) { try { onScreenAction(); } catch {} }
           }
           if (res?.userOverride) return 'Stopped because you moved the mouse.';
@@ -1104,7 +1111,7 @@ A drawing stays until the user clears it or the window changes; your next drawin
         // Not installed: say so plainly, so the model doesn't go hunting for it with scripts (which need a yes each).
         if (r.err && /Unable to find application/i.test(r.stderr)) throw new Error(`There's no app called "${inApp.length ? app : t}" on ${THIS_COMPUTER} (not installed, or it has another name). Don't look for it another way; tell ${userName} and carry on with the rest.`);
         if (r.err) throw new Error(r.stderr.trim() || `Couldn't open ${t}.`);
-        if (lastShot) lastShot.used = true;
+        if (lastShot) { lastShot.used = true; lastShot.usedAt = Date.now(); }
         return `Opened ${t}${inApp.length ? ` in ${app}` : ''}.`;
       },
     },
@@ -1283,13 +1290,13 @@ A drawing stays until the user clears it or the window changes; your next drawin
   // What's in front, for the live state. Quick and never fails: '' if the helper is missing, slow or denied.
   async function whereNow() {
     if (!HANDS) return '';
-    const r = await runHands(['front'], { timeout: 900 });
+    const r = await callHands(['front'], { timeout: 900, priority: 'low' });
     try { return frontLine(JSON.parse(r.stdout.trim().split('\n').pop() || '{}'), userName); } catch { return ''; }
   }
   // The window in front as data ({ app, title, url }), for focus mode; null if the helper is missing or slow.
   async function frontNow() {
     if (!HANDS) return null;
-    const r = await runHands(['front'], { timeout: 900 }).catch(() => null);
+    const r = await callHands(['front'], { timeout: 900, priority: 'low' }).catch(() => null);
     try { const f = JSON.parse(r?.stdout.trim().split('\n').pop() || '{}'); return f.app ? f : null; } catch { return null; }
   }
   // The front window's bounds ([x, y, w, h], screen points) for game mode, or null (no helper, no permission, too slow).
@@ -1299,11 +1306,11 @@ A drawing stays until the user clears it or the window changes; your next drawin
     const b = r?.window?.bounds;
     return Array.isArray(b) && b.length === 4 && b.every(Number.isFinite) ? b : null;
   }
-  function syncLiveShot({ pixels, bounds } = {}) {
+  function syncLiveShot({ pixels, bounds, at } = {}) {
     if (!Array.isArray(pixels) || pixels.length !== 2 || !Array.isArray(bounds) || bounds.length !== 4) return false;
     const scale = pointScale();
     if (!shotFits(bounds, ...pixels)) return false;
-    lastShot = { ...shotMap(bounds, ...pixels, scale), bounds, win: null, turn };
+    lastShot = { ...shotMap(bounds, ...pixels, scale), bounds, win: null, turn, live: true, at: at ?? Date.now() };
     return true;
   }
   return { tools, hands, whereNow, frontNow, frontBounds, ink: inkEvents, nextTurn: () => ++turn, syncLiveShot };

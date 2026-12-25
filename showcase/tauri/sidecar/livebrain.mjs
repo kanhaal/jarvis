@@ -19,7 +19,7 @@ export const LIVE_GUIDANCE = `You're in a live voice call: everything you say is
 
 const VISION_GUIDANCE = `\nLive screen vision is active: you receive a continuous 1 FPS view of their desktop. Act directly with act_in_app or answer what you see without calling take_screenshot first unless tiny text requires a higher-resolution crop.`;
 const DUPLEX_GUIDANCE = `\nFull-duplex mode is active: start clear actions right away even before the user finishes speaking, keep spoken acknowledgements ultra-brief (a few words), and adapt instantly if they redirect you mid-task.`;
-const SKYDIVE_GUIDANCE = `\nSpeed mode is active: for clear desktop, system, media, scroll, or open commands, call the tool IMMEDIATELY with zero pre-tool spoken filler, then confirm in 1 to 4 words.`;
+const SKYDIVE_GUIDANCE = `\nSpeed mode is active: for desktop, system, media, scroll, shortcut, or open commands, call the tool IMMEDIATELY with ZERO pre-tool spoken filler (do NOT say "On it" or "One sec" first), then confirm in 1 to 4 words. Only speak a short beat before genuinely slow web searches, shell commands, or background agents.`;
 
 const compactDesc = (desc) => {
   const s = String(desc ?? '');
@@ -65,16 +65,17 @@ export const langLine = (code) => {
  */
 export function createLiveBrain({
   emit, tools, system, slow = SLOW_TOOLS, speechLang = 'auto',
-  duplex = false, liveVision = false, fastActions = false, thinkingLevel, duplexTransport, ...liveOpts
+  duplex = false, liveVision = false, fastActions = false, dedupeTool = null, thinkingLevel, duplexTransport, ...liveOpts
 }) {
-  const running = new Map(); // call id → AbortController
+  const running = new Map(); // call id → { ac, name }
   const held = []; // agent news waiting for a quiet moment
+  const liveSlow = fastActions ? new Set([...slow].filter((n) => !['system_control', 'media_control', 'list_windows'].includes(n))) : slow;
   const quiet = () => live.state === 'listening' && !running.size;
   const flush = () => { while (held.length && quiet()) live.pushNote(held.shift()); };
   const buildSystem = () => `${val(system) ?? ''}\n\n${LIVE_GUIDANCE}${liveVision ? VISION_GUIDANCE : ''}${duplex ? DUPLEX_GUIDANCE : ''}${fastActions ? SKYDIVE_GUIDANCE : ''}${langLine(val(speechLang))}`;
   const onLiveEvent = (e) => {
     if (e.type === 'toolCall') return batch(e.calls);
-    if (e.type === 'toolCancel') return e.ids.forEach((id) => running.get(id)?.abort());
+    if (e.type === 'toolCancel') return e.ids.forEach((id) => running.get(id)?.ac.abort());
     emit(e);
     if (e.type === 'state') flush();
   };
@@ -91,7 +92,7 @@ export function createLiveBrain({
         ...liveOpts,
         thinkingLevel: liveThinkingOf({ liveThinking: thinkingLevel }, false),
         systemInstruction: buildSystem,
-        tools: () => liveDeclarations(val(tools), slow, { compact: !!fastActions }),
+        tools: () => liveDeclarations(val(tools), liveSlow, { compact: !!fastActions }),
         emit: onLiveEvent,
       });
 
@@ -100,7 +101,7 @@ export function createLiveBrain({
   // separately, so a slow one never holds back what Gemini is waiting on. toolEnd fires as the answer goes out. A
   // cancelled call is dropped at once (its tool may ignore the abort) and gets no answer.
   function batch(calls) {
-    for (const group of [calls.filter((c) => !slow.has(c.name)), calls.filter((c) => slow.has(c.name))]) if (group.length) answer(group);
+    for (const group of [calls.filter((c) => !liveSlow.has(c.name)), calls.filter((c) => liveSlow.has(c.name))]) if (group.length) answer(group);
   }
   async function answer(group) {
     const done = (await Promise.all(group.map(run))).filter(Boolean);
@@ -111,8 +112,14 @@ export function createLiveBrain({
 
   async function run({ id, name, args }) {
     const ac = new AbortController();
-    running.set(id, ac);
+    running.set(id, { ac, name });
     emit({ type: 'tool', id, name, args });
+    const hit = dedupeTool?.(name, args);
+    if (hit) {
+      running.delete(id);
+      flush();
+      return { id, name, ok: true, response: { output: `Already done locally (${hit.label}). Confirm briefly in 1 to 3 words.` } };
+    }
     const cancelled = new Promise((res) => ac.signal.addEventListener('abort', () => {
       running.delete(id);
       flush();
@@ -146,9 +153,9 @@ export function createLiveBrain({
     const entries = [...running.entries()];
     running.clear();
     const responses = [];
-    for (const [id, ac] of entries) {
+    for (const [id, { ac, name }] of entries) {
       ac.abort();
-      if (duplex) responses.push({ id, name: 'tool', response: { error: reason } });
+      if (duplex) responses.push({ id, name, response: { error: reason } });
     }
     if (responses.length) live.respond(responses);
     flush();
@@ -164,7 +171,7 @@ export function createLiveBrain({
       held.length = 0;
       const controllers = [...running.values()];
       running.clear();
-      for (const ac of controllers) ac.abort();
+      for (const { ac } of controllers) ac.abort();
     },
     cancelActiveTools,
     /** True when nothing is going on in the call: she isn't talking or thinking and no tool is running. */

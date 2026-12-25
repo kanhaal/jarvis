@@ -1022,7 +1022,8 @@ export function isSensitiveScreenWindow({ app = '', exe = '', title = '' } = {})
 export const FAST_SAFE_SHORTCUTS = new Set([
   'ctrl+t', 'cmd+t', 'ctrl+tab', 'ctrl+shift+tab', 'ctrl+shift+t', 'cmd+shift+t',
   'ctrl+r', 'cmd+r', 'alt+left', 'cmd+[', 'alt+right', 'cmd+]',
-  'ctrl+=', 'cmd+=', 'ctrl+-', 'cmd+-', 'f11', 'ctrl+cmd+f',
+  'ctrl+=', 'cmd+=', 'ctrl+-', 'cmd+-', 'ctrl+0', 'cmd+0', 'f11', 'ctrl+cmd+f',
+  'ctrl+f', 'cmd+f', 'ctrl+l', 'cmd+l', 'win+d',
   'alt+tab', 'cmd+tab', 'home', 'end', 'f', 'c',
 ]);
 

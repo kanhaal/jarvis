@@ -102,4 +102,65 @@ for (const bad of [
   fp.clear();
 }
 
+// Extra safe navigation shortcuts (allowActions-gated, show desktop on Windows only).
+{
+  assert.equal(matchFastIntent('find on page', { platform: 'win32', allowActions: false }), null);
+  assert.equal(matchFastIntent('find on page', { platform: 'win32', allowActions: true })?.key, 'ctrl+f');
+  assert.equal(matchFastIntent('focus address bar', { platform: 'darwin', allowActions: true })?.key, 'cmd+l');
+  assert.equal(matchFastIntent('reset zoom', { platform: 'win32', allowActions: true })?.key, 'ctrl+0');
+  assert.equal(matchFastIntent('show desktop', { platform: 'win32', allowActions: true })?.key, 'win+d');
+  assert.equal(matchFastIntent('show desktop', { platform: 'darwin', allowActions: true }), null);
+}
+
+// Per-turn consumeToolCall dedupe ledger across all 4 tool families.
+{
+  let t = 1000;
+  let shouldFail = false;
+  const fp = createFastPath({
+    platform: 'win32',
+    allowActions: () => true,
+    now: () => t,
+    execute: async () => !shouldFail,
+  });
+
+  fp.newTurn();
+  assert.equal(fp.feedPartial('mute'), true);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(fp.consumeToolCall('system_control', { action: 'volume_up' }), null, 'non-matching action returns null');
+  assert.equal(fp.consumeToolCall('system_control', { action: 'volume_mute' })?.key, 'vol:mute');
+  assert.equal(fp.consumeToolCall('system_control', { action: 'volume_mute' }), null, 'consumed only once');
+
+  fp.newTurn();
+  assert.equal(fp.feedPartial('new tab'), true);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(fp.consumeToolCall('media_control', { action: 'browser_new_tab' })?.key, 'ctrl+t');
+
+  fp.newTurn();
+  assert.equal(fp.feedPartial('scroll down'), true);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(fp.consumeToolCall('act_in_app', { steps: [{ do: 'scroll', direction: 'up' }] }), null);
+  assert.equal(fp.consumeToolCall('act_in_app', { steps: [{ do: 'scroll', direction: 'down' }] })?.key, 'scroll:down');
+
+  fp.newTurn();
+  assert.equal(fp.feedPartial('open youtube'), true);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(fp.consumeToolCall('open', { target: 'https://www.youtube.com' })?.key, 'site:youtube');
+
+  fp.newTurn();
+  shouldFail = true;
+  assert.equal(fp.feedPartial('volume up'), true);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(fp.consumeToolCall('system_control', { action: 'volume_up' }), null, 'failed fast-path allows fallback');
+
+  shouldFail = false;
+  fp.newTurn();
+  assert.equal(fp.feedPartial('pause music'), true);
+  await new Promise((r) => setTimeout(r, 5));
+  t += 5000;
+  assert.equal(fp.consumeToolCall('media_control', { action: 'play_pause' }), null, 'expired entry ignored');
+  fp.newTurn();
+  assert.equal(fp.consumeToolCall('media_control', { action: 'play_pause' }), null, 'cleared on newTurn');
+  fp.clear();
+}
+
 console.log('fastpath tests: passed');

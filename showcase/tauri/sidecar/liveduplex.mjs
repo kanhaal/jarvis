@@ -90,6 +90,8 @@ export function createLiveDuplex({
   let keepaliveTimer = null;
   let lastAudioSentAt = 0;
   let lastVideoSentAt = 0;
+  let pendingVideo = null;
+  let videoTimer = null;
   let turn = 0;
   let audioOut = false;
   let userTurn = true;
@@ -101,6 +103,7 @@ export function createLiveDuplex({
   const setState = (s) => { if (live.state !== s) { live.state = s; emit({ type: 'state', state: s }); } };
   const clearRetry = () => { if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; } };
   const stopKeepalive = () => { if (keepaliveTimer) { clearInterval(keepaliveTimer); keepaliveTimer = null; } };
+  const clearVideoTimer = () => { if (videoTimer) { clearTimeout(videoTimer); videoTimer = null; } pendingVideo = null; };
 
   const startKeepalive = (g) => {
     stopKeepalive();
@@ -137,6 +140,7 @@ export function createLiveDuplex({
     gen++;
     clearRetry();
     stopKeepalive();
+    clearVideoTimer();
     const s = session;
     session = null;
     if (s) {
@@ -323,6 +327,7 @@ export function createLiveDuplex({
   async function open(resuming, immediate = false) {
     clearRetry();
     stopKeepalive();
+    clearVideoTimer();
     if (resuming && ++tries > RETRIES) return fail('dropped', 'The Live Duplex call kept dropping');
     const g = ++gen;
     const old = session;
@@ -363,10 +368,25 @@ export function createLiveDuplex({
     },
     pushImage(data, mimeType = 'image/jpeg') {
       if (!session || stopped) return;
-      const t = now();
-      if (t - lastVideoSentAt < videoMinIntervalMs) return;
-      lastVideoSentAt = t;
-      sendEvent({ event_type: 'input.video.append', mime_type: mimeType, data: b64(data) });
+      const wait = videoMinIntervalMs - (now() - lastVideoSentAt);
+      if (wait <= 0) {
+        clearVideoTimer();
+        lastVideoSentAt = now();
+        sendEvent({ event_type: 'input.video.append', mime_type: mimeType, data: b64(data) });
+        return;
+      }
+      pendingVideo = { data, mimeType };
+      if (!videoTimer) {
+        videoTimer = setTimeout(() => {
+          videoTimer = null;
+          if (!pendingVideo || !session || stopped) { pendingVideo = null; return; }
+          const v = pendingVideo;
+          pendingVideo = null;
+          lastVideoSentAt = now();
+          sendEvent({ event_type: 'input.video.append', mime_type: v.mimeType, data: b64(v.data) });
+        }, wait);
+        videoTimer.unref?.();
+      }
     },
     // gemini-live-duplex-1 rejects mid-session discrete text turns; silently ignore to avoid protocol errors.
     pushNote() {},

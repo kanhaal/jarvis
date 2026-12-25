@@ -164,6 +164,10 @@ export function matchFastIntent(rawText, { platform = process.platform, allowAct
       [/^go\s+forward$/, platform === 'darwin' ? 'cmd+]' : 'alt+right', 'Forward'],
       [/^zoom\s+in$/, `${mod}+=`, 'Zoomed in'],
       [/^zoom\s+out$/, `${mod}+-`, 'Zoomed out'],
+      [/^(?:reset\s+zoom|actual\s+size)$/, `${mod}+0`, 'Reset zoom'],
+      [/^(?:find\s+on\s+page|find\s+in\s+page)$/, `${mod}+f`, 'Find on page'],
+      [/^(?:(?:focus\s+)?address\s+bar|url\s+bar)$/, `${mod}+l`, 'Address bar'],
+      ...(platform === 'win32' ? [[/^(?:show\s+desktop|minimize\s+all)$/, 'win+d', 'Show desktop']] : []),
       [/^(?:fullscreen|full\s+screen|exit\s+fullscreen|exit\s+full\s+screen)$/, platform === 'darwin' ? 'ctrl+cmd+f' : 'f11', 'Toggled fullscreen'],
       [/^(?:switch\s+window|next\s+window)$/, platform === 'darwin' ? 'cmd+tab' : 'alt+tab', 'Switched window'],
       [/^scroll\s+to\s+top$/, 'home', 'Scrolled to top'],
@@ -193,6 +197,65 @@ export function matchFastIntent(rawText, { platform = process.platform, allowAct
   return null;
 }
 
+const DEDUPE_TTL_MS = 4500;
+const MEDIA_SHORTCUT_ACTIONS = {
+  browser_new_tab: ['ctrl+t', 'cmd+t'],
+  browser_reload: ['ctrl+r', 'cmd+r'],
+  browser_back: ['alt+left', 'cmd+['],
+  browser_forward: ['alt+right', 'cmd+]'],
+  browser_next_tab: ['ctrl+tab'],
+  browser_prev_tab: ['ctrl+shift+tab'],
+  browser_reopen_tab: ['ctrl+shift+t', 'cmd+shift+t'],
+  browser_zoom_in: ['ctrl+=', 'cmd+='],
+  browser_zoom_out: ['ctrl+-', 'cmd+-'],
+  browser_fullscreen: ['f11', 'ctrl+cmd+f'],
+  browser_find: ['ctrl+f', 'cmd+f'],
+  browser_address_bar: ['ctrl+l', 'cmd+l'],
+};
+
+function normOpenTarget(v) {
+  const s = String(v ?? '').trim().toLowerCase();
+  if (!s) return '';
+  if (/^https?:\/\//.test(s)) {
+    try {
+      const u = new URL(s);
+      return `${u.origin}${u.pathname.replace(/\/+$/, '')}${u.search}`;
+    } catch {}
+  }
+  return s.replace(/\/+$/, '');
+}
+
+function matchesToolCall(intent, name, args) {
+  if (name === 'system_control' && intent.kind === 'system') {
+    if (args?.action !== intent.args?.action) return false;
+    if (intent.args?.action === 'volume_set' || intent.args?.action === 'brightness_set') {
+      return Number(args?.level) === intent.args?.level;
+    }
+    return true;
+  }
+  if (name === 'media_control') {
+    if (intent.kind === 'media' && args?.action === intent.args?.action) return true;
+    if (intent.kind === 'shortcut') {
+      return (MEDIA_SHORTCUT_ACTIONS[args?.action] ?? []).includes(intent.key.toLowerCase());
+    }
+    return false;
+  }
+  if (name === 'open' && intent.kind === 'open') {
+    const a = normOpenTarget(args?.target);
+    return !!a && a === normOpenTarget(intent.target);
+  }
+  if (name === 'act_in_app' && Array.isArray(args?.steps) && args.steps.length === 1) {
+    const step = args.steps[0];
+    if (step?.do === 'scroll' && intent.kind === 'scroll') {
+      return (step.direction || 'down') === intent.direction;
+    }
+    if (step?.do === 'key' && intent.kind === 'shortcut') {
+      return String(step.key || '').toLowerCase() === intent.key.toLowerCase();
+    }
+  }
+  return false;
+}
+
 export function createFastPath({
   enabled = () => true,
   allowActions = () => false,
@@ -204,31 +267,47 @@ export function createFastPath({
 } = {}) {
   let turnId = 0;
   let firedKeys = new Set();
+  let recent = [];
   let pendingTimer = null;
   let pendingKey = null;
   let lastExecuted = null;
 
-  function clear() {
+  function cancelPending() {
     if (pendingTimer) { clearTimeout(pendingTimer); pendingTimer = null; }
     pendingKey = null;
+  }
+
+  function clear() {
+    cancelPending();
+    recent = [];
   }
 
   function newTurn() {
     turnId++;
     firedKeys = new Set();
+    recent = [];
     lastExecuted = null;
-    clear();
+    cancelPending();
   }
 
   function runIntent(intent, rawText, myTurn) {
     if (myTurn !== turnId || firedKeys.has(intent.key)) return;
     firedKeys.add(intent.key);
-    lastExecuted = { turnId: myTurn, intent, key: intent.key, label: intent.label, ack: intent.ack, rawText, at: now() };
-    const startAt = now();
+    const entry = { turnId: myTurn, intent, label: intent.label, ack: intent.ack, at: now(), used: false, ok: true };
+    recent.push(entry);
+    lastExecuted = { turnId: myTurn, intent, key: intent.key, label: intent.label, ack: intent.ack, rawText, at: entry.at };
+    const startAt = entry.at;
     Promise.resolve()
       .then(() => execute(intent))
-      .then((res) => onExecuted({ intent, label: intent.label, ack: intent.ack, ms: now() - startAt, ok: res !== false, rawText }))
-      .catch(() => onExecuted({ intent, label: intent.label, ack: intent.ack, ms: now() - startAt, ok: false, rawText }));
+      .then((res) => {
+        const ok = res !== false;
+        entry.ok = ok;
+        onExecuted({ intent, label: intent.label, ack: intent.ack, ms: now() - startAt, ok, rawText });
+      })
+      .catch(() => {
+        entry.ok = false;
+        onExecuted({ intent, label: intent.label, ack: intent.ack, ms: now() - startAt, ok: false, rawText });
+      });
   }
 
   function feedPartial(text) {
@@ -236,7 +315,7 @@ export function createFastPath({
     const intent = matchFastIntent(text, { platform, allowActions: !!allowActions() });
     if (!intent) {
       // If user kept speaking into a longer sentence, cancel any pending debounced numeric command.
-      if (pendingTimer && String(text ?? '').trim().length > 28) clear();
+      if (pendingTimer && String(text ?? '').trim().length > 28) cancelPending();
       return false;
     }
     const verdict = checkFastPathAction(intent, home);
@@ -245,7 +324,7 @@ export function createFastPath({
 
     const myTurn = turnId;
     if (intent.debounceMs > 0) {
-      clear();
+      cancelPending();
       pendingKey = intent.key;
       pendingTimer = setTimeout(() => {
         pendingTimer = null;
@@ -254,9 +333,22 @@ export function createFastPath({
       }, intent.debounceMs);
       return true;
     }
-    if (pendingKey && pendingKey !== intent.key) clear();
+    if (pendingKey && pendingKey !== intent.key) cancelPending();
     runIntent(intent, text, myTurn);
     return true;
+  }
+
+  function consumeToolCall(name, args) {
+    const t = now();
+    for (const entry of recent) {
+      if (entry.turnId !== turnId || entry.used || !entry.ok) continue;
+      if (t - entry.at > DEDUPE_TTL_MS) continue;
+      if (matchesToolCall(entry.intent, name, args)) {
+        entry.used = true;
+        return { label: entry.label, ack: entry.ack, key: entry.intent.key };
+      }
+    }
+    return null;
   }
 
   function wasHandled(finalText) {
@@ -266,5 +358,5 @@ export function createFastPath({
     return lastExecuted;
   }
 
-  return { newTurn, feedPartial, wasHandled, clear, get lastExecuted() { return lastExecuted; } };
+  return { newTurn, feedPartial, consumeToolCall, wasHandled, clear, get lastExecuted() { return lastExecuted; } };
 }

@@ -235,4 +235,87 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   assert.deepEqual(sends.at(-1), { type: 'live_capture', on: false });
 }
 
+{ // bargePreRoll: true buffers onset syllables during echoGate and flushes them before the triggering frame.
+  let clock = 2000;
+  const pushed = [];
+  const uis = [];
+  let emitFn;
+  const call = createLiveCall({
+    echoGate: true, echoTailMs: 200, cutIn: { rms: 0.14, holdMs: 60 }, bargePreRoll: true, now: () => clock,
+    makeBrain: async (emit) => {
+      emitFn = emit;
+      return {
+        duplex: false, state: 'listening',
+        start: async () => { emit({ type: 'state', state: 'listening' }); },
+        stop: () => {}, quiet: () => true,
+        pushAudio: (d) => pushed.push(d), pushImage: () => {}, news: () => {},
+      };
+    },
+    ui: (m) => uis.push(m), send: () => {}, ask: async () => null, toClassic: () => {},
+  });
+  const pcmVal = (amp) => {
+    const b = Buffer.alloc(640); // 20 ms @ 16 kHz s16le
+    const v = Math.round(amp * 32767);
+    for (let i = 0; i < b.length; i += 2) b.writeInt16LE(v, i);
+    return b.toString('base64');
+  };
+  await call.toggle();
+  emitFn({ type: 'audio', id: 'r1', rate: 24000, pcm: Buffer.alloc(2400 * 2).toString('base64') });
+  const l1 = pcmVal(0.25);
+  const l2 = pcmVal(0.30);
+  const l3 = pcmVal(0.35);
+  call.pcm(l1);
+  call.pcm(l2);
+  call.pcm(l3);
+  assert.deepEqual(pushed.slice(-3), [l1, l2, l3], 'onset frames flushed in order before triggering frame');
+  assert.ok(uis.some((m) => m.kind === 'speech' && m.stop));
+  call.hangUp('tap');
+}
+
+{ // Coalesced trailing video frame delivers the latest throttled frame once videoMinIntervalMs elapses.
+  const tr = fakeTransport();
+  const duplex = createLiveDuplex({
+    emit: () => {}, key: 'k', transport: tr, keepaliveMs: 0, videoMinIntervalMs: 40,
+  });
+  await duplex.start();
+  duplex.pushImage('v1', 'image/jpeg');
+  duplex.pushImage('v2', 'image/jpeg');
+  duplex.pushImage('v3', 'image/jpeg');
+  assert.deepEqual(tr.sent.filter((e) => e.event_type === 'input.video.append').map((e) => e.data), ['v1']);
+  await wait(60);
+  assert.deepEqual(tr.sent.filter((e) => e.event_type === 'input.video.append').map((e) => e.data), ['v1', 'v3'], 'latest coalesced frame delivered on trailing timer');
+  duplex.stop();
+}
+
+{ // createLiveBrain dedupeTool short-circuits duplicate execution and Duplex cancelActiveTools reports the real tool name.
+  const { createLiveBrain } = await import('../livebrain.mjs');
+  const tr = fakeTransport();
+  let executed = 0;
+  let releaseSlow;
+  const tools = [
+    { name: 'system_control', description: 'Sys.', parameters: z.object({ action: z.string() }), execute: async () => { executed++; return 'ok'; } },
+    { name: 'web_search', description: 'Search.', parameters: z.object({ q: z.string() }), execute: () => new Promise((r) => { releaseSlow = () => r('done'); }) },
+  ];
+  const brain = createLiveBrain({
+    emit: () => {}, key: 'k', duplex: true, fastActions: true, duplexTransport: tr, tools,
+    system: () => 'Jarvis',
+    dedupeTool: (name, args) => (name === 'system_control' && args?.action === 'volume_mute' ? { label: 'Muted audio' } : null),
+  });
+  await brain.start();
+  tr.emitServer({ event_type: 'function_call', call_id: 'c1', name: 'system_control', arguments: { action: 'volume_mute' } });
+  await wait(15);
+  assert.equal(executed, 0, 'dedupeTool skipped duplicate execution');
+  const r1 = tr.sent.find((e) => e.event_type === 'function_result' && e.call_id === 'c1');
+  assert.ok(r1 && /Already done locally/.test(r1.result.output));
+
+  tr.emitServer({ event_type: 'function_call', call_id: 'c2', name: 'web_search', arguments: { q: 'hi' } });
+  await wait(5);
+  assert.equal(brain.cancelActiveTools('Stopped'), 1);
+  const r2 = tr.sent.find((e) => e.event_type === 'function_result' && e.call_id === 'c2');
+  assert.equal(r2?.name, 'web_search', 'cancelActiveTools uses real tool name');
+  assert.equal(r2?.is_error, true);
+  releaseSlow?.();
+  brain.stop();
+}
+
 console.log('liveduplex tests: passed');

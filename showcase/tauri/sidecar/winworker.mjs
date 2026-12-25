@@ -223,19 +223,44 @@ export function createWinWorker({
   let rl = null;
   let nextId = 1;
   let disposed = false;
-  const pending = new Map();
+  let current = null;
+  let restartTimer = null;
+  const queue = [];
+  const MAX_QUEUE = 32;
 
-  function failAll(reason) {
-    const err = new Error(reason);
-    for (const [id, p] of pending) {
-      pending.delete(id);
-      clearTimeout(p.timer);
-      p.resolve(null);
+  const clearRestart = () => { if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; } };
+
+  function failQueue() {
+    while (queue.length) {
+      const item = queue.shift();
+      item.resolve(null);
     }
-    return err;
+  }
+
+  function failActive() {
+    if (!current) return;
+    const entry = current;
+    current = null;
+    clearTimeout(entry.timer);
+    entry.resolve(null);
+  }
+
+  function failAll(includeQueue = true) {
+    failActive();
+    if (includeQueue) failQueue();
+  }
+
+  function schedulePump() {
+    if (disposed || !active || current || !queue.length || restartTimer) return;
+    restartTimer = setTimeout(() => {
+      restartTimer = null;
+      pump();
+    }, 0);
+    restartTimer.unref?.();
   }
 
   function teardown() {
+    clearRestart();
     if (rl) { try { rl.close(); } catch {} rl = null; }
     if (child) {
       const c = child;
@@ -265,23 +290,26 @@ export function createWinWorker({
       if (!s || s[0] !== '{') return;
       let msg;
       try { msg = JSON.parse(s); } catch { return; }
-      const entry = pending.get(msg?.id);
-      if (!entry) return;
-      pending.delete(msg.id);
+      if (!current || current.id !== msg?.id) return;
+      const entry = current;
+      current = null;
       clearTimeout(entry.timer);
       entry.resolve(msg);
+      pump();
     });
     c.on('error', () => {
       if (child === c) {
         teardown();
-        failAll('winworker error');
+        failAll(disposed);
+        if (!disposed && queue.length) schedulePump();
       }
     });
     c.on('close', () => {
       if (child === c) {
         child = null;
         if (rl) { try { rl.close(); } catch {} rl = null; }
-        failAll('winworker closed');
+        failAll(disposed);
+        if (!disposed && queue.length) schedulePump();
       }
     });
     try {
@@ -294,12 +322,42 @@ export function createWinWorker({
     return c;
   }
 
+  function pump() {
+    if (current || !active || disposed || !queue.length) return;
+    const c = ensureWorker();
+    if (!c) {
+      failQueue();
+      return;
+    }
+    const item = queue.shift();
+    const id = nextId++;
+    const waitMs = item.opts.timeout ?? timeoutMs;
+    const timer = setTimeout(() => {
+      if (current?.id !== id) return;
+      const entry = current;
+      current = null;
+      teardown();
+      entry.resolve(null);
+      if (!disposed && queue.length) schedulePump();
+    }, waitMs);
+    timer.unref?.();
+    current = { id, timer, resolve: item.resolve };
+    try {
+      c.stdin.write(`${JSON.stringify({ id, op: item.op, ...item.params })}\n`);
+    } catch {
+      if (current?.id === id) {
+        current = null;
+        clearTimeout(timer);
+      }
+      teardown();
+      item.resolve(null);
+      if (!disposed && queue.length) schedulePump();
+    }
+  }
+
   function call(op, params = {}, opts = {}) {
     if (!active || disposed) return Promise.resolve(null);
-    const c = ensureWorker();
-    if (!c) return Promise.resolve(null);
-    const id = nextId++;
-    const waitMs = opts.timeout ?? timeoutMs;
+    if (queue.length >= MAX_QUEUE) return Promise.resolve(null);
     return new Promise((resolve) => {
       let settled = false;
       const done = (v) => {
@@ -307,23 +365,8 @@ export function createWinWorker({
         settled = true;
         resolve(v);
       };
-      const timer = setTimeout(() => {
-        if (!pending.has(id)) return;
-        pending.delete(id);
-        teardown();
-        failAll('winworker timeout');
-        done(null);
-      }, waitMs);
-      timer.unref?.();
-      pending.set(id, { resolve: done, timer });
-      try {
-        c.stdin.write(`${JSON.stringify({ id, op, ...params })}\n`);
-      } catch {
-        pending.delete(id);
-        clearTimeout(timer);
-        teardown();
-        done(null);
-      }
+      queue.push({ op, params, opts, resolve: done });
+      pump();
     });
   }
 
@@ -331,14 +374,14 @@ export function createWinWorker({
     if (!active || disposed) return false;
     const c = ensureWorker();
     if (!c) return false;
-    call('ping', {}, { timeout: 15_000 }).catch(() => {});
+    if (!current && !queue.length) call('ping', {}, { timeout: 15_000 }).catch(() => {});
     return true;
   }
 
   function dispose() {
     disposed = true;
     teardown();
-    failAll('winworker disposed');
+    failAll(true);
   }
 
   return {
