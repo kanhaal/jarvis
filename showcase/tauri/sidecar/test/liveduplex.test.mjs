@@ -189,4 +189,50 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   call.hangUp('tap');
 }
 
+{ // preCapture starts mic during connecting, buffers PCM (capped at 100 frames), flushes on ready, and stops capture if hung up while connecting.
+  let releaseBrain;
+  const pushed = [];
+  const sends = [];
+  let connectingCalls = 0;
+  const call = createLiveCall({
+    preCapture: true,
+    fastAudio: true,
+    onConnecting: () => { connectingCalls++; },
+    makeBrain: (emit) => new Promise((res) => {
+      releaseBrain = () => res({
+        duplex: false,
+        state: 'listening',
+        start: async () => { emit({ type: 'state', state: 'listening' }); },
+        stop: () => {},
+        quiet: () => true,
+        pushAudio: (d) => pushed.push(d),
+        pushImage: () => {},
+        news: () => {},
+      });
+    }),
+    ui: () => {},
+    send: (m) => sends.push(m),
+    ask: async () => null,
+    toClassic: () => {},
+  });
+  const opening = call.toggle();
+  assert.equal(connectingCalls, 1);
+  assert.deepEqual(sends, [{ type: 'live_capture', on: true }], 'mic starts immediately while connecting');
+  call.pcm('AQAC');
+  call.pcm('BAUG');
+  assert.equal(pushed.length, 0, 'frames buffered until ready');
+  releaseBrain();
+  await opening;
+  assert.deepEqual(pushed, ['AQAC', 'BAUG'], 'buffered frames flushed on ready');
+  call.hangUp('tap');
+
+  // Hang up while connecting stops capture and clears buffer.
+  const opening2 = call.toggle();
+  call.pcm('AAAA');
+  call.hangUp('esc');
+  releaseBrain();
+  await opening2;
+  assert.deepEqual(sends.at(-1), { type: 'live_capture', on: false });
+}
+
 console.log('liveduplex tests: passed');

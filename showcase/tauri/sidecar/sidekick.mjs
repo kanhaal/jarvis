@@ -36,6 +36,8 @@ import { saveCardImage } from './cardimage.mjs';
 import { cleanWakeName, wakeName } from './wakename.mjs';
 import { DEFAULT_LIVE_MODEL, DEFAULT_VOICE_MODE, DUPLEX_LIVE_MODEL, liveModelOf, liveThinkingOf, liveVoiceOf, migrateLiveModel, setLiveVoice, setVoiceMode, voiceModeOf } from './voicemode.mjs';
 import { createHandsClient } from './handsclient.mjs';
+import { createWinWorker } from './winworker.mjs';
+import { warmGenAI } from './live.mjs';
 import { createFastPath } from './fastpath.mjs';
 import { createScreenStream } from './screenstream.mjs';
 import { cancelHighlightOpen, createLiveCall, lookAtArea, openForHighlight } from './livecall.mjs';
@@ -327,9 +329,11 @@ const speech = createSpeaker({
     say(voiceProblemText(what, tts().name), 'concerned');
   },
 });
+let cachedGeminiVoiceKey = undefined;
 // The Gemini voice speaks with the AI's Gemini key unless it has one of its own: after that key is added, changed or
 // removed on the Model page, the voice follows.
 async function syncGeminiVoiceKey() {
+  cachedGeminiVoiceKey = undefined;
   if (ttsKeys.gemini === 'own') return;
   if (tts().id === 'gemini') await useTts('gemini');
   else ttsKeys.gemini = (await voiceKey('gemini').catch(() => [null, false]))[1];
@@ -741,6 +745,8 @@ const handsClient = HANDS_BIN ? createHandsClient({
   bin: HANDS_BIN,
   runOneShot: (args, opts) => (HANDS_BIN.endsWith('.mjs') ? run(process.execPath, [HANDS_BIN, ...args], opts) : run(HANDS_BIN, args, opts)),
 }) : null;
+const winWorker = process.platform === 'win32' ? createWinWorker() : null;
+const fastHands = process.platform === 'win32' && HANDS_OK && handsClient ? (args) => handsClient.callJson(args, { timeout: 3000 }) : null;
 let screenStream = null;
 const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn, syncLiveShot } = createTools({
   focus: HANDS_OK ? { start: (m, t) => startFocus(m, t), stop: () => stopFocus() } : null,
@@ -760,8 +766,12 @@ const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn,
   workdir: WORKDIR, fileDir: brainDir, readOnly: rawDirs,
   pointScale: () => pointScale(config.model ?? ''),
   handsClient,
+  winWorker,
   fastActions: () => config.fastActions !== false,
   onScreenAction: () => screenStream?.notifyActionDone(),
+  liveFrame: (ms) => screenStream?.latestFrame(ms) ?? null,
+  liveVision: () => config.liveVision !== false && liveCall.open,
+  onActBusy: (on) => screenStream?.setActionBusy(on),
   jobs: { changed: () => { scheduleJobs(); panel(); }, run: (id) => runJob(getJob(id), { now: true }) },
   skills: { changed: () => panel(), used: (s) => { skillsUsed.add(s.slug); } },
   // web_search's side search runs on the chat's own Anthropic sign-in; other providers use the keyless engines.
@@ -804,8 +814,8 @@ tools.push(...createMcpTools({
 // Stage 1 tools: system/laptop controls, weather, media/browser shortcuts, and custom workspace workflows.
 const openTool = tools.find((t) => t.name === 'open');
 const openTarget = (target, app) => openTool.execute({ target, app });
-const systemCtrl = createSystemController();
-const audioDucker = createAudioDucker({ enabled: () => !!config.adaptiveVolume, appPid: Number(process.env.JARVIS_APP_PID) || 0 });
+const systemCtrl = createSystemController({ winWorker, fastHands });
+const audioDucker = createAudioDucker({ enabled: () => !!config.adaptiveVolume, appPid: Number(process.env.JARVIS_APP_PID) || 0, winWorker });
 let duckTimer = null, duckSafety = null;
 duckForSpeech = () => {
   if (!config.adaptiveVolume) return;
@@ -826,7 +836,7 @@ scheduleUnduck = () => {
   duckTimer = setTimeout(() => unduckSpeech(), liveCall.open ? 600 : 1800);
   duckTimer.unref?.();
 };
-const mediaCtrl = createMediaController({ openTarget, hands: HANDS_OK ? hands : null });
+const mediaCtrl = createMediaController({ openTarget, hands: HANDS_OK ? hands : null, fastHands, winWorker });
 const workflows = createWorkflows({ dir: DATA_DIR, home: HOME, openTarget, secondBrainDir: () => config.secondBrain?.root || '' });
 tools.push(...createSystemTools({
   controller: systemCtrl, ask, isYes,
@@ -1675,14 +1685,32 @@ const fastPath = createFastPath({
     }
     if (intent.kind === 'system') {
       const a = intent.args?.action ?? '';
+      if ((a === 'volume_up' || a === 'volume_down') && fastHands) {
+        const f = await fastHands(['vk', a]).catch(() => null);
+        if (f?.ok) return true;
+      }
       if (a.startsWith('volume_')) return systemCtrl.volume(a.slice(7), intent.args.level);
       if (a.startsWith('brightness_')) return systemCtrl.brightness(a.slice(11), intent.args.level);
       return false;
     }
-    if (intent.kind === 'media') return mediaCtrl.mediaKey(intent.args.action);
+    if (intent.kind === 'media') {
+      if (fastHands) {
+        const f = await fastHands(['vk', intent.args.action]).catch(() => null);
+        if (f?.ok) return true;
+      }
+      return mediaCtrl.mediaKey(intent.args.action);
+    }
     if (intent.kind === 'scroll') {
       if (!handsClient || !config.allowActions) return false;
-      const r = await handsClient.callJson(['act', JSON.stringify({ fast: true, steps: [{ do: 'scroll', direction: intent.direction, amount: intent.amount }] })], { timeout: 5000 });
+      const f = fastHands ? await fastHands(['scroll-fast', intent.direction, String(intent.amount)]).catch(() => null) : null;
+      const r = f?.ok ? f : await handsClient.callJson(['act', JSON.stringify({ fast: true, steps: [{ do: 'scroll', direction: intent.direction, amount: intent.amount }] })], { timeout: 5000 });
+      screenStream?.notifyActionDone();
+      return r?.ok !== false;
+    }
+    if (intent.kind === 'shortcut') {
+      if (!handsClient || !config.allowActions) return false;
+      const f = fastHands ? await fastHands(['key-fast', intent.key]).catch(() => null) : null;
+      const r = f?.ok ? f : await handsClient.callJson(['act', JSON.stringify({ fast: true, skip_read: true, steps: [{ do: 'key', key: intent.key }] })], { timeout: 5000 });
       screenStream?.notifyActionDone();
       return r?.ok !== false;
     }
@@ -1702,10 +1730,10 @@ const fastPath = createFastPath({
 });
 screenStream = createScreenStream({
   enabled: () => config.liveVision !== false && liveCall.open,
-  capture: async () => {
+  capture: async ({ prevSig } = {}) => {
     if (!handsClient) return { ok: false };
     if (process.platform === 'win32') {
-      return handsClient.callJson(['capture-mem', 'screen', '1280', '72', 'privacy'], { timeout: 4000 });
+      return handsClient.callJson(['capture-mem', 'screen', '768', '62', 'privacy', ...(prevSig ? [prevSig] : [])], { timeout: 4000 });
     }
     if (MAC) {
       const front = await handsClient.callJson(['front'], { timeout: 1000 }).catch(() => ({}));
@@ -1725,20 +1753,30 @@ screenStream = createScreenStream({
   log: logLine,
 });
 const makeLiveBrainWith = async (emit, useDuplex) => {
-  const [key] = await voiceKey('gemini').catch(() => [null]);
+  let key = cachedGeminiVoiceKey;
+  if (key === undefined) {
+    const [k] = await voiceKey('gemini').catch(() => [null]);
+    key = k || null;
+    if (key) cachedGeminiVoiceKey = key;
+  }
+  const fast = config.fastActions !== false;
   const model = useDuplex ? DUPLEX_LIVE_MODEL : (config.liveModel && config.liveModel !== 'gemini-3.8-live' ? config.liveModel : DEFAULT_LIVE_MODEL);
   return createLiveBrain({
-    emit, key, model, duplex: useDuplex, liveVision: config.liveVision !== false,
+    emit, key, model, duplex: useDuplex, liveVision: config.liveVision !== false, fastActions: fast,
+    prefixPaddingMs: fast ? 60 : 80, silenceDurationMs: fast ? 180 : 280,
     thinkingLevel: liveThinkingOf(config, useDuplex),
     voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId,
   });
 };
 const liveCall = createLiveCall({
-  ...(MAC ? {} : { echoGate: true, cutIn: { rms: 0.09, holdMs: 160 }, echoTailMs: LINUX ? 650 : 480 }),
+  ...(MAC ? {} : { echoGate: true, cutIn: { rms: 0.09, holdMs: 110 }, echoTailMs: LINUX ? 550 : 280 }),
   makeBrain: (emit) => makeLiveBrainWith(emit, !!config.liveDuplex),
   fallbackBrain: (emit) => makeLiveBrainWith(emit, false),
   onFallback: () => say('Duplex quota reached — using Gemini Live 1.', 'happy'),
   liveVision: () => config.liveVision !== false,
+  preCapture: () => config.fastActions !== false,
+  fastAudio: () => config.fastActions !== false,
+  onConnecting: () => { if (config.liveVision !== false) screenStream.preCapture(); },
   ui, send, ask, anim: (name, args) => anim(name, args),
   toClassic: () => switchVoiceMode('classic'),
   hangUpHint: () => (HOTKEYS_OK ? `tap ${talkWords()} or Esc to hang up` : ''),
@@ -2231,6 +2269,7 @@ async function removeVoiceKey(id = tts().id) {
   if (!t) return;
   try { await secrets.delete(t.secret); } catch { return say(`I couldn't remove the key${MAC ? ' from your Keychain' : LINUX ? ' from your keyring' : ''}. Try again in a moment.`, 'concerned'); }
   if (config[`${id}KeySaved`]) { config[`${id}KeySaved`] = false; saveConfig(); }
+  if (id === 'gemini') cachedGeminiVoiceKey = undefined;
   ttsKeys[id] = false;
   const used = t === tts();
   if (used) { speech.stop(); await useTts(id); } // Gemini falls back to the AI's Gemini key, if there is one
@@ -2270,6 +2309,7 @@ async function voiceKeyLogin({ provider = tts().id, thenVoice = false, given = n
     return say(p.text, 'concerned', p);
   }
   ttsKeys[t.id] = 'own';
+  if (t.id === 'gemini') cachedGeminiVoiceKey = key;
   config.tts = t.id;
   if (thenVoice || config.replies !== 'voice') config.replies = 'voice';
   saveConfig(); agentStale = true;
@@ -3538,7 +3578,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   closeSpare();
   Promise.race([flushWrites(), new Promise((r) => setTimeout(r, 3000))]).finally(() => process.exit(0));
 });
-function stopExtras() { screenStream?.stop(); fastPath.clear(); handsClient?.dispose(); audioDucker.dispose().catch(() => {}); monitor.stop(); connectivity.stop(); telegram.stop(); webhookServer.stop().catch(() => {}); camera.cancelAll(); }
+function stopExtras() { screenStream?.stop(); fastPath.clear(); handsClient?.dispose(); winWorker?.dispose(); audioDucker.dispose().catch(() => {}); monitor.stop(); connectivity.stop(); telegram.stop(); webhookServer.stop().catch(() => {}); camera.cancelAll(); }
 
 // Retired sign-ins (Claude from before Claude Code, the old ChatGPT, Kimi, Grok and Google ones) no longer work:
 // each is removed from auth.json, and said once.
@@ -3655,6 +3695,7 @@ sendKeys();
 send({ type: 'login_item' });
 if (MAC) send({ type: 'notch_screen' });
 logLine('start', { version: VERSION, platform: process.platform, ...(LINUX ? { session: SESSION } : {}), model: config.model });
+setTimeout(() => { warmGenAI(); handsClient?.warm(); winWorker?.warm(); }, 250).unref?.();
 // Windows 11: the tray icon is shown next to the clock once (wintray.mjs); after that, hiding it again is up to them.
 // Explorer adds its entry a moment after the icon appears, so it's looked for a few times.
 if (process.platform === 'win32' && process.env.JARVIS_EXE && !config.trayShown) {

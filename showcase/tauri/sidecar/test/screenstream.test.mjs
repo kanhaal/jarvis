@@ -96,4 +96,116 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   assert.equal(sent.length, afterStop, 'stop halts streaming cleanly');
 }
 
+{ // Delta precheck forwards prevSig, honors unchanged:true, caches latestFrame, clears on sensitive window, and yields while actionBusy.
+  let t = 5000;
+  const sigsSeen = [];
+  let mode = 'normal';
+  const s = createScreenStream({
+    enabled: () => true,
+    intervalMs: 25,
+    heartbeatMs: 500,
+    now: () => t,
+    sendFrame: () => {},
+    capture: async ({ prevSig }) => {
+      sigsSeen.push(prevSig);
+      if (mode === 'unchanged') return { ok: true, unchanged: true, sig: sig(10) };
+      if (mode === 'sensitive') return { ok: true, skipped: 'hands_off', app: '1Password' };
+      return frame(10);
+    },
+  });
+  s.start();
+  await wait(15);
+  assert.equal(sigsSeen[0], '', 'first frame sends empty prevSig');
+  assert.ok(s.latestFrame(500), 'latestFrame populated after capture');
+  assert.equal(s.latestFrame(500).data, 'frame-10');
+  t += 600;
+  assert.equal(s.latestFrame(500), null, 'stale latestFrame returns null');
+  t -= 500;
+  mode = 'unchanged';
+  await wait(35);
+  assert.equal(sigsSeen.at(-1), sig(10), 'subsequent frame forwards previous sig');
+  assert.ok(s.stats.skipped >= 1, 'unchanged frame counted as skipped');
+
+  // Action busy pauses background captures
+  s.setActionBusy(true);
+  const countWhileBusy = sigsSeen.length;
+  await wait(60);
+  assert.equal(sigsSeen.length, countWhileBusy, 'no capture while actionBusy');
+  s.setActionBusy(false);
+
+  // Sensitive window clears cached frame
+  mode = 'sensitive';
+  await wait(35);
+  assert.equal(s.latestFrame(5000), null, 'sensitive window clears cached latestFrame');
+  s.stop();
+}
+
+{ // preCapture() followed by start() sends pre-captured frame immediately without a second capture; in-flight preCapture still sends if start() runs before it resolves.
+  let t = 9000;
+  let captures = 0;
+  const sent = [];
+  const s = createScreenStream({
+    enabled: () => true,
+    intervalMs: 80,
+    heartbeatMs: 500,
+    now: () => t,
+    sendFrame: (data) => sent.push(data),
+    capture: async () => {
+      captures++;
+      return frame(captures);
+    },
+  });
+  assert.equal(s.preCapture(), true);
+  await wait(15);
+  assert.equal(captures, 1, 'preCapture runs one capture');
+  assert.equal(sent.length, 0, 'preCapture alone does not send before start()');
+  assert.equal(s.start(), true);
+  assert.equal(sent.length, 1, 'start() sends pre-captured frame immediately');
+  assert.equal(sent[0], 'frame-1');
+  assert.equal(captures, 1, 'start() avoids a redundant immediate capture');
+  s.stop();
+
+  // In-flight preCapture followed immediately by start() sends once it resolves.
+  let release;
+  const sent2 = [];
+  let captures2 = 0;
+  const s2 = createScreenStream({
+    enabled: () => true,
+    intervalMs: 80,
+    now: () => t,
+    sendFrame: (data) => sent2.push(data),
+    capture: () => new Promise((r) => { captures2++; release = () => r(frame(42)); }),
+  });
+  assert.equal(s2.preCapture(), true);
+  assert.equal(s2.start(), true);
+  assert.equal(captures2, 1, 'start() does not double-capture while preCapture is in flight');
+  release();
+  await wait(15);
+  assert.deepEqual(sent2, ['frame-42'], 'in-flight preCapture sends when start() fired first');
+  s2.stop();
+}
+
+{ // unchanged:true refreshes latestFrame timestamp so screenshot cache stays hot.
+  let t = 12_000;
+  let first = true;
+  const s = createScreenStream({
+    enabled: () => true,
+    intervalMs: 30,
+    heartbeatMs: 10_000,
+    now: () => t,
+    sendFrame: () => {},
+    capture: async () => {
+      if (first) { first = false; return frame(77); }
+      return { ok: true, unchanged: true, sig: sig(77), front: { app: 'Google Chrome', exe: 'chrome', title: 'Docs' } };
+    },
+  });
+  s.start();
+  await wait(15);
+  assert.equal(s.latestFrame(500)?.data, 'frame-77');
+  t += 450;
+  await wait(45);
+  assert.equal(s.latestFrame(200)?.data, 'frame-77', 'unchanged:true refreshed latestFrame.at');
+  s.stop();
+}
+
 console.log('screenstream tests: passed');

@@ -89,12 +89,22 @@ export function createMediaController({
   guard = checkFetch,
   openTarget,
   hands = null,
+  fastHands = null,
+  winWorker = null,
   platform = process.platform,
 } = {}) {
   async function mediaKey(action) {
     if (platform === 'win32') {
       const vk = WIN_MEDIA_VK[action];
       if (!vk) throw new Error(`Unknown media key "${action}".`);
+      if (fastHands) {
+        const f = await fastHands(['vk', action]).catch(() => null);
+        if (f?.ok) return `Sent media key: ${action.replace('_', ' ')}.`;
+      }
+      if (winWorker) {
+        const w = await winWorker.call('media_vk', { vk }).catch(() => null);
+        if (w?.ok) return `Sent media key: ${action.replace('_', ' ')}.`;
+      }
       const r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_MEDIA_SCRIPT], {
         env: { ...process.env, JARVIS_MEDIA_VK: String(vk) },
       });
@@ -167,6 +177,10 @@ export function createMediaController({
   async function shortcut(action) {
     const key = browserShortcutFor(action, platform);
     if (!key) throw new Error(`Unknown shortcut action "${action}".`);
+    if (platform === 'win32' && fastHands) {
+      const f = await fastHands(['key-fast', key]).catch(() => null);
+      if (f?.ok) return `Pressed ${key} (${action.replace(/_/g, ' ')}).`;
+    }
     if (!hands) {
       throw new Error('Browser and YouTube shortcuts require the desktop hands helper. Use open or system media keys instead.');
     }

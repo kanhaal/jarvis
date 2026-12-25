@@ -19,9 +19,17 @@ export const LIVE_IN_RATE = 16000;
 export const LIVE_OUT_RATE = 24000;
 const RETRIES = 3; // reconnects in a row with nothing heard back before giving up
 
-// The real socket, loaded only when a call is made.
-export const geminiConnect = (key, load = () => import('@google/genai')) => async (params) => {
-  const { GoogleGenAI } = await load();
+const defaultLoadGenAI = () => import('@google/genai');
+let genAIPromise = null;
+export const loadGenAI = (load = defaultLoadGenAI) => {
+  if (load !== defaultLoadGenAI) return load();
+  return (genAIPromise ??= defaultLoadGenAI());
+};
+export const warmGenAI = () => loadGenAI().catch(() => { genAIPromise = null; return null; });
+
+// The real socket, loaded only when a call is made (or pre-warmed in background).
+export const geminiConnect = (key, load = defaultLoadGenAI) => async (params) => {
+  const { GoogleGenAI } = await loadGenAI(load);
   // v1alpha on purpose: @google/genai 3.0.0 defaults to v1, which has no Live endpoint (websocket handshake 404s).
   return new GoogleGenAI({ apiKey: key, httpOptions: { apiVersion: 'v1alpha' } }).live.connect(params);
 };
@@ -43,6 +51,7 @@ export const val = (x) => (typeof x === 'function' ? x() : x);
  */
 export function createLive({
   emit, key, model = DEFAULT_LIVE_MODEL, voice, thinkingLevel = 'minimal', systemInstruction = '', tools, connect,
+  prefixPaddingMs = 80, silenceDurationMs = 280,
   connectTimeoutMs = 15000,
   retryDelayMs = (attempt) => (attempt <= 1 ? 0 : Math.min(3000, 500 * 2 ** (attempt - 2))),
 }) {
@@ -90,8 +99,8 @@ export function createLive({
         disabled: false,
         startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
         endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH',
-        prefixPaddingMs: 80,
-        silenceDurationMs: 280,
+        prefixPaddingMs,
+        silenceDurationMs,
       },
     },
   });

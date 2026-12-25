@@ -16,10 +16,23 @@ assert.deepEqual(matchFastIntent('previous track', { platform: 'win32' })?.args,
 assert.equal(matchFastIntent('stop', { platform: 'win32' })?.kind, 'stop');
 assert.equal(matchFastIntent('open spotify', { platform: 'win32' })?.target, 'Spotify');
 assert.equal(matchFastIntent('open chrome', { platform: 'darwin' })?.target, 'Google Chrome');
+assert.equal(matchFastIntent('open notion', { platform: 'win32' })?.target, 'Notion');
+assert.equal(matchFastIntent('open youtube', { platform: 'win32' })?.target, 'https://www.youtube.com/');
+assert.equal(matchFastIntent('go to github', { platform: 'win32' })?.target, 'https://github.com/');
+assert.equal(matchFastIntent('search google for rust async', { platform: 'win32' })?.target, 'https://www.google.com/search?q=rust%20async');
+assert.equal(matchFastIntent('search youtube for lofi beats', { platform: 'win32' })?.debounceMs, 280);
+assert.equal(matchFastIntent('open settings', { platform: 'win32' }), null, 'ms-settings: skipped on fast-path');
 
-// Scroll is strictly gated on allowActions
+// Scroll and navigation shortcuts are strictly gated on allowActions
 assert.equal(matchFastIntent('scroll down', { platform: 'win32', allowActions: false }), null);
 assert.equal(matchFastIntent('scroll down', { platform: 'win32', allowActions: true })?.direction, 'down');
+assert.equal(matchFastIntent('new tab', { platform: 'win32', allowActions: false }), null);
+assert.equal(matchFastIntent('new tab', { platform: 'win32', allowActions: true })?.key, 'ctrl+t');
+assert.equal(matchFastIntent('new tab', { platform: 'darwin', allowActions: true })?.key, 'cmd+t');
+assert.equal(matchFastIntent('refresh page', { platform: 'win32', allowActions: true })?.key, 'ctrl+r');
+assert.equal(matchFastIntent('switch window', { platform: 'win32', allowActions: true })?.key, 'alt+tab');
+assert.equal(matchFastIntent('scroll to top', { platform: 'win32', allowActions: true })?.key, 'home');
+assert.equal(matchFastIntent('captions', { platform: 'win32', allowActions: true })?.key, 'c');
 
 // Negative guards: negations, questions, multi-clause sentences, unsafe commands
 for (const bad of [
@@ -32,9 +45,13 @@ for (const bad of [
   'volume 150',
   'shut down the computer',
   'sleep now',
+  'lock screen',
+  'close tab',
   'open terminal',
   'open /bin/sh',
   'open https://example.com',
+  'google https://evil.com',
+  'google a;rm -rf /',
 ]) {
   assert.equal(matchFastIntent(bad, { platform: 'win32', allowActions: true }), null, `should reject: ${bad}`);
 }

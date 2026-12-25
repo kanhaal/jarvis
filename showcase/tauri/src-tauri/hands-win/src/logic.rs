@@ -846,6 +846,47 @@ pub fn self_test() -> Vec<(&'static str, bool)> {
                 && parse_daemon_request("not json").is_none()
                 && parse_daemon_request(r#"{"cmd":"windows"}"#).is_none()
         }),
+        ("base64_decode roundtrips and rejects invalid input", {
+            base64_decode("") == Some(vec![])
+                && base64_decode("Zg==") == Some(b"f".to_vec())
+                && base64_decode("Zm8=") == Some(b"fo".to_vec())
+                && base64_decode("Zm9v") == Some(b"foo".to_vec())
+                && base64_decode("Zm9v YmFy") == Some(b"foobar".to_vec())
+                && base64_decode("abc").is_none()
+                && base64_decode("Zm9!").is_none()
+        }),
+        ("downsample_rgba_to_rgb strips alpha and resamples cleanly", {
+            let src = vec![
+                10, 20, 30, 255, 40, 50, 60, 255,
+                70, 80, 90, 255, 100, 110, 120, 255,
+            ];
+            let same = downsample_rgba_to_rgb(&src, 2, 2, 2, 2);
+            let small = downsample_rgba_to_rgb(&src, 2, 2, 1, 1);
+            same == vec![10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120]
+                && small.len() == 3
+                && downsample_rgba_to_rgb(&[], 0, 0, 1, 1).is_empty()
+        }),
+        ("plan_needs_controls and remaining_needs_controls detect UIA steps", {
+            let s1 = vec![serde_json::json!({"do":"scroll","direction":"down"}), serde_json::json!({"do":"key","key":"ctrl+t"})];
+            let s2 = vec![serde_json::json!({"do":"scroll","direction":"down"}), serde_json::json!({"do":"click_text","text":"Save"})];
+            let s3 = vec![serde_json::json!({"do":"click_at","x":10,"y":20,"id":3})];
+            !plan_needs_controls(&s1)
+                && plan_needs_controls(&s2)
+                && plan_needs_controls(&s3)
+                && remaining_needs_controls(&s2, 0)
+                && !remaining_needs_controls(&s2, 1)
+        }),
+        ("fast_vk only allows safe media and volume keys", {
+            fast_vk("volume_mute") == Some(0xAD)
+                && fast_vk("volume_down") == Some(0xAE)
+                && fast_vk("volume_up") == Some(0xAF)
+                && fast_vk("next") == Some(0xB0)
+                && fast_vk("previous") == Some(0xB1)
+                && fast_vk("stop") == Some(0xB2)
+                && fast_vk("play_pause") == Some(0xB3)
+                && fast_vk("delete").is_none()
+                && fast_vk("enter").is_none()
+        }),
     ]
 }
 
@@ -866,6 +907,104 @@ pub fn base64_encode(bytes: &[u8]) -> String {
         out.push(if chunk.len() > 2 { LUT[(n & 63) as usize] as char } else { '=' });
     }
     out
+}
+
+/// RFC 4648 standard base64 decoder with zero external dependencies (ignores ASCII whitespace).
+pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let val = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let bytes: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if bytes.is_empty() {
+        return Some(Vec::new());
+    }
+    if bytes.len() % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for chunk in bytes.chunks_exact(4) {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        let pad_c = chunk[2] == b'=';
+        let pad_d = chunk[3] == b'=';
+        if pad_c && !pad_d {
+            return None;
+        }
+        let c = if pad_c { 0 } else { val(chunk[2])? };
+        let d = if pad_d { 0 } else { val(chunk[3])? };
+        let n = ((a as u32) << 18) | ((b as u32) << 12) | ((c as u32) << 6) | (d as u32);
+        out.push(((n >> 16) & 0xFF) as u8);
+        if !pad_c {
+            out.push(((n >> 8) & 0xFF) as u8);
+        }
+        if !pad_d {
+            out.push((n & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Single-pass RGBA downsample directly into RGB bytes (avoids cloning RGBA or resizing with alpha).
+pub fn downsample_rgba_to_rgb(rgba: &[u8], w: usize, h: usize, nw: usize, nh: usize) -> Vec<u8> {
+    if w == 0 || h == 0 || nw == 0 || nh == 0 || rgba.len() < w.saturating_mul(h).saturating_mul(4) {
+        return Vec::new();
+    }
+    let mut rgb = Vec::with_capacity(nw.saturating_mul(nh).saturating_mul(3));
+    if nw == w && nh == h {
+        for p in rgba[..w * h * 4].chunks_exact(4) {
+            rgb.extend_from_slice(&p[..3]);
+        }
+        return rgb;
+    }
+    let x_step = (w as u64 * 65536) / nw as u64;
+    let y_step = (h as u64 * 65536) / nh as u64;
+    for dy in 0..nh {
+        let sy = (((dy as u64 * y_step) + y_step / 2) >> 16) as usize;
+        let row = sy.min(h - 1) * w;
+        for dx in 0..nw {
+            let sx = (((dx as u64 * x_step) + x_step / 2) >> 16) as usize;
+            let i = (row + sx.min(w - 1)) * 4;
+            rgb.push(rgba[i]);
+            rgb.push(rgba[i + 1]);
+            rgb.push(rgba[i + 2]);
+        }
+    }
+    rgb
+}
+
+/// True when any step in `steps` requires reading the UI Automation control tree.
+pub fn plan_needs_controls(steps: &[serde_json::Value]) -> bool {
+    steps.iter().any(|s| {
+        let act = s.get("do").and_then(serde_json::Value::as_str).unwrap_or("");
+        matches!(act, "focus" | "click" | "set" | "press_button" | "fill" | "choose" | "click_text")
+            || s.get("id").is_some_and(|v| !v.is_null())
+    })
+}
+
+/// True when any step strictly after `after_idx` needs the UI Automation control tree refreshed.
+pub fn remaining_needs_controls(steps: &[serde_json::Value], after_idx: usize) -> bool {
+    after_idx + 1 < steps.len() && plan_needs_controls(&steps[after_idx + 1..])
+}
+
+/// Strict allowlist mapping safe media and volume key names to Windows virtual-key codes.
+pub fn fast_vk(name: &str) -> Option<u16> {
+    match name {
+        "volume_mute" => Some(0xAD),
+        "volume_down" => Some(0xAE),
+        "volume_up" => Some(0xAF),
+        "media_next" | "next" => Some(0xB0),
+        "media_prev" | "previous" => Some(0xB1),
+        "media_stop" | "stop" => Some(0xB2),
+        "media_play_pause" | "play_pause" => Some(0xB3),
+        _ => None,
+    }
 }
 
 /// Fast 8x8 luminance signature (64 bytes) sampled evenly across an RGBA frame for delta-gating.

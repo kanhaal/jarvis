@@ -1019,6 +1019,37 @@ export function isSensitiveScreenWindow({ app = '', exe = '', title = '' } = {})
   return { sensitive: false, reason: '' };
 }
 
+export const FAST_SAFE_SHORTCUTS = new Set([
+  'ctrl+t', 'cmd+t', 'ctrl+tab', 'ctrl+shift+tab', 'ctrl+shift+t', 'cmd+shift+t',
+  'ctrl+r', 'cmd+r', 'alt+left', 'cmd+[', 'alt+right', 'cmd+]',
+  'ctrl+=', 'cmd+=', 'ctrl+-', 'cmd+-', 'f11', 'ctrl+cmd+f',
+  'alt+tab', 'cmd+tab', 'home', 'end', 'f', 'c',
+]);
+
+const FAST_SAFE_SITE_ORIGINS = new Set([
+  'https://www.youtube.com',
+  'https://github.com',
+  'https://mail.google.com',
+  'https://www.google.com',
+  'https://chatgpt.com',
+  'https://www.reddit.com',
+  'https://en.wikipedia.org',
+  'https://www.netflix.com',
+  'https://docs.google.com',
+  'https://drive.google.com',
+  'https://calendar.google.com',
+]);
+
+function isFastSafeUrl(target) {
+  let u;
+  try { u = new URL(target); } catch { return false; }
+  if (u.protocol !== 'https:' || u.username || u.password || u.port) return false;
+  if (!FAST_SAFE_SITE_ORIGINS.has(u.origin)) return false;
+  if (u.origin === 'https://www.google.com') return u.pathname === '/' || u.pathname === '/search';
+  if (u.origin === 'https://www.youtube.com') return u.pathname === '/' || u.pathname === '/results';
+  return u.pathname === '/' && !u.search && !u.hash;
+}
+
 /** Speculative fast-path safety gate: only strictly SAFE actions may run before speech finishes. */
 export function checkFastPathAction(intent, home = process.env.HOME || process.env.USERPROFILE || '') {
   if (!intent || typeof intent !== 'object') return verdict(BLOCK, 'Invalid fast-path intent.');
@@ -1038,10 +1069,21 @@ export function checkFastPathAction(intent, home = process.env.HOME || process.e
       if (dir !== 'up' && dir !== 'down') return verdict(BLOCK, 'Invalid scroll direction.');
       return verdict(SAFE, 'scroll screen');
     }
+    case 'shortcut': {
+      const key = String(intent.key ?? '').trim().toLowerCase();
+      if (!FAST_SAFE_SHORTCUTS.has(key)) return verdict(BLOCK, 'Shortcut not allowed on speculative fast-path.');
+      return verdict(SAFE, 'safe navigation shortcut');
+    }
     case 'open': {
       const target = String(intent.target ?? '').trim();
-      if (!target || /[:/\\]|\.\./.test(target) || /^[~/.]/.test(target)) {
-        return verdict(BLOCK, 'Fast-path open only allows plain app names.');
+      if (!target) return verdict(BLOCK, 'Fast-path open target is empty.');
+      if (/^https:\/\//i.test(target)) {
+        if (!isFastSafeUrl(target)) return verdict(BLOCK, 'URL not allowlisted for speculative fast-path.');
+        const v = checkOpen(target, home);
+        return v.level === SAFE ? v : verdict(BLOCK, v.reason || 'Not allowed on speculative fast-path.');
+      }
+      if (/[:/\\]|\.\./.test(target) || /^[~/.]/.test(target)) {
+        return verdict(BLOCK, 'Fast-path open only allows plain app names or allowlisted sites.');
       }
       const v = checkOpen(target, home);
       return v.level === SAFE ? v : verdict(BLOCK, v.reason || 'Not allowed on speculative fast-path.');

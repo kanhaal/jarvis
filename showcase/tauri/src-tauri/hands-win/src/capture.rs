@@ -3,7 +3,7 @@ use crate::logic::{fit_rect, Rect, Win};
 use crate::win::{frame_px, hwnd, primary, px_to_pt, rect_to_px, window_rect_px};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::RgbaImage;
+use image::{RgbImage, RgbaImage};
 use std::ffi::c_void;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -110,23 +110,21 @@ pub fn pixels_of(win: Option<&Win>) -> Option<(Shot, Rect)> {
     }
 }
 
-/// Encodes the picture into memory as JPEG, shrunk to at most `max` px on its long side (never enlarged).
+/// Encodes the picture into memory as JPEG in a single RGBA->RGB downsample pass (never enlarged).
 pub fn encode_jpeg(s: &Shot, max: Option<u32>, quality: u8) -> Result<(Vec<u8>, [u32; 2]), String> {
-    let img = RgbaImage::from_raw(s.w as u32, s.h as u32, s.rgba.clone()).ok_or("bad picture")?;
     let long = s.w.max(s.h) as u32;
-    let img = match max {
+    let (nw, nh) = match max {
         Some(m) if long > m && m > 0 => {
             let k = m as f64 / long as f64;
-            let (nw, nh) = (((s.w as f64 * k).round() as u32).max(1), ((s.h as f64 * k).round() as u32).max(1));
-            image::imageops::resize(&img, nw, nh, FilterType::Triangle)
+            (((s.w as f64 * k).round() as u32).max(1), ((s.h as f64 * k).round() as u32).max(1))
         }
-        _ => img,
+        _ => (s.w as u32, s.h as u32),
     };
-    let size = [img.width(), img.height()];
-    let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
-    let mut buf = Vec::with_capacity(64 * 1024);
+    let rgb_bytes = crate::logic::downsample_rgba_to_rgb(&s.rgba, s.w, s.h, nw as usize, nh as usize);
+    let rgb = RgbImage::from_raw(nw, nh, rgb_bytes).ok_or("bad picture")?;
+    let mut buf = Vec::with_capacity(48 * 1024);
     JpegEncoder::new_with_quality(&mut buf, quality).encode_image(&rgb).map_err(|e| e.to_string())?;
-    Ok((buf, size))
+    Ok((buf, [nw, nh]))
 }
 
 /// Saves the picture shrunk to at most `max` px on its long side (never enlarged): JPEG, or PNG for a .png file.

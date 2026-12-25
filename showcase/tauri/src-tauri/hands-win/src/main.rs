@@ -189,10 +189,11 @@ fn dispatch(cmd: &str, args: &[String]) -> Value {
             o
         }
         "capture-mem" => {
-            let Some(target) = arg(1) else { return err("usage: capture-mem <target> [max] [quality] [privacy]") };
+            let Some(target) = arg(1) else { return err("usage: capture-mem <target> [max] [quality] [privacy] [prev_sig]") };
             let max = arg(2).and_then(|m| m.parse().ok()).or(Some(1280));
             let quality = arg(3).and_then(|q| q.parse::<u8>().ok()).unwrap_or(72).clamp(30, 95);
             let privacy = arg(4) == Some("privacy");
+            let prev_sig = arg(5).and_then(logic::base64_decode).filter(|b| b.len() == 64);
             let front_win = (target == "screen").then(|| resolve("front")).flatten();
             if privacy && target == "screen" {
                 if let Some(name) = win::front_hands_off() {
@@ -214,15 +215,45 @@ fn dispatch(cmd: &str, args: &[String]) -> Value {
                 (s, json!({ "ok": true, "mime": "image/jpeg", "window": win_info(&w) }))
             };
             let sig = logic::frame_signature(&shot.rgba, shot.w, shot.h);
+            let sig_b64 = logic::base64_encode(&sig);
+            if let Some(prev) = prev_sig {
+                if logic::signature_diff(&prev, &sig) < 0.025 {
+                    let mut u = json!({ "ok": true, "unchanged": true, "sig": sig_b64 });
+                    if let Some(f) = o.get("front") {
+                        u["front"] = f.clone();
+                    }
+                    return u;
+                }
+            }
             match capture::encode_jpeg(&shot, max, quality) {
                 Ok((buf, px)) => {
                     o["pixels"] = json!(px);
                     o["data"] = json!(logic::base64_encode(&buf));
-                    o["sig"] = json!(logic::base64_encode(&sig));
+                    o["sig"] = json!(sig_b64);
                     o
                 }
                 Err(e) => err(&format!("Couldn't encode the screenshot: {e}")),
             }
+        }
+        "vk" => {
+            let Some(vk) = arg(1).and_then(logic::fast_vk) else { return err("Blocked or unknown vk") };
+            act::send_vk(vk);
+            json!({ "ok": true, "vk": vk })
+        }
+        "key-fast" => {
+            let Some(combo) = arg(1) else { return err("usage: key-fast <combo>") };
+            act::run_key_fast(combo)
+        }
+        "scroll-fast" => {
+            let dir = arg(1).unwrap_or("down");
+            let amount = arg(2).and_then(|s| s.parse::<i32>().ok()).unwrap_or(5);
+            act::run_scroll_fast(dir, amount)
+        }
+        "click-fast" => {
+            let (Some(x), Some(y)) = (arg(1).and_then(|s| s.parse::<f64>().ok()), arg(2).and_then(|s| s.parse::<f64>().ok())) else {
+                return err("usage: click-fast <x> <y>");
+            };
+            act::run_click_fast(x, y)
         }
         "select" => {
             let Some(file) = arg(1) else { return err("usage: select <out>") };

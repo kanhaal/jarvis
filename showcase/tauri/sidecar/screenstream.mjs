@@ -28,14 +28,17 @@ export function createScreenStream({
   log = () => {},
   intervalMs = 1000,
   heartbeatMs = 10_000,
-  minBurstGapMs = 400,
+  minBurstGapMs = 120,
   diffThreshold = 0.025,
   now = Date.now,
 } = {}) {
   let running = false;
   let timer = null;
   let inFlight = false;
+  let actionBusy = false;
   let lastSig = null;
+  let lastSigB64 = '';
+  let lastFrame = null;
   let lastSentAt = 0;
   let lastCaptureAt = 0;
   let pausedReason = '';
@@ -43,7 +46,7 @@ export function createScreenStream({
   let framesSkipped = 0;
 
   function schedule(delayMs) {
-    if (!running) return;
+    if (!running || actionBusy) return;
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => { timer = null; tick(false); }, delayMs);
   }
@@ -51,44 +54,61 @@ export function createScreenStream({
   function setPaused(reason) {
     if (reason !== pausedReason) {
       pausedReason = reason;
-      if (reason) onPrivacyPause(reason);
+      if (reason) {
+        lastFrame = null;
+        onPrivacyPause(reason);
+      }
     }
   }
 
-  async function tick(forced = false) {
-    if (!running || inFlight) return;
-    if (!enabled()) { stop(); return; }
+  async function captureOnce(forced = false, { send = true, allowWhileStopped = false } = {}) {
+    if (inFlight || (!allowWhileStopped && (!running || actionBusy || !enabled()))) return;
     inFlight = true;
     try {
-      lastCaptureAt = now();
-      const res = await capture();
-      if (!running || !enabled()) return;
-      if (!res || res.ok === false) {
-        schedule(intervalMs);
-        return;
-      }
+      const t0 = now();
+      lastCaptureAt = t0;
+      const age0 = t0 - lastSentAt;
+      const prevSig = (forced || !lastSentAt || age0 >= heartbeatMs) ? '' : lastSigB64;
+      const res = await capture({ prevSig, forced });
+      if (!allowWhileStopped && (!running || !enabled())) return;
+      if (!res || res.ok === false) return;
       if (res.skipped === 'hands_off') {
         setPaused(`hands_off:${res.app || 'sensitive'}`);
         framesSkipped++;
-        schedule(intervalMs);
         return;
       }
       const privacy = isSensitiveScreenWindow(res.front ?? res.window ?? {});
       if (privacy.sensitive) {
         setPaused(privacy.reason);
         framesSkipped++;
-        schedule(intervalMs);
         return;
       }
       setPaused('');
-      if (!res.data) {
-        schedule(intervalMs);
+      if (res.unchanged === true) {
+        if (typeof res.sig === 'string' && res.sig) {
+          lastSigB64 = res.sig;
+          lastSig = Buffer.from(res.sig, 'base64');
+        }
+        if (lastFrame) lastFrame = { ...lastFrame, at: now() };
+        framesSkipped++;
         return;
       }
+      if (!res.data) return;
       const sig = toSig(res);
       const t = now();
       const age = t - lastSentAt;
       const changed = !lastSig || (sig && sigDiff(lastSig, sig) >= diffThreshold);
+      const mime = res.mime || 'image/jpeg';
+      if (Array.isArray(res.pixels) && Array.isArray(res.bounds)) {
+        lastFrame = { data: res.data, mime, pixels: res.pixels, bounds: res.bounds, at: t };
+      } else {
+        lastFrame = { data: res.data, mime, pixels: null, bounds: null, at: t };
+      }
+      if (typeof res.sig === 'string' && res.sig) lastSigB64 = res.sig;
+      if (!send && !running) {
+        lastSig = sig;
+        return;
+      }
       if (forced || changed || age >= heartbeatMs) {
         lastSig = sig;
         lastSentAt = t;
@@ -96,7 +116,7 @@ export function createScreenStream({
         if (Array.isArray(res.pixels) && Array.isArray(res.bounds)) {
           onShot({ pixels: res.pixels, bounds: res.bounds });
         }
-        sendFrame(res.data, res.mime || 'image/jpeg');
+        sendFrame(res.data, mime);
         log('screenstream_frame', { sent: framesSent, skipped: framesSkipped, forced });
       } else {
         framesSkipped++;
@@ -105,39 +125,86 @@ export function createScreenStream({
       // Capture glitches never break an active voice call.
     } finally {
       inFlight = false;
-      if (running) schedule(intervalMs);
+      if (running && !actionBusy) schedule(intervalMs);
     }
+  }
+
+  function tick(forced = false) {
+    if (!running || actionBusy || inFlight) return;
+    if (!enabled()) { stop(); return; }
+    captureOnce(forced);
   }
 
   function start() {
     if (running || !enabled()) return false;
     running = true;
-    lastSig = null;
-    lastSentAt = 0;
     pausedReason = '';
-    tick(true);
+    if (!inFlight && lastFrame && now() - lastFrame.at <= 1500) {
+      const t = now();
+      lastSentAt = t;
+      framesSent++;
+      if (Array.isArray(lastFrame.pixels) && Array.isArray(lastFrame.bounds)) {
+        onShot({ pixels: lastFrame.pixels, bounds: lastFrame.bounds });
+      }
+      sendFrame(lastFrame.data, lastFrame.mime);
+      log('screenstream_frame', { sent: framesSent, skipped: framesSkipped, forced: true });
+      schedule(intervalMs);
+      return true;
+    }
+    lastSig = null;
+    lastSigB64 = '';
+    lastSentAt = 0;
+    if (!inFlight) tick(true);
     return true;
   }
 
   function stop() {
     running = false;
+    actionBusy = false;
     if (timer) { clearTimeout(timer); timer = null; }
     lastSig = null;
+    lastSigB64 = '';
+    lastFrame = null;
     pausedReason = '';
   }
 
   function notifyActionDone() {
-    if (!running || !enabled()) return;
+    if (!running || actionBusy || !enabled()) return;
     const elapsed = now() - lastCaptureAt;
-    const wait = Math.max(60, minBurstGapMs - elapsed);
+    const wait = Math.max(40, minBurstGapMs - elapsed);
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => { timer = null; tick(true); }, wait);
+  }
+
+  function setActionBusy(on) {
+    const next = !!on;
+    if (actionBusy === next) return;
+    actionBusy = next;
+    if (actionBusy) {
+      if (timer) { clearTimeout(timer); timer = null; }
+    } else if (running && !inFlight && !timer) {
+      schedule(0);
+    }
+  }
+
+  function latestFrame(maxAgeMs = 500) {
+    if (pausedReason || !lastFrame) return null;
+    return now() - lastFrame.at <= maxAgeMs ? lastFrame : null;
+  }
+
+  function preCapture() {
+    if (inFlight || pausedReason) return false;
+    captureOnce(true, { send: running, allowWhileStopped: true });
+    return true;
   }
 
   return {
     start,
     stop,
     notifyActionDone,
+    setActionBusy,
+    latestFrame,
+    preCapture,
     get running() { return running; },
     get pausedReason() { return pausedReason; },
     get stats() { return { sent: framesSent, skipped: framesSkipped }; },

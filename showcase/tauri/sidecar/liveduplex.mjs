@@ -3,6 +3,7 @@
 // boundaries — starting tool calls before the user finishes speaking. Emits the same event contract as live.mjs
 // (`state`, `turn`, `audio`, `audioEnd`, `caption`, `partialHeard`, `toolCall`, `error`).
 import { DUPLEX_LIVE_MODEL } from './voicemode.mjs';
+import { loadGenAI } from './live.mjs';
 import { resolveToolSchema } from '@kenkaiiii/gg-ai';
 
 export const LIVE_IN_RATE = 16000;
@@ -24,22 +25,27 @@ function reasonFor(text) {
 }
 
 /** Converts Jarvis tools into Live Interactions API function tool definitions. */
-export function liveInteractionTools(tools) {
+export function liveInteractionTools(tools, { compact = false } = {}) {
   const out = [];
   for (const t of Array.isArray(tools) ? tools : []) {
     let parameters;
     try { parameters = resolveToolSchema(t); } catch { continue; }
-    out.push({ type: 'function', name: t.name, description: t.description, parameters });
+    let description = t.description;
+    if (compact && typeof description === 'string' && description.length > 320) {
+      const m = /^[^.!?\n]+[.!?]/.exec(description);
+      description = m && m[0].length <= 320 ? m[0] : `${description.slice(0, 317).trimEnd()}…`;
+    }
+    out.push({ type: 'function', name: t.name, description, parameters });
   }
   return out;
 }
 
 /** Real @google/genai v1beta Live Interactions transport (Node WebSocket). */
-export const geminiDuplexConnect = (key, load = () => import('@google/genai')) => {
+export const geminiDuplexConnect = (key, load) => {
   let client = null;
   const getClient = async () => {
     if (client) return client;
-    const { GoogleGenAI } = await load();
+    const { GoogleGenAI } = await loadGenAI(load);
     client = new GoogleGenAI({ apiKey: key, apiVersion: 'v1beta' });
     return client;
   };

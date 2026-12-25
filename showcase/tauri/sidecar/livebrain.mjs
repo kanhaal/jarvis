@@ -19,14 +19,23 @@ export const LIVE_GUIDANCE = `You're in a live voice call: everything you say is
 
 const VISION_GUIDANCE = `\nLive screen vision is active: you receive a continuous 1 FPS view of their desktop. Act directly with act_in_app or answer what you see without calling take_screenshot first unless tiny text requires a higher-resolution crop.`;
 const DUPLEX_GUIDANCE = `\nFull-duplex mode is active: start clear actions right away even before the user finishes speaking, keep spoken acknowledgements ultra-brief (a few words), and adapt instantly if they redirect you mid-task.`;
+const SKYDIVE_GUIDANCE = `\nSpeed mode is active: for clear desktop, system, media, scroll, or open commands, call the tool IMMEDIATELY with zero pre-tool spoken filler, then confirm in 1 to 4 words.`;
+
+const compactDesc = (desc) => {
+  const s = String(desc ?? '');
+  if (s.length <= 320) return s;
+  const m = /^[^.!?\n]+[.!?]/.exec(s);
+  return m && m[0].length <= 320 ? m[0] : `${s.slice(0, 317).trimEnd()}…`;
+};
 
 /** The tools as Live function declarations: [{functionDeclarations}] for the session's config.tools. */
-export function liveDeclarations(tools, slow = SLOW_TOOLS) {
+export function liveDeclarations(tools, slow = SLOW_TOOLS, { compact = false } = {}) {
   const functionDeclarations = [];
   for (const t of tools) {
     let schema;
     try { schema = resolveToolSchema(t); } catch { continue; } // unconvertible schema: left out
-    functionDeclarations.push({ name: t.name, description: t.description, parametersJsonSchema: schema, ...(slow.has(t.name) ? { behavior: 'NON_BLOCKING' } : {}) });
+    const description = compact ? compactDesc(t.description) : t.description;
+    functionDeclarations.push({ name: t.name, description, parametersJsonSchema: schema, ...(slow.has(t.name) ? { behavior: 'NON_BLOCKING' } : {}) });
   }
   return [{ functionDeclarations }];
 }
@@ -56,13 +65,13 @@ export const langLine = (code) => {
  */
 export function createLiveBrain({
   emit, tools, system, slow = SLOW_TOOLS, speechLang = 'auto',
-  duplex = false, liveVision = false, thinkingLevel, duplexTransport, ...liveOpts
+  duplex = false, liveVision = false, fastActions = false, thinkingLevel, duplexTransport, ...liveOpts
 }) {
   const running = new Map(); // call id → AbortController
   const held = []; // agent news waiting for a quiet moment
   const quiet = () => live.state === 'listening' && !running.size;
   const flush = () => { while (held.length && quiet()) live.pushNote(held.shift()); };
-  const buildSystem = () => `${val(system) ?? ''}\n\n${LIVE_GUIDANCE}${liveVision ? VISION_GUIDANCE : ''}${duplex ? DUPLEX_GUIDANCE : ''}${langLine(val(speechLang))}`;
+  const buildSystem = () => `${val(system) ?? ''}\n\n${LIVE_GUIDANCE}${liveVision ? VISION_GUIDANCE : ''}${duplex ? DUPLEX_GUIDANCE : ''}${fastActions ? SKYDIVE_GUIDANCE : ''}${langLine(val(speechLang))}`;
   const onLiveEvent = (e) => {
     if (e.type === 'toolCall') return batch(e.calls);
     if (e.type === 'toolCancel') return e.ids.forEach((id) => running.get(id)?.abort());
@@ -75,14 +84,14 @@ export function createLiveBrain({
         transport: duplexTransport,
         thinkingLevel: liveThinkingOf({ liveThinking: thinkingLevel }, true),
         systemInstruction: buildSystem,
-        tools: () => liveInteractionTools(val(tools)),
+        tools: () => liveInteractionTools(val(tools), { compact: !!fastActions }),
         emit: onLiveEvent,
       })
     : createLive({
         ...liveOpts,
         thinkingLevel: liveThinkingOf({ liveThinking: thinkingLevel }, false),
         systemInstruction: buildSystem,
-        tools: () => liveDeclarations(val(tools), slow),
+        tools: () => liveDeclarations(val(tools), slow, { compact: !!fastActions }),
         emit: onLiveEvent,
       });
 

@@ -31,7 +31,7 @@ fn mouse_input(flags: MOUSE_EVENT_FLAGS, data: i32) -> INPUT {
     INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { mouseData: data as _, dwFlags: flags, ..Default::default() } } }
 }
 
-pub fn press_combo(mods: u8, vk: u16) {
+fn send_combo_raw(mods: u8, vk: u16) {
     let mod_keys: Vec<u16> = [(crate::logic::MOD_CTRL, 0x11), (crate::logic::MOD_SHIFT, 0x10), (crate::logic::MOD_ALT, 0x12), (crate::logic::MOD_WIN, 0x5B)].iter().filter(|m| mods & m.0 != 0).map(|m| m.1).collect();
     let ext = if is_extended(vk) { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
     let mut seq: Vec<INPUT> = mod_keys.iter().map(|&m| key_input(m, 0, KEYBD_EVENT_FLAGS(0))).collect();
@@ -39,7 +39,17 @@ pub fn press_combo(mods: u8, vk: u16) {
     seq.push(key_input(vk, 0, ext | KEYEVENTF_KEYUP));
     seq.extend(mod_keys.iter().rev().map(|&m| key_input(m, 0, KEYEVENTF_KEYUP)));
     send(&seq);
-    ms(if B.lock().unwrap().fast { 20 } else { 50 });
+}
+
+pub fn press_combo(mods: u8, vk: u16) {
+    send_combo_raw(mods, vk);
+    ms(if B.lock().unwrap().fast { 10 } else { 50 });
+}
+
+/// Sends a single virtual-key tap immediately (no sleeps; used only for allowlisted safe media/volume VKs).
+pub fn send_vk(vk: u16) {
+    let ext = if is_extended(vk) { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
+    send(&[key_input(vk, 0, ext), key_input(vk, 0, ext | KEYEVENTF_KEYUP)]);
 }
 
 /// "cmd+a", "shift+tab", "return", "*" (cmd is Ctrl).
@@ -53,19 +63,51 @@ pub fn press_key(combo: &str) -> bool {
     }
 }
 
-/// Types text as characters (any language), one per input call; new lines and tabs as their keys.
-pub fn type_text(s: &str) {
+/// Types text as characters (any language); batches printable chars in fast mode except in WinUI Notepad.
+pub fn type_text_for(s: &str, fast: bool, notepad: bool) {
+    if !fast || notepad {
+        for ch in s.chars() {
+            match ch {
+                '\r' => {}
+                '\n' | '\t' => press_combo(0, if ch == '\n' { 0x0D } else { 0x09 }),
+                _ => {
+                    let strokes: Vec<INPUT> = unicode_strokes(ch).into_iter().map(|(unit, up)| key_input(0, unit, if up { KEYEVENTF_UNICODE | KEYEVENTF_KEYUP } else { KEYEVENTF_UNICODE })).collect();
+                    send(&strokes);
+                    // The WinUI Notepad on Windows 11 garbles characters that arrive in one big burst.
+                    ms(8);
+                }
+            }
+        }
+        return;
+    }
+    let mut batch: Vec<INPUT> = Vec::with_capacity(32);
     for ch in s.chars() {
         match ch {
             '\r' => {}
-            '\n' | '\t' => press_combo(0, if ch == '\n' { 0x0D } else { 0x09 }),
+            '\n' | '\t' => {
+                if !batch.is_empty() {
+                    send(&batch);
+                    batch.clear();
+                    ms(2);
+                }
+                send_combo_raw(0, if ch == '\n' { 0x0D } else { 0x09 });
+                ms(2);
+            }
             _ => {
-                let strokes: Vec<INPUT> = unicode_strokes(ch).into_iter().map(|(unit, up)| key_input(0, unit, if up { KEYEVENTF_UNICODE | KEYEVENTF_KEYUP } else { KEYEVENTF_UNICODE })).collect();
-                send(&strokes);
-                // The WinUI Notepad on Windows 11 garbles characters that arrive in one big burst.
-                ms(8);
+                for (unit, up) in unicode_strokes(ch) {
+                    batch.push(key_input(0, unit, if up { KEYEVENTF_UNICODE | KEYEVENTF_KEYUP } else { KEYEVENTF_UNICODE }));
+                }
+                if batch.len() >= 32 {
+                    send(&batch);
+                    batch.clear();
+                    ms(2);
+                }
             }
         }
+    }
+    if !batch.is_empty() {
+        send(&batch);
+        ms(2);
     }
 }
 
@@ -76,7 +118,7 @@ pub fn move_to(x: f64, y: f64) {
 }
 
 pub fn click(x: f64, y: f64) {
-    let gap = if B.lock().unwrap().fast { 15 } else { 40 };
+    let gap = if B.lock().unwrap().fast { 8 } else { 40 };
     move_to(x, y);
     ms(gap);
     send(&[mouse_input(MOUSEEVENTF_LEFTDOWN, 0)]);
@@ -88,13 +130,94 @@ pub fn click(x: f64, y: f64) {
 /// Turns the wheel at a spot: notches up (positive) or down, and right (positive) or left.
 pub fn wheel(x: f64, y: f64, dy: i32, dx: i32) {
     move_to(x, y);
-    ms(if B.lock().unwrap().fast { 15 } else { 30 });
+    ms(if B.lock().unwrap().fast { 10 } else { 30 });
     if dy != 0 {
         send(&[mouse_input(MOUSEEVENTF_WHEEL, dy * 120)]);
     }
     if dx != 0 {
         send(&[mouse_input(MOUSEEVENTF_HWHEEL, dx * 120)]);
     }
+}
+
+/// Fast key chord on the front window with HANDS_OFF safety check and zero UIA tree walks.
+pub fn run_key_fast(combo: &str) -> Value {
+    if let Some(name) = front_hands_off() {
+        return json!({ "ok": false, "error": format!("Blocked for safety: {name} is in front, and I never type or click in it.") });
+    }
+    let Some((mods, vk)) = parse_combo(combo) else {
+        return json!({ "ok": false, "error": format!("unknown key {combo}") });
+    };
+    send_combo_raw(mods, vk);
+    ms(8);
+    json!({ "ok": true, "key": combo })
+}
+
+/// Fast wheel scroll on the front window with HANDS_OFF checks, cursor restore, and zero UIA walks.
+pub fn run_scroll_fast(dir: &str, amount: i32) -> Value {
+    if let Some(name) = front_hands_off() {
+        return json!({ "ok": false, "error": format!("Blocked for safety: {name} is in front, and I never scroll in it.") });
+    }
+    let h = front_hwnd();
+    let r = if !h.0.is_null() { px_to_pt(frame_px(h)) } else { primary().pt() };
+    let area = if r.w > 10.0 && r.h > 10.0 { r } else { primary().pt() };
+    let (cx, cy) = (area.mid_x(), area.mid_y());
+    if let Some(name) = window_at(cx, cy).and_then(|u| hands_off(&u.exe)) {
+        return json!({ "ok": false, "error": format!("Blocked for safety: that spot is on {name}, and I never scroll in it.") });
+    }
+    let (dy, dx) = match dir.to_lowercase().as_str() {
+        "up" => (1, 0),
+        "left" => (0, -1),
+        "right" => (0, 1),
+        _ => (-1, 0),
+    };
+    let count = amount.clamp(1, 30);
+    let mut saved = POINT::default();
+    let has_saved = unsafe { GetCursorPos(&mut saved) }.is_ok();
+    let (px, py) = pt_to_px(cx, cy);
+    let _ = unsafe { SetCursorPos(px, py) };
+    ms(8);
+    let mut evs = Vec::with_capacity(2);
+    if dy != 0 {
+        evs.push(mouse_input(MOUSEEVENTF_WHEEL, dy * count * 120));
+    }
+    if dx != 0 {
+        evs.push(mouse_input(MOUSEEVENTF_HWHEEL, dx * count * 120));
+    }
+    send(&evs);
+    ms(8);
+    if has_saved {
+        let mut cur = POINT::default();
+        if unsafe { GetCursorPos(&mut cur) }.is_ok() && !user_moved_mouse((px, py), (cur.x, cur.y), 40) {
+            let _ = unsafe { SetCursorPos(saved.x, saved.y) };
+        }
+    }
+    json!({ "ok": true, "direction": dir, "amount": count })
+}
+
+/// Fast global click with HANDS_OFF checks, cursor restore, and zero UIA walks.
+pub fn run_click_fast(x: f64, y: f64) -> Value {
+    if let Some(name) = front_hands_off() {
+        return json!({ "ok": false, "error": format!("Blocked for safety: {name} is in front, and I never click in it.") });
+    }
+    if let Some(name) = window_at(x, y).and_then(|u| hands_off(&u.exe)) {
+        return json!({ "ok": false, "error": format!("Blocked for safety: that spot is on {name}, and I never click in it.") });
+    }
+    let mut saved = POINT::default();
+    let has_saved = unsafe { GetCursorPos(&mut saved) }.is_ok();
+    let (px, py) = pt_to_px(x, y);
+    let _ = unsafe { SetCursorPos(px, py) };
+    ms(8);
+    send(&[mouse_input(MOUSEEVENTF_LEFTDOWN, 0)]);
+    ms(8);
+    send(&[mouse_input(MOUSEEVENTF_LEFTUP, 0)]);
+    ms(8);
+    if has_saved {
+        let mut cur = POINT::default();
+        if unsafe { GetCursorPos(&mut cur) }.is_ok() && !user_moved_mouse((px, py), (cur.x, cur.y), 40) {
+            let _ = unsafe { SetCursorPos(saved.x, saved.y) };
+        }
+    }
+    json!({ "ok": true, "x": x, "y": y })
 }
 
 // ---------- borrowing the real cursor ----------
@@ -159,16 +282,18 @@ fn take_real() -> bool {
     };
     B.lock().unwrap().used_real = true;
     progress(json!({ "ev": "borrow" }));
-    ms(if fast { 120 } else { 900 });
+    let need_idle = if fast { 150 } else { 1000 };
+    if !fast {
+        ms(900);
+    }
     let until = Instant::now() + Duration::from_secs(if fast { 3 } else { 8 });
-    let need_idle = if fast { 250 } else { 1000 };
     while idle_ms() < need_idle {
         if Instant::now() > until {
             progress(json!({ "ev": "return" }));
             B.lock().unwrap().user_busy = true;
             return false;
         }
-        ms(if fast { 50 } else { 100 });
+        ms(if fast { 25 } else { 100 });
     }
     let mut p = POINT::default();
     let _ = unsafe { GetCursorPos(&mut p) };
@@ -206,6 +331,8 @@ struct Ctx {
     w: Win,
     target: String,
     controls: Vec<(Node, Value)>,
+    controls_loaded: bool,
+    fast: bool,
     done: Vec<String>,
     i: usize,
     clicked_spot: bool,
@@ -232,6 +359,12 @@ fn page_lines(w: &Win, cap: usize) -> Vec<String> {
 }
 
 impl Ctx {
+    fn ensure_controls(&mut self) {
+        if !self.controls_loaded {
+            self.controls = walk(&self.w);
+            self.controls_loaded = true;
+        }
+    }
     fn n(&self) -> usize {
         self.i + 1
     }
@@ -301,11 +434,11 @@ impl Ctx {
         if let Some(f) = live_rect(&e.el) {
             if !self.w.r.contains(f.mid_x(), f.mid_y().min(f.y + 12.0)) {
                 scroll_into_view(&e.el);
-                ms(300);
+                ms(if self.fast { 80 } else { 300 });
             }
         }
         focus(&e.el);
-        ms(80);
+        ms(if self.fast { 25 } else { 80 });
         if !e.web && set_value(&e.el, text) && value(&e.el) == text {
             return (true, text.to_string());
         }
@@ -315,15 +448,15 @@ impl Ctx {
         if let Some(f) = live_rect(&e.el) {
             click(f.mid_x(), f.mid_y().min(f.y + 12.0));
         }
-        ms(80);
+        ms(if self.fast { 25 } else { 80 });
         let here = is_focused(&e.el)
             || focused().is_some_and(|(f, _, _)| same(&f, &e.el) || live_rect(&f).zip(live_rect(&e.el)).is_some_and(|(a, b)| a.intersects(&b)));
         if !here {
             return (false, value(&e.el));
         }
         press_key("ctrl+a");
-        type_text(text);
-        ms(120);
+        type_text_for(text, self.fast, self.w.exe.eq_ignore_ascii_case("notepad"));
+        ms(if self.fast { 40 } else { 120 });
         (true, value(&e.el))
     }
 
@@ -524,17 +657,22 @@ impl Ctx {
         format!("{}|{}#", cur.id, cur.title) + &walk(&cur).iter().map(|c| format!("{}|{}", c.1["role"].as_str().unwrap_or(""), label_of(&c.1))).collect::<Vec<_>>().join(";")
     }
 
-    fn step(&mut self, s: &Value, what: &str, sig_before: &mut Option<String>, early: &[usize]) -> Result<(), String> {
+    fn step(&mut self, s: &Value, what: &str, sig_before: &mut Option<String>, early: &[usize], need_refresh: bool) -> Result<(), String> {
         // Earlier steps may have moved the plan's window, or closed it and opened another (Ctrl+N over a dialog):
-        // text was looked for inside the old window's rectangle.
-        if what != "wait" {
+        // text was looked for inside the old window's rectangle. Step 0 already resolved the window.
+        if what != "wait" && self.i > 0 {
             if let Some(cur) = current_window(&windows(), &self.w) {
                 let moved = cur.id != self.w.id;
                 B.lock().unwrap().win = Some(cur.clone());
                 self.w = cur;
                 if moved {
                     self.switched = true;
-                    self.controls = walk(&self.w);
+                    if need_refresh || matches!(what, "focus" | "click" | "set" | "press_button" | "fill" | "choose" | "click_text") {
+                        self.controls = walk(&self.w);
+                        self.controls_loaded = true;
+                    } else {
+                        self.controls_loaded = false;
+                    }
                 }
             }
         }
@@ -542,6 +680,7 @@ impl Ctx {
         let confirmed = s.get("confirmed").and_then(Value::as_bool) == Some(true);
         match what {
             "focus" | "click" | "set" | "press_button" => {
+                self.ensure_controls();
                 let Some((e, info)) = self.el(s) else {
                     return Err(format!("Step {n}: no control with id {}. Call read_window again.", s.get("id").map_or("?".into(), |v| v.to_string())));
                 };
@@ -576,12 +715,18 @@ impl Ctx {
                     }
                     self.done.push(format!("clicked {}", or("control")));
                 }
-                ms(150);
-                if pressing {
-                    self.controls = walk(&self.w);
+                if need_refresh || !self.fast {
+                    ms(if self.fast { 35 } else { 150 });
+                    if pressing {
+                        self.controls = walk(&self.w);
+                        self.controls_loaded = true;
+                    }
+                } else if pressing {
+                    self.controls_loaded = false;
                 }
             }
             "click_text" => {
+                self.ensure_controls();
                 let q = s_str(s, "text").unwrap_or("").to_string();
                 let mut tree = self.tree();
                 // A checkbox or radio by its label: press the control itself; clicking the words doesn't always tick it.
@@ -601,7 +746,7 @@ impl Ctx {
                         hit = Some((same[k].0.clone(), same[k].1["text"].as_str().unwrap_or(&q).to_string()));
                         if !rects[k].is_empty() && !self.w.r.contains(rects[k].mid_x(), rects[k].mid_y()) {
                             scroll_into_view(&same[k].0.el);
-                            ms(300);
+                            ms(if self.fast { 80 } else { 300 });
                         }
                     }
                 } else {
@@ -648,8 +793,13 @@ impl Ctx {
                     self.real_click(f.mid_x(), f.mid_y())?;
                 }
                 self.done.push(format!("clicked \"{text}\"{opened}"));
-                ms(150);
-                self.controls = walk(&self.w);
+                if need_refresh || !self.fast {
+                    ms(if self.fast { 35 } else { 150 });
+                    self.controls = walk(&self.w);
+                    self.controls_loaded = true;
+                } else {
+                    self.controls_loaded = false;
+                }
             }
             "type" => {
                 // Typing outside a text field fires page shortcuts, so the cursor must be in one (or just clicked there).
@@ -665,12 +815,12 @@ impl Ctx {
                 let before = focus_el.as_ref().and_then(|f| readable_value(&f.0));
                 let into = focus_el.as_ref().map(|f| empty_node(f.0.clone(), password));
                 self.emit_step("type", into.as_ref(), None, "", Some(text));
-                type_text(text);
+                type_text_for(text, self.fast, self.w.exe.eq_ignore_ascii_case("notepad"));
                 // Typing the app dropped must stop here: a following Return would submit whatever the field held before.
                 // A field with nothing to read back can't be checked: unconfirmed (as on the Mac), not a stop.
                 let mut unconfirmed = false;
                 if !text.is_empty() && !password && editable {
-                    ms(120);
+                    ms(if self.fast { 40 } else { 120 });
                     let now = focus_el.as_ref().and_then(|f| readable_value(&f.0));
                     match type_verdict(before.as_deref(), now.as_deref(), text) {
                         TypeVerdict::Dropped => {
@@ -683,6 +833,7 @@ impl Ctx {
                 self.done.push(if !editable { "typed text (the app doesn't show its fields, so check the result on screen)".into() } else if unconfirmed { TYPED_UNCONFIRMED.into() } else { "typed text".into() });
             }
             "fill" => {
+                self.ensure_controls();
                 let text = s_str(s, "text").unwrap_or("");
                 let mut s = s.clone();
                 if s.get("id").is_none() {
@@ -692,8 +843,9 @@ impl Ctx {
                 }
                 let name = s_str(&s, "field").unwrap_or("").to_string();
                 if self.el(&s).is_none() && self.field_for(&name, &FIELD_CTS).is_none() {
-                    ms(300);
+                    ms(if self.fast { 100 } else { 300 });
                     self.controls = walk(&self.w);
+                    self.controls_loaded = true;
                 }
                 // Same field under every post ("Write a reply…"): the one that goes with the near text.
                 let mut near_field = None;
@@ -730,9 +882,15 @@ impl Ctx {
                     return Err(format!("Step {n}: typed into \"{label}\" but it shows \"{}\". If a cookie banner or pop-up covers the page, close it first (click_text its button), then fill again; otherwise check the field with read_window.", prefix(&shows, 80)));
                 }
                 self.done.push(format!("{label} = \"{}\"", if e.password { "••••".into() } else { prefix(&shows, 60) }));
-                self.controls = walk(&self.w);
+                if need_refresh || !self.fast {
+                    self.controls = walk(&self.w);
+                    self.controls_loaded = true;
+                } else {
+                    self.controls_loaded = false;
+                }
             }
             "choose" => {
+                self.ensure_controls();
                 // A dropdown by label or id: open it, find the option (scrolling the list if needed) and pick it. Falls
                 // back to typing the option and Return, which most dropdowns accept.
                 let option = s_str(s, "option").or(s_str(s, "text")).unwrap_or("").to_string();
@@ -758,7 +916,7 @@ impl Ctx {
                 if !expand(&e.el) {
                     self.activate(&e)?;
                 }
-                ms(350);
+                ms(if self.fast { 120 } else { 350 });
                 let typeable = (e.ct == CT_COMBOBOX && e.editable()) || e.ct == CT_EDIT;
                 let pick = |o: &Node| -> Result<(), String> {
                     scroll_into_view(&o.el);
@@ -771,7 +929,7 @@ impl Ctx {
                 if let Some(o) = self.find_option(&option, &e) {
                     pick(&o)?;
                 } else if typeable && self.type_into(&e, &option).0 && {
-                    ms(500);
+                    ms(if self.fast { 180 } else { 500 });
                     true
                 } {
                     // Type-to-search: the suggestions appear once there's text in the box.
@@ -798,22 +956,30 @@ impl Ctx {
                     self.real()?;
                     let f = focused();
                     if f.as_ref().is_some_and(|f| same(&f.0, &e.el) || editable_now(&f.0, f.2)) || e.ct == CT_COMBOBOX {
-                        type_text(&option);
-                        ms(350);
+                        type_text_for(&option, self.fast, self.w.exe.eq_ignore_ascii_case("notepad"));
+                        ms(if self.fast { 120 } else { 350 });
                         press_key("return");
                     } else {
                         press_key("escape");
                         return Err(format!("Step {n}: opened \"{label}\" but no option \"{option}\" showed up. Take a screenshot to see the choices."));
                     }
                 }
-                ms(450);
+                ms(if self.fast { 120 } else { 450 });
                 let shows = Some(value(&e.el)).filter(|v| !v.is_empty()).unwrap_or_default();
                 let took = shows.is_empty() || fold(&shows).contains(&prefix(&fold(&option), 40));
                 let showing = if shows.is_empty() { String::new() } else { format!(" (shows \"{}\")", prefix(&shows, 60)) };
                 self.done.push(if took { format!("chose \"{option}\" in {label}{showing}") } else { format!("tried to choose \"{option}\" in {label}, but it still shows \"{}\"", prefix(&shows, 60)) });
-                self.controls = walk(&self.w);
+                if need_refresh || !self.fast {
+                    self.controls = walk(&self.w);
+                    self.controls_loaded = true;
+                } else {
+                    self.controls_loaded = false;
+                }
             }
             "scroll" => {
+                if s.get("id").is_some_and(|v| !v.is_null()) {
+                    self.ensure_controls();
+                }
                 let dir = s_str(s, "direction").unwrap_or("down").to_lowercase();
                 let count = s.get("amount").and_then(Value::as_i64).unwrap_or(5).clamp(1, 30);
                 let inner = self.w.r.inset(4.0, 4.0);
@@ -856,6 +1022,10 @@ impl Ctx {
                     }
                     let more = if rounds > 2 { format!(" (more loaded {} times)", rounds - 1) } else { String::new() };
                     self.done.push(format!("scrolled to the {}{more}", if dir == "up" { "top" } else { "end" }));
+                } else if self.fast {
+                    wheel(p.0, p.1, dy * count as i32, dx * count as i32);
+                    ms(25);
+                    self.done.push(format!("scrolled {dir}"));
                 } else {
                     for _ in 0..count {
                         wheel(p.0, p.1, dy, dx);
@@ -864,7 +1034,12 @@ impl Ctx {
                     ms(250);
                     self.done.push(format!("scrolled {dir}"));
                 }
-                self.controls = walk(&self.w);
+                if need_refresh || !self.fast {
+                    self.controls = walk(&self.w);
+                    self.controls_loaded = true;
+                } else {
+                    self.controls_loaded = false;
+                }
             }
             "key" => {
                 let key = s_str(s, "key").unwrap_or("");
@@ -941,20 +1116,30 @@ fn empty_node(el: windows::Win32::UI::Accessibility::IUIAutomationElement, passw
     }
 }
 
-/// After a click or key press the page may be loading: re-read until the controls stop changing (max ~1 s).
-fn settle(w: &Win, fast: bool) -> Vec<(Node, Value)> {
+/// After a click or key press the page may be loading: re-read until the controls stop changing.
+/// Fast mode waits 50 ms and reads the tree once; both controls and text come from the same Tree.
+fn settle(w: &Win, fast: bool) -> (Vec<(Node, Value)>, Vec<String>) {
+    if fast {
+        ms(50);
+        let tree = Tree::of_window(w);
+        let ctrls = tree.walk(w.r, 260);
+        let texts = page_text(tree.scan_text(w.r).0, 2000);
+        return (ctrls, texts);
+    }
     let sig = |c: &[(Node, Value)]| c.iter().map(|c| format!("{}|{}", c.1["role"], c.1["label"])).collect::<Vec<_>>();
-    let mut cur = walk(w);
-    let (iters, wait) = if fast { (3, 80) } else { (4, 200) };
-    for _ in 0..iters {
-        ms(wait);
+    let mut tree = Tree::of_window(w);
+    let mut cur = tree.walk(w.r, 260);
+    for _ in 0..4 {
+        ms(200);
         let prev = sig(&cur);
-        cur = walk(w);
+        tree = Tree::of_window(w);
+        cur = tree.walk(w.r, 260);
         if sig(&cur) == prev {
             break;
         }
     }
-    cur
+    let texts = page_text(tree.scan_text(w.r).0, 2000);
+    (cur, texts)
 }
 
 pub fn run_act(arg: &str) -> Value {
@@ -971,6 +1156,7 @@ pub fn run_act(arg: &str) -> Value {
     }
     let bg = std::env::var("JARVIS_BG").as_deref() != Ok("0");
     let fast = plan.get("fast").and_then(Value::as_bool).unwrap_or(false);
+    let skip_read = plan.get("skip_read").and_then(Value::as_bool).unwrap_or(false);
     {
         let mut b = B.lock().unwrap();
         b.bg = bg;
@@ -982,7 +1168,9 @@ pub fn run_act(arg: &str) -> Value {
     if !bg && !bring_to_front(&w) {
         return json!({ "ok": false, "error": format!("Couldn't bring {} to the front, so nothing was typed or clicked. Ask the user to click its window once, then try again.", w.app), "done": [] });
     }
-    let mut c = Ctx { controls: walk(&w), w, target, done: vec![], i: 0, clicked_spot: false, switched: false };
+    let load_upfront = plan_needs_controls(&steps);
+    let controls = if load_upfront { walk(&w) } else { vec![] };
+    let mut c = Ctx { controls, controls_loaded: load_upfront, fast, w, target, done: vec![], i: 0, clicked_spot: false, switched: false };
     progress(json!({ "ev": "start", "window": win_info(&c.w), "steps": steps.len() }));
     let dos: Vec<&str> = steps.iter().map(|s| s_str(s, "do").unwrap_or("")).collect();
     let early = react_waits(&dos);
@@ -990,6 +1178,7 @@ pub fn run_act(arg: &str) -> Value {
     for (i, s) in steps.iter().enumerate() {
         c.i = i;
         let what = dos[i];
+        let need_refresh = remaining_needs_controls(&steps, i);
         if check_user_override() {
             return json!({ "ok": false, "cancelled": true, "userOverride": true, "error": "Stopped because you moved the mouse.", "done": c.done });
         }
@@ -1032,7 +1221,7 @@ pub fn run_act(arg: &str) -> Value {
                 return c.stop_json(format!("Step {}: {other} is in front instead of {}, so I stopped before typing into the wrong app.", i + 1, c.w.app));
             }
         }
-        if let Err(e) = c.step(s, what, &mut sig_before, &early) {
+        if let Err(e) = c.step(s, what, &mut sig_before, &early, need_refresh) {
             return c.stop_json(e);
         }
         if B.lock().unwrap().used_real {
@@ -1043,11 +1232,12 @@ pub fn run_act(arg: &str) -> Value {
     }
     // A click or key may have changed the page: hand back what's there now, so no read_window round trip is needed.
     let changing = dos.iter().any(|d| ["click", "click_text", "press_button", "key", "click_at", "fill", "choose", "scroll", "set"].contains(d));
-    if changing {
+    if changing && !skip_read {
         // After a switch to a window the plan opened, show that one while it is still open.
         let w2 = c.switched.then(|| windows().into_iter().find(|x| x.id == c.w.id)).flatten().or_else(|| resolve(&c.target)).unwrap_or_else(|| c.w.clone());
-        let now: Vec<Value> = settle(&w2, fast).into_iter().map(|c| c.1).collect();
-        return json!({ "ok": true, "done": c.done, "window": win_info(&w2), "controls": now, "texts": page_lines(&w2, 2000) });
+        let (ctrls, texts) = settle(&w2, fast);
+        let now: Vec<Value> = ctrls.into_iter().map(|c| c.1).collect();
+        return json!({ "ok": true, "done": c.done, "window": win_info(&w2), "controls": now, "texts": texts });
     }
     json!({ "ok": true, "done": c.done, "window": win_info(&c.w) })
 }

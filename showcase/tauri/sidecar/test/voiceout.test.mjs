@@ -94,10 +94,13 @@ const bursty = (p, id, t0) => { for (let i = 0; i < 40; i++) p.at(t0 + i * 0.1 +
   p.ctx().state = 'suspended';
   assert.equal(p.out.finished('r3'), false);
 }
-{ // Duplex audio chunks use a tight 0.06s initial cushion without changing default LEAD (0.12s).
+{ // Duplex chunks use 0.035s cushion and fast chunks use 0.05s without changing default LEAD (0.12s).
   const p = player(false);
   p.out.handle({ id: 'd1', rate: 24000, pcm: chunk, duplex: true });
-  assert.ok(Math.abs(p.starts.at(-1).at - 0.06) < 1e-9, `expected 0.06s duplex lead, got ${p.starts.at(-1).at}`);
+  assert.ok(Math.abs(p.starts.at(-1).at - 0.035) < 1e-9, `expected 0.035s duplex lead, got ${p.starts.at(-1).at}`);
+  const p2 = player(false);
+  p2.out.handle({ id: 'f1', rate: 24000, pcm: chunk, fast: true });
+  assert.ok(Math.abs(p2.starts.at(-1).at - 0.05) < 1e-9, `expected 0.05s fast lead, got ${p2.starts.at(-1).at}`);
   assert.equal(p.out.lead(), 0.12, 'default lead remains 0.12');
 }
 console.log('voiceout tests: passed');

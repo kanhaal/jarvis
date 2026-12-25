@@ -4,6 +4,9 @@ import { SAFE, checkFastPathAction } from './safety.mjs';
 
 export const FAST_OPEN_APPS = {
   chrome: { darwin: 'Google Chrome', win32: 'chrome', linux: 'google-chrome', label: 'Chrome' },
+  edge: { darwin: 'Microsoft Edge', win32: 'msedge', linux: 'microsoft-edge', label: 'Edge' },
+  firefox: { darwin: 'Firefox', win32: 'firefox', linux: 'firefox', label: 'Firefox' },
+  brave: { darwin: 'Brave Browser', win32: 'brave', linux: 'brave-browser', label: 'Brave' },
   browser: { darwin: 'Safari', win32: 'msedge', linux: 'xdg-open', label: 'Browser' },
   spotify: { darwin: 'Spotify', win32: 'Spotify', linux: 'spotify', label: 'Spotify' },
   calculator: { darwin: 'Calculator', win32: 'calc', linux: 'gnome-calculator', label: 'Calculator' },
@@ -20,6 +23,35 @@ export const FAST_OPEN_APPS = {
   mail: { darwin: 'Mail', win32: 'outlookmail', linux: 'thunderbird', label: 'Mail' },
   slack: { darwin: 'Slack', win32: 'Slack', linux: 'slack', label: 'Slack' },
   discord: { darwin: 'Discord', win32: 'Discord', linux: 'discord', label: 'Discord' },
+  whatsapp: { darwin: 'WhatsApp', win32: 'WhatsApp', linux: 'whatsapp', label: 'WhatsApp' },
+  telegram: { darwin: 'Telegram', win32: 'Telegram', linux: 'telegram-desktop', label: 'Telegram' },
+  teams: { darwin: 'Microsoft Teams', win32: 'Teams', linux: 'teams', label: 'Teams' },
+  zoom: { darwin: 'zoom.us', win32: 'Zoom', linux: 'zoom', label: 'Zoom' },
+  vlc: { darwin: 'VLC', win32: 'vlc', linux: 'vlc', label: 'VLC' },
+  notion: { darwin: 'Notion', win32: 'Notion', linux: 'notion', label: 'Notion' },
+  figma: { darwin: 'Figma', win32: 'Figma', linux: 'figma', label: 'Figma' },
+  obsidian: { darwin: 'Obsidian', win32: 'Obsidian', linux: 'obsidian', label: 'Obsidian' },
+  steam: { darwin: 'Steam', win32: 'steam', linux: 'steam', label: 'Steam' },
+  word: { darwin: 'Microsoft Word', win32: 'winword', linux: 'libreoffice-writer', label: 'Word' },
+  excel: { darwin: 'Microsoft Excel', win32: 'excel', linux: 'libreoffice-calc', label: 'Excel' },
+  powerpoint: { darwin: 'Microsoft PowerPoint', win32: 'powerpnt', linux: 'libreoffice-impress', label: 'PowerPoint' },
+  settings: { darwin: 'System Settings', win32: 'ms-settings:', linux: 'gnome-control-center', label: 'Settings' },
+  paint: { darwin: 'Preview', win32: 'mspaint', linux: 'gimp', label: 'Paint' },
+  postman: { darwin: 'Postman', win32: 'Postman', linux: 'postman', label: 'Postman' },
+};
+
+export const FAST_OPEN_SITES = {
+  youtube: { url: 'https://www.youtube.com/', label: 'YouTube' },
+  github: { url: 'https://github.com/', label: 'GitHub' },
+  gmail: { url: 'https://mail.google.com/', label: 'Gmail' },
+  google: { url: 'https://www.google.com/', label: 'Google' },
+  chatgpt: { url: 'https://chatgpt.com/', label: 'ChatGPT' },
+  reddit: { url: 'https://www.reddit.com/', label: 'Reddit' },
+  wikipedia: { url: 'https://en.wikipedia.org/', label: 'Wikipedia' },
+  netflix: { url: 'https://www.netflix.com/', label: 'Netflix' },
+  'google docs': { url: 'https://docs.google.com/', label: 'Google Docs' },
+  'google drive': { url: 'https://drive.google.com/', label: 'Google Drive' },
+  'google calendar': { url: 'https://calendar.google.com/', label: 'Google Calendar' },
 };
 
 const NEGATION_OR_QUESTION_RE = /\b(don'?t|do not|never|not|no|won'?t|shouldn'?t|wouldn'?t|what|why|how|when|where|who|which|if|whether|did|does|is|are|was|were|should|could i|would)\b/i;
@@ -33,10 +65,17 @@ function normalize(raw) {
   return s;
 }
 
+const cleanQuery = (q) => {
+  const s = String(q ?? '').trim();
+  if (s.length < 2 || s.length > 80) return null;
+  if (/[\x00-\x1f\x7f<>`\\|;]|https?:/i.test(s)) return null;
+  return s;
+};
+
 /** Matches an unambiguous, single-clause imperative intent suitable for speculative execution. */
 export function matchFastIntent(rawText, { platform = process.platform, allowActions = false } = {}) {
   const s = normalize(rawText);
-  if (!s || s.length > 64) return null;
+  if (!s || s.length > 100) return null;
   // Never speculatively trigger on multi-clause utterances or negations/questions.
   if (/\b(and|then|but|or|after|before)\b/.test(s)) return null;
   if (/^(stop|cancel|abort|never mind|nevermind|hold on stop)$/.test(s)) {
@@ -44,8 +83,24 @@ export function matchFastIntent(rawText, { platform = process.platform, allowAct
   }
   if (NEGATION_OR_QUESTION_RE.test(s) || /\?$/.test(String(rawText ?? '').trim())) return null;
 
-  // Volume
+  // Instant web searches (debounced so trailing words settle cleanly).
   let m;
+  if ((m = /^(?:search\s+google\s+for|google)\s+(.+)$/.exec(s))) {
+    const q = cleanQuery(m[1]);
+    if (q) {
+      return { kind: 'open', key: `search:google:${q}`, target: `https://www.google.com/search?q=${encodeURIComponent(q)}`, label: `Searching Google for ${q}`, ack: `Searching Google for ${q}.`, debounceMs: 280 };
+    }
+  }
+  if ((m = /^(?:search\s+youtube\s+for|youtube\s+search)\s+(.+)$/.exec(s))) {
+    const q = cleanQuery(m[1]);
+    if (q) {
+      return { kind: 'open', key: `search:youtube:${q}`, target: `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`, label: `Searching YouTube for ${q}`, ack: `Searching YouTube for ${q}.`, debounceMs: 280 };
+    }
+  }
+
+  if (s.length > 64) return null;
+
+  // Volume
   if ((m = /^(?:set\s+)?(?:the\s+)?volume(?:\s+level)?(?:\s+to)?\s+(\d{1,3})\s*%?$/.exec(s))) {
     const level = Number(m[1]);
     if (level >= 0 && level <= 100) {
@@ -90,7 +145,7 @@ export function matchFastIntent(rawText, { platform = process.platform, allowAct
     return { kind: 'media', key: 'media:prev', args: { action: 'previous' }, label: 'Previous track', ack: 'Previous track.', debounceMs: 0 };
   }
 
-  // Scroll (gated on allowActions)
+  // Scroll & non-destructive navigation shortcuts (strictly gated on allowActions)
   if (allowActions) {
     if (/^(?:scroll\s+down|page\s+down)$/.test(s)) {
       return { kind: 'scroll', key: 'scroll:down', direction: 'down', amount: s.startsWith('page') ? 8 : 5, label: 'Scroll down', ack: 'Scrolled down.', debounceMs: 0 };
@@ -98,14 +153,40 @@ export function matchFastIntent(rawText, { platform = process.platform, allowAct
     if (/^(?:scroll\s+up|page\s+up)$/.test(s)) {
       return { kind: 'scroll', key: 'scroll:up', direction: 'up', amount: s.startsWith('page') ? 8 : 5, label: 'Scroll up', ack: 'Scrolled up.', debounceMs: 0 };
     }
+    const mod = platform === 'darwin' ? 'cmd' : 'ctrl';
+    const shortcuts = [
+      [/^new\s+tab$/, `${mod}+t`, 'New tab'],
+      [/^next\s+tab$/, 'ctrl+tab', 'Next tab'],
+      [/^(?:previous|prev)\s+tab$/, 'ctrl+shift+tab', 'Previous tab'],
+      [/^reopen\s+tab$/, `${mod}+shift+t`, 'Reopened tab'],
+      [/^(?:refresh|reload)(?:\s+page)?$/, `${mod}+r`, 'Refreshed'],
+      [/^go\s+back$/, platform === 'darwin' ? 'cmd+[' : 'alt+left', 'Back'],
+      [/^go\s+forward$/, platform === 'darwin' ? 'cmd+]' : 'alt+right', 'Forward'],
+      [/^zoom\s+in$/, `${mod}+=`, 'Zoomed in'],
+      [/^zoom\s+out$/, `${mod}+-`, 'Zoomed out'],
+      [/^(?:fullscreen|full\s+screen|exit\s+fullscreen|exit\s+full\s+screen)$/, platform === 'darwin' ? 'ctrl+cmd+f' : 'f11', 'Toggled fullscreen'],
+      [/^(?:switch\s+window|next\s+window)$/, platform === 'darwin' ? 'cmd+tab' : 'alt+tab', 'Switched window'],
+      [/^scroll\s+to\s+top$/, 'home', 'Scrolled to top'],
+      [/^scroll\s+to\s+bottom$/, 'end', 'Scrolled to bottom'],
+      [/^(?:toggle\s+captions|captions)$/, 'c', 'Toggled captions'],
+    ];
+    for (const [re, key, label] of shortcuts) {
+      if (re.test(s)) {
+        return { kind: 'shortcut', key, label, ack: `${label}.`, debounceMs: 0 };
+      }
+    }
   }
 
-  // Open allowlisted app
-  if ((m = /^(?:open|launch|start)\s+([a-z ]+)$/.exec(s))) {
-    const appKey = m[1].trim();
-    const spec = FAST_OPEN_APPS[appKey];
-    if (spec && spec[platform] && spec[platform] !== 'xdg-open') {
-      return { kind: 'open', key: `open:${appKey}`, target: spec[platform], label: `Opening ${spec.label}`, ack: `Opening ${spec.label}.`, debounceMs: 0 };
+  // Open allowlisted app or website
+  if ((m = /^(?:open|launch|start|go\s+to)\s+([a-z ]+)$/.exec(s))) {
+    const key = m[1].trim();
+    const site = FAST_OPEN_SITES[key];
+    if (site) {
+      return { kind: 'open', key: `site:${key}`, target: site.url, label: `Opening ${site.label}`, ack: `Opening ${site.label}.`, debounceMs: 0 };
+    }
+    const spec = FAST_OPEN_APPS[key];
+    if (spec && spec[platform] && spec[platform] !== 'xdg-open' && !spec[platform].includes(':')) {
+      return { kind: 'open', key: `open:${key}`, target: spec[platform], label: `Opening ${spec.label}`, ack: `Opening ${spec.label}.`, debounceMs: 0 };
     }
   }
 

@@ -228,6 +228,8 @@ export function createSystemController({
   readFile = fs.readFileSync,
   readdir = fs.readdirSync,
   osInfo,
+  winWorker = null,
+  fastHands = null,
 } = {}) {
   const info = () => osInfo ?? {
     hostname: os.hostname(),
@@ -260,9 +262,15 @@ export function createSystemController({
 
   async function battery() {
     if (platform === 'win32') {
-      const r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_BATTERY_SCRIPT]);
-      if (r.err && !r.stdout.trim()) throw new Error(r.stderr.trim() || 'Could not read battery status.');
-      const parsed = parseJson(r.stdout);
+      let parsed;
+      const w = winWorker ? await winWorker.call('battery').catch(() => null) : null;
+      if (w?.ok) {
+        parsed = w.data;
+      } else {
+        const r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_BATTERY_SCRIPT]);
+        if (r.err && !r.stdout.trim()) throw new Error(r.stderr.trim() || 'Could not read battery status.');
+        parsed = parseJson(r.stdout);
+      }
       const b = Array.isArray(parsed) ? parsed[0] : parsed;
       if (!b || b.EstimatedChargeRemaining == null) {
         return { hasBattery: false, percent: null, charging: null, status: 'ac', minutesRemaining: null, text: 'No battery detected (running on AC power).' };
@@ -306,6 +314,16 @@ export function createSystemController({
 
   async function volume(op = 'get', level) {
     if (platform === 'win32') {
+      if ((op === 'up' || op === 'down') && fastHands) {
+        const f = await fastHands(['vk', `volume_${op}`]).catch(() => null);
+        if (f?.ok) return { text: op === 'up' ? 'Turned volume up.' : 'Turned volume down.' };
+      }
+      if (winWorker) {
+        const w = await winWorker.call('vol', { action: op, ...(level == null ? {} : { level: clamp(level) }) }).catch(() => null);
+        if (w?.ok) {
+          return { level: w.level, muted: !!w.muted, text: w.muted ? `Volume is muted (${w.level}%).` : `Volume is at ${w.level}%.` };
+        }
+      }
       const env = { ...process.env, JARVIS_VOL_ACTION: op, JARVIS_VOL_LEVEL: level == null ? '' : String(clamp(level)) };
       const r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_VOLUME_SCRIPT], { env });
       if (r.err) throw new Error(r.stderr.trim() || 'Could not control Windows volume.');
@@ -380,6 +398,15 @@ export function createSystemController({
 
   async function brightness(op = 'get', level) {
     if (platform === 'win32') {
+      if (winWorker) {
+        const w = await winWorker.call('brightness', { action: op, ...(level == null ? {} : { level: clamp(level) }) }).catch(() => null);
+        if (w?.ok) {
+          if (w.supported === false) {
+            return { supported: false, text: 'Hardware brightness control is not exposed by this display.' };
+          }
+          return { supported: true, level: w.level, text: `Brightness is at ${w.level}%.` };
+        }
+      }
       const env = { ...process.env, JARVIS_BRIGHT_ACTION: op, JARVIS_BRIGHT_LEVEL: level == null ? '' : String(clamp(level)) };
       const r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_BRIGHTNESS_SCRIPT], { env });
       if (r.err && !r.stdout.trim()) throw new Error(r.stderr.trim() || 'Could not control brightness.');
@@ -521,11 +548,18 @@ export function createSystemController({
   async function closeApp(app) {
     const name = String(app ?? '').trim();
     if (platform === 'win32') {
-      const r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_CLOSE_APP_SCRIPT], {
-        env: { ...process.env, JARVIS_APP: name },
-      });
-      if (r.err) throw new Error(r.stderr.trim() || `Could not close ${name}.`);
-      const data = parseJson(r.stdout) ?? { found: false, closed: 0 };
+      let data = null;
+      if (winWorker) {
+        const w = await winWorker.call('close_app', { app: name }).catch(() => null);
+        if (w?.ok) data = w;
+      }
+      if (!data) {
+        const r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_CLOSE_APP_SCRIPT], {
+          env: { ...process.env, JARVIS_APP: name },
+        });
+        if (r.err) throw new Error(r.stderr.trim() || `Could not close ${name}.`);
+        data = parseJson(r.stdout) ?? { found: false, closed: 0 };
+      }
       if (!data.found) return { found: false, closed: 0, text: `${name} doesn't appear to be running.` };
       return { found: true, closed: data.closed, text: `Asked ${data.closed} window(s) of ${name} to close.` };
     }
@@ -554,18 +588,23 @@ export function createAudioDucker({
   duckLevel = 0.25,
   ownPid = process.pid,
   appPid = 0,
+  winWorker = null,
 } = {}) {
   let depth = 0;
   let saved = null;
   let queue = Promise.resolve();
 
-  const skipPids = () => [ownPid, appPid].filter((n) => Number.isInteger(n) && n > 0).join(',');
+  const skipPids = () => [ownPid, appPid].filter((n) => Number.isInteger(n) && n > 0);
 
   const enqueueRestore = () => {
     const p = queue.then(async () => {
       if (depth > 0 || !saved || !Object.keys(saved).length) return;
       const snapshot = saved;
       saved = null;
+      if (winWorker) {
+        const w = await winWorker.call('restore', { saved: snapshot }).catch(() => null);
+        if (w?.ok) return;
+      }
       await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_DUCK_SCRIPT], {
         env: { ...process.env, JARVIS_DUCK_MODE: 'restore', JARVIS_DUCK_SAVED: JSON.stringify(snapshot) },
       });
@@ -580,16 +619,23 @@ export function createAudioDucker({
     if (depth > 1) return true;
     const p = queue.then(async () => {
       if (depth === 0) return;
-      const r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_DUCK_SCRIPT], {
-        env: {
-          ...process.env,
-          JARVIS_DUCK_MODE: 'duck',
-          JARVIS_SKIP_PIDS: skipPids(),
-          JARVIS_APP_PID: String(appPid || 0),
-          JARVIS_DUCK_LEVEL: String(duckLevel),
-        },
-      });
-      const parsed = r && !r.err ? parseJson(r.stdout) : null;
+      let parsed = null;
+      if (winWorker) {
+        const w = await winWorker.call('duck', { skipPids: skipPids(), appPid: appPid || 0, level: duckLevel }).catch(() => null);
+        if (w?.ok) parsed = w.data;
+      }
+      if (!parsed) {
+        const r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_DUCK_SCRIPT], {
+          env: {
+            ...process.env,
+            JARVIS_DUCK_MODE: 'duck',
+            JARVIS_SKIP_PIDS: skipPids().join(','),
+            JARVIS_APP_PID: String(appPid || 0),
+            JARVIS_DUCK_LEVEL: String(duckLevel),
+          },
+        });
+        parsed = r && !r.err ? parseJson(r.stdout) : null;
+      }
       if (parsed && typeof parsed === 'object' && Object.keys(parsed).length) {
         saved = { ...parsed, ...(saved || {}) };
       }

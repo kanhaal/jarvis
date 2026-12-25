@@ -66,12 +66,12 @@
       replyGain = a.createGain();
       replyGain.connect(out);
       replyGain.gain.setValueAtTime(0, now);
-      replyGain.gain.linearRampToValueAtTime(1, now + 0.03);
+      replyGain.gain.linearRampToValueAtTime(1, now + 0.015);
     }
     s.buffer = b; s.connect(replyGain);
     const gap = endAt ? now - endAt : 0; // > 0: what was queued has already played out
-    let cushion = m.duplex ? 0.06 : LEAD;
-    if (!m.duplex && ADAPT && gap > 0 && gap < JITTER) { late = true; lead = Math.min(MAX_LEAD, lead * 2); cushion = lead; }
+    let cushion = m.duplex ? 0.035 : m.fast ? 0.05 : LEAD;
+    if (!m.duplex && !m.fast && ADAPT && gap > 0 && gap < JITTER) { late = true; lead = Math.min(MAX_LEAD, lead * 2); cushion = lead; }
     const at = Math.max(endAt, now + cushion);
     s.start(at); endAt = at + b.duration; secs += b.duration; sched.push([at, b.duration]);
     live.push(s);

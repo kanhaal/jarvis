@@ -176,9 +176,19 @@ export function createHandsClient({
     catch { throw new Error(`hands helper returned invalid JSON: ${String(r?.stderr ?? '').slice(0, 120)}`); }
   }
 
+  function warm() {
+    if (disabled || (child && !child.killed && child.exitCode == null)) return false;
+    try {
+      return !!ensureDaemon();
+    } catch {
+      return false;
+    }
+  }
+
   return {
     call,
     callJson,
+    warm,
     get usingDaemon() { return !disabled && !!child; },
     dispose() {
       teardown();

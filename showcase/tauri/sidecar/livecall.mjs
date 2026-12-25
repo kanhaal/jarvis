@@ -64,10 +64,13 @@ const silenceFor = (data) => {
 export function createLiveCall({
   makeBrain, fallbackBrain = null, ui, send, ask, toClassic, anim = () => null, hangUpHint = '', newTurn = () => {},
   log = () => {}, inkStarted = () => {}, onEnd = () => {}, onTurn = () => {}, onPartial = () => {}, onOpen = () => {}, onClose = () => {},
-  onFallback = () => {}, liveVision = false, holdMs = DRAW_HOLD_MS, cutIn = CUT_IN, echoGate = false, echoTailMs = 350, now = Date.now,
+  onFallback = () => {}, onConnecting = () => {}, liveVision = false, preCapture = false, fastAudio = false,
+  holdMs = DRAW_HOLD_MS, cutIn = CUT_IN, echoGate = false, echoTailMs = 350, now = Date.now,
 }) {
   let brain = null, call = 0, capturing = false, opening = false;
-  let ready = false, usedFallback = false, pending = []; // ready: the call is up; pending: crops waiting for it
+  let ready = false, usedFallback = false, pending = [], prePcm = []; // ready: the call is up; pending: crops; prePcm: buffered mic frames while connecting
+  const preCapOn = () => (typeof preCapture === 'function' ? !!preCapture() : !!preCapture);
+  const fastAudOn = () => (typeof fastAudio === 'function' ? !!fastAudio() : !!fastAudio);
   let turn = null; // her reply on screen: { shown, speech }
   let request; // the request their turn started (newTurn's), for the log
   let speechId = null; // the reply audio playing now
@@ -111,7 +114,7 @@ export function createLiveCall({
   const closed = () => {
     flushDraws();
     const wasReady = ready;
-    ready = false; pending = [];
+    ready = false; pending = []; prePcm = [];
     capture(false);
     ui({ kind: 'speech', stop: true });
     endTurn();
@@ -137,6 +140,7 @@ export function createLiveCall({
         if (e.state !== 'connecting') {
           const firstReady = !ready;
           ready = true;
+          for (const frame of prePcm.splice(0)) brain?.pushAudio(frame);
           for (const [d, m] of pending.splice(0)) brain?.pushImage(d, m);
           if (firstReady) { try { onOpen(); } catch {} }
         }
@@ -153,7 +157,7 @@ export function createLiveCall({
         speechId = e.id;
         playEnd = Math.max(playEnd, now()) + (Buffer.byteLength(e.pcm ?? '', 'base64') / 2 / (e.rate || 24000)) * 1000;
         if (turn) turn.speech ??= e.id;
-        ui({ kind: 'speech', id: e.id, rate: e.rate, pcm: e.pcm, ...(e.duplex ? { duplex: true } : {}) });
+        ui({ kind: 'speech', id: e.id, rate: e.rate, pcm: e.pcm, ...(e.duplex ? { duplex: true } : {}), ...(fastAudOn() ? { fast: true } : {}) });
         return;
       case 'audioEnd':
         flushDraws();
@@ -226,7 +230,7 @@ export function createLiveCall({
   }
 
   // A call still being made: dropped before it opens (whatever it makes is stopped), and its crops with it.
-  const dropOpening = () => { opening = false; call++; pending = []; ui({ kind: 'live', state: 'closed' }); };
+  const dropOpening = () => { opening = false; call++; pending = []; prePcm = []; capture(false); ui({ kind: 'live', state: 'closed' }); };
 
   // What each call heard, for the log (no words, only counts and levels): mic seconds and level, Gemini's turns,
   // how many characters it transcribed from him, and how many chunks of her voice came back.
@@ -273,7 +277,10 @@ export function createLiveCall({
       const me = ++call;
       opening = true;
       usedFallback = false;
+      prePcm = [];
       ui({ kind: 'live', state: 'connecting', hint: 'Live · Connecting…' });
+      try { onConnecting(); } catch {}
+      if (preCapOn()) capture(true);
       let b;
       try { b = await makeBrain((e) => onEvent(me, e)); } catch (err) {
         if (me !== call) return;
@@ -292,7 +299,14 @@ export function createLiveCall({
     /** A problem outside the call itself (the helper's mic): hang up and show the card. */
     fail,
     pcm(data) {
-      if (!brain) return;
+      if (!brain && !opening) return;
+      if (!brain || !ready) {
+        if (preCapOn()) {
+          prePcm.push(data);
+          if (prePcm.length > 100) prePcm.shift();
+        }
+        return;
+      }
       const { rms, ms } = frameLevel(data);
       stats.ms += ms; stats.sq += rms * rms * ms; stats.peak = Math.max(stats.peak, rms);
       if (echoGate && speaking()) {

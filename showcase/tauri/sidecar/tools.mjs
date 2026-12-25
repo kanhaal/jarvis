@@ -255,7 +255,7 @@ export function oneYesNoAtATime(ask) {
   };
 }
 
-export function createTools({ allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, watchClicks = () => {}, onInkGone = () => {}, askShell = async () => ({ ok: false, error: 'Jarvis isn\'t running.' }), workdir = HOME, fileDir = () => '', readOnly = () => [], own = null, sideSearch = async () => null, pointScale = () => 'pixels', skipAllow = () => false, rememberAllow = true, jobs = null, skills = null, handsClient = null, fastActions = () => true, onScreenAction = () => {} }) {
+export function createTools({ allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, watchClicks = () => {}, onInkGone = () => {}, askShell = async () => ({ ok: false, error: 'Jarvis isn\'t running.' }), workdir = HOME, fileDir = () => '', readOnly = () => [], own = null, sideSearch = async () => null, pointScale = () => 'pixels', skipAllow = () => false, rememberAllow = true, jobs = null, skills = null, handsClient = null, fastActions = () => true, onScreenAction = () => {}, liveFrame = () => null, liveVision = () => false, onActBusy = () => {}, winWorker = null }) {
   // Relative paths (and run_command) start in workdir: ~/Jarvis for the chat, its own folder for an agent.
   // fileDir: where the file tools' relative paths and run_command start instead, when set (the chat's second brain,
   // secondbrain.mjs), so `grep x _context/…` finds the same notes read_file does. Its read-only folders still hold.
@@ -350,10 +350,26 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   // The helper's screenshot: one window or app (even behind others), or the screen; shrunk by the helper itself.
   async function handsShot(file, t) {
     const spec = t === 'screen' || t === 'front' || t.startsWith('window:') ? t : `app:${t}`;
+    // On Windows with the persistent daemon, encode straight into memory (zero temp file write/read/unlink).
+    let res = null;
+    if (process.platform === 'win32' && handsClient) {
+      res = await hands('capture-mem', spec, '1568', '85').catch((e) => (/unknown command/i.test(String(e?.message ?? e)) ? null : Promise.reject(e)));
+    }
+    if (res?.data) {
+      const size = Array.isArray(res.pixels) && res.pixels.length === 2 ? res.pixels : null;
+      const bounds = res.window?.bounds ?? res.bounds;
+      const area = res.area ?? bounds;
+      const scale = pointScale();
+      if (t === 'front' && lastRead && res.window?.id != null && res.window.id !== lastRead.win) lastRead = null;
+      lastShot = !size || !bounds ? null : shotFits(area, ...size) ? { ...shotMap(area, ...size, scale), bounds, win: res.window?.id ?? null, turn } : { unmapped: true, turn };
+      const what = res.window ? `the ${res.window.app} window${res.window.title ? ` "${res.window.title}"` : ''}` : 'the whole screen';
+      const dims = lastShot?.unmapped ? ` (it doesn't line up with the window on screen, so don't point or click by its pixels; use visible words)` : size ? shotUnits(...size, scale) : '';
+      return { content: [{ type: 'text', text: `Screenshot of ${what}${dims}.` }, { type: 'image', mediaType: res.mime || 'image/jpeg', data: res.data }] };
+    }
     // Shot straight away, with nothing played on screen (Jarvis only shows a "looking" tag).
     // 1568 px is Claude's own cap; a bigger image gets shrunk again and its coordinates drift. The helper shrinks it
     // itself and says the final size; an older helper doesn't, so sips does it here.
-    const res = await hands('capture', file, spec, '1568');
+    res = await hands('capture', file, spec, '1568');
     const size = Array.isArray(res.pixels) && res.pixels.length === 2 ? res.pixels : await fitImage(file);
     const bounds = res.window?.bounds ?? res.bounds;
     // area: what the picture covers when it's more than the window (its child windows too); bounds still tell
@@ -372,10 +388,21 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   // target: "screen", "front" (the window you're working in), an app name ("browser", "Safari", "Figma"),
   // or "window:<id>" from list_windows. Apps that are open but hidden or minimised are brought forward.
   async function screenshot({ target = 'screen' } = {}, ctx) {
+    const t = String(target || 'screen').trim();
+    if (t === 'screen') {
+      const cached = liveFrame(500);
+      if (cached?.data) {
+        const scale = pointScale();
+        if (Array.isArray(cached.pixels) && cached.pixels.length === 2 && Array.isArray(cached.bounds) && cached.bounds.length === 4) {
+          lastShot = shotFits(cached.bounds, ...cached.pixels) ? { ...shotMap(cached.bounds, ...cached.pixels, scale), bounds: cached.bounds, win: null, turn } : { unmapped: true, turn };
+        }
+        const dims = lastShot?.unmapped ? '' : cached.pixels ? shotUnits(...cached.pixels, scale) : '';
+        return { content: [{ type: 'text', text: `Screenshot of the whole screen${dims}.` }, { type: 'image', mediaType: cached.mime || 'image/jpeg', data: cached.data }] };
+      }
+    }
     const file = path.join(os.tmpdir(), `sidekick-${Date.now()}.jpg`);
     // Windows without the helper (or when it fails on the whole screen): PowerShell's screenshot below.
     const viaHands = process.platform === 'darwin' || (process.platform === 'win32' && HANDS);
-    const t = String(target || 'screen').trim();
     const shot = viaHands ? await handsShot(file, t).catch((e) => { if (process.platform === 'win32' && t === 'screen') return null; throw e; }) : null;
     if (shot) return shot;
     if (process.platform === 'win32') {
@@ -510,7 +537,13 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   // Steps that change what a window shows: the agent doing one is the screen changing under a drawing.
   const CHANGING = new Set(['click', 'click_text', 'press_button', 'key', 'click_at', 'choose']);
   const agentChangesScreen = () => { if (windowBound() && !ink.active) screenChanged('agent'); };
-  const toClipboard = (text) => copyText(text, askShell);
+  const toClipboard = async (text) => {
+    if (process.platform === 'win32' && winWorker) {
+      const r = await winWorker.call('copy', { text: String(text) }).catch(() => null);
+      if (r?.ok) return true;
+    }
+    return copyText(text, askShell);
+  };
   // Words read off a window's pixels (ocr-find): text in canvases and images too, which accessibility never sees.
   // Exact boxes in screen points; [] when it isn't there (or the helper can't read it).
   const ocrFind = async (where, find) => (await hands('ocr-find', where, String(find), 'all').catch(() => null))?.matches ?? [];
@@ -908,9 +941,11 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
             }
             delete s.label;
           }
-          const plan = { steps: mapped, ...(fastActions() ? { fast: true } : {}), ...(t === 'front' ? {} : t.startsWith('window:') ? { window: +t.slice(7) } : { app: t }) };
+          const canSkipRead = fastActions() && liveVision() && mapped.every((s) => ['click_at', 'scroll', 'key', 'type', 'wait'].includes(s.do));
+          const plan = { steps: mapped, ...(fastActions() ? { fast: true } : {}), ...(canSkipRead ? { skip_read: true } : {}), ...(t === 'front' ? {} : t.startsWith('window:') ? { window: +t.slice(7) } : { app: t }) };
           const act = () => runAct(plan, ctx);
           let res;
+          try { onActBusy(true); } catch {}
           try {
             try { res = await act(); }
             catch (err) {
@@ -924,6 +959,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
               res = await act();
             }
           } finally {
+            try { onActBusy(false); } catch {}
             if (lastShot && mapped.some((s) => s.do !== 'wait')) lastShot.used = true;
             if (mapped.some((s) => CHANGING.has(s.do))) { try { onScreenAction(); } catch {} }
           }
@@ -1054,7 +1090,14 @@ A drawing stays until the user clears it or the window changes; your next drawin
         let r;
         const inApp = app && ['darwin', 'win32'].includes(process.platform) && (isUrl || isPath) ? ['-a', String(app)] : [];
         if (process.platform === 'darwin') r = await run('open', isUrl || isPath ? [...inApp, isPath ? expand(t) : t] : ['-a', t]);
-        else if (process.platform === 'win32') r = await winOpen(isPath ? expand(t) : t, app && (isUrl || isPath) ? String(app) : '');
+        else if (process.platform === 'win32') {
+          const targetArg = isPath ? expand(t) : t;
+          const appArg = app && (isUrl || isPath) ? String(app) : '';
+          const w = winWorker ? await winWorker.call('open', { target: targetArg, app: appArg }).catch(() => null) : null;
+          if (w?.ok) r = { err: null, stdout: '', stderr: '' };
+          else if (w && w.ok === false) r = { err: new Error(w.error || `Couldn't open ${t}.`), stdout: '', stderr: w.error || '' };
+          else r = await winOpen(targetArg, appArg);
+        }
         // Linux: links and files go to xdg-open; a plain name is an app, found by its .desktop file.
         else if (isUrl || isPath) r = await launch('xdg-open', [isPath ? expand(t) : t]);
         else r = await openLinuxApp(t);
