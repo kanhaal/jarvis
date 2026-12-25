@@ -5,7 +5,7 @@
 use crate::logic::*;
 use crate::uia::*;
 use crate::win::*;
-use crate::{out, progress};
+use crate::progress;
 use serde_json::{json, Value};
 use std::sync::Mutex;
 use std::thread::sleep;
@@ -39,7 +39,7 @@ pub fn press_combo(mods: u8, vk: u16) {
     seq.push(key_input(vk, 0, ext | KEYEVENTF_KEYUP));
     seq.extend(mod_keys.iter().rev().map(|&m| key_input(m, 0, KEYEVENTF_KEYUP)));
     send(&seq);
-    ms(50);
+    ms(if B.lock().unwrap().fast { 20 } else { 50 });
 }
 
 /// "cmd+a", "shift+tab", "return", "*" (cmd is Ctrl).
@@ -72,21 +72,23 @@ pub fn type_text(s: &str) {
 pub fn move_to(x: f64, y: f64) {
     let (px, py) = pt_to_px(x, y);
     let _ = unsafe { SetCursorPos(px, py) };
+    B.lock().unwrap().last_cursor = Some((px, py));
 }
 
 pub fn click(x: f64, y: f64) {
+    let gap = if B.lock().unwrap().fast { 15 } else { 40 };
     move_to(x, y);
-    ms(40);
+    ms(gap);
     send(&[mouse_input(MOUSEEVENTF_LEFTDOWN, 0)]);
-    ms(40);
+    ms(gap);
     send(&[mouse_input(MOUSEEVENTF_LEFTUP, 0)]);
-    ms(40);
+    ms(gap);
 }
 
 /// Turns the wheel at a spot: notches up (positive) or down, and right (positive) or left.
 pub fn wheel(x: f64, y: f64, dy: i32, dx: i32) {
     move_to(x, y);
-    ms(30);
+    ms(if B.lock().unwrap().fast { 15 } else { 30 });
     if dy != 0 {
         send(&[mouse_input(MOUSEEVENTF_WHEEL, dy * 120)]);
     }
@@ -101,13 +103,41 @@ struct Borrow {
     /// Background mode (the default; JARVIS_BG=0 turns it off): the target app stays behind until a step needs the
     /// real cursor or keyboard.
     bg: bool,
+    fast: bool,
     win: Option<Win>,
     fg_active: bool,
     saved: Option<(POINT, isize)>,
+    last_cursor: Option<(i32, i32)>,
     used_real: bool,
     user_busy: bool,
 }
-static B: Mutex<Borrow> = Mutex::new(Borrow { bg: true, win: None, fg_active: false, saved: None, used_real: false, user_busy: false });
+static B: Mutex<Borrow> = Mutex::new(Borrow { bg: true, fast: false, win: None, fg_active: false, saved: None, last_cursor: None, used_real: false, user_busy: false });
+
+/// True when the user physically moved the mouse away from where Jarvis last placed it.
+fn check_user_override() -> bool {
+    let expected = {
+        let b = B.lock().unwrap();
+        if !b.fg_active {
+            return false;
+        }
+        b.last_cursor
+    };
+    let Some(exp) = expected else { return false };
+    let mut p = POINT::default();
+    if unsafe { GetCursorPos(&mut p) }.is_err() {
+        return false;
+    }
+    if user_moved_mouse(exp, (p.x, p.y), 40) {
+        let mut b = B.lock().unwrap();
+        // Never yank the cursor back if the user took control.
+        b.saved = None;
+        b.last_cursor = None;
+        b.fg_active = false;
+        progress(json!({ "ev": "user_override" }));
+        return true;
+    }
+    false
+}
 
 fn idle_ms() -> u32 {
     let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
@@ -120,28 +150,31 @@ fn idle_ms() -> u32 {
 /// Makes sure this run has the real cursor and keyboard. The first time: tell the user (the Sidekick says so), and
 /// if they're using the mouse or keyboard give them a moment to let go; if they keep going, don't take over (false).
 fn take_real() -> bool {
-    {
+    let fast = {
         let b = B.lock().unwrap();
         if !b.bg || b.fg_active {
             return true;
         }
-    }
+        b.fast
+    };
     B.lock().unwrap().used_real = true;
     progress(json!({ "ev": "borrow" }));
-    ms(900);
-    let until = Instant::now() + Duration::from_secs(8);
-    while idle_ms() < 1000 {
+    ms(if fast { 120 } else { 900 });
+    let until = Instant::now() + Duration::from_secs(if fast { 3 } else { 8 });
+    let need_idle = if fast { 250 } else { 1000 };
+    while idle_ms() < need_idle {
         if Instant::now() > until {
             progress(json!({ "ev": "return" }));
             B.lock().unwrap().user_busy = true;
             return false;
         }
-        ms(100);
+        ms(if fast { 50 } else { 100 });
     }
     let mut p = POINT::default();
     let _ = unsafe { GetCursorPos(&mut p) };
     let mut b = B.lock().unwrap();
     b.saved = Some((p, front_hwnd().0 as isize));
+    b.last_cursor = Some((p.x, p.y));
     b.fg_active = true;
     true
 }
@@ -151,6 +184,7 @@ pub fn give_back() {
     let (saved, win) = {
         let mut b = B.lock().unwrap();
         b.fg_active = false;
+        b.last_cursor = None;
         (b.saved.take(), b.win.clone())
     };
     let (Some((p, fg)), Some(w)) = (saved, win) else { return };
@@ -204,8 +238,8 @@ impl Ctx {
     fn busy(&self) -> String {
         format!("Step {}: needs the real mouse, but the user was typing or using the mouse, so I didn't take over (their keys would have gone into {}). Nothing after it ran. Tell them, and offer to finish when they're free.", self.n(), self.w.app)
     }
-    fn stop(&self, msg: String) -> ! {
-        out(json!({ "ok": false, "error": msg, "done": self.done }))
+    fn stop_json(&self, msg: String) -> Value {
+        json!({ "ok": false, "error": msg, "done": self.done })
     }
     fn tree(&self) -> Tree {
         Tree::of_window(&self.w)
@@ -908,11 +942,12 @@ fn empty_node(el: windows::Win32::UI::Accessibility::IUIAutomationElement, passw
 }
 
 /// After a click or key press the page may be loading: re-read until the controls stop changing (max ~1 s).
-fn settle(w: &Win) -> Vec<(Node, Value)> {
+fn settle(w: &Win, fast: bool) -> Vec<(Node, Value)> {
     let sig = |c: &[(Node, Value)]| c.iter().map(|c| format!("{}|{}", c.1["role"], c.1["label"])).collect::<Vec<_>>();
     let mut cur = walk(w);
-    for _ in 0..4 {
-        ms(200);
+    let (iters, wait) = if fast { (3, 80) } else { (4, 200) };
+    for _ in 0..iters {
+        ms(wait);
         let prev = sig(&cur);
         cur = walk(w);
         if sig(&cur) == prev {
@@ -922,26 +957,30 @@ fn settle(w: &Win) -> Vec<(Node, Value)> {
     cur
 }
 
-pub fn act(arg: &str) -> ! {
+pub fn run_act(arg: &str) -> Value {
+    let err = |msg: &str| json!({ "ok": false, "error": msg });
     let plan: Value = serde_json::from_str(arg).unwrap_or(Value::Null);
-    let Some(steps) = plan.get("steps").and_then(Value::as_array).cloned() else { crate::fail("bad plan") };
+    let Some(steps) = plan.get("steps").and_then(Value::as_array).cloned() else { return err("bad plan") };
     let target = plan.get("window").and_then(Value::as_i64).map(|id| format!("window:{id}")).or_else(|| s_str(&plan, "app").map(|a| format!("app:{a}"))).unwrap_or("front".into());
-    let Some(w) = resolve(&target) else { crate::fail("No matching window is open.") };
+    let Some(w) = resolve(&target) else { return err("No matching window is open.") };
     if let Some(name) = hands_off(&w.exe) {
-        crate::fail(&format!("Blocked for safety: I can point at things in {name}, but I never type or click in it. Show the user where to click instead."));
+        return err(&format!("Blocked for safety: I can point at things in {name}, but I never type or click in it. Show the user where to click instead."));
     }
     if elevated_above_me(w.pid) {
-        crate::fail(&format!("{} is running as administrator, so Windows doesn't let Jarvis type or click in it. Show the user where to click instead.", w.app));
+        return err(&format!("{} is running as administrator, so Windows doesn't let Jarvis type or click in it. Show the user where to click instead.", w.app));
     }
     let bg = std::env::var("JARVIS_BG").as_deref() != Ok("0");
+    let fast = plan.get("fast").and_then(Value::as_bool).unwrap_or(false);
     {
         let mut b = B.lock().unwrap();
         b.bg = bg;
+        b.fast = fast;
+        b.last_cursor = None;
         b.win = Some(w.clone());
     }
     // Not in background mode: bring the app forward first so keystrokes land there, not in Jarvis.
     if !bg && !bring_to_front(&w) {
-        out(json!({ "ok": false, "error": format!("Couldn't bring {} to the front, so nothing was typed or clicked. Ask the user to click its window once, then try again.", w.app), "done": [] }));
+        return json!({ "ok": false, "error": format!("Couldn't bring {} to the front, so nothing was typed or clicked. Ask the user to click its window once, then try again.", w.app), "done": [] });
     }
     let mut c = Ctx { controls: walk(&w), w, target, done: vec![], i: 0, clicked_spot: false, switched: false };
     progress(json!({ "ev": "start", "window": win_info(&c.w), "steps": steps.len() }));
@@ -951,6 +990,9 @@ pub fn act(arg: &str) -> ! {
     for (i, s) in steps.iter().enumerate() {
         c.i = i;
         let what = dos[i];
+        if check_user_override() {
+            return json!({ "ok": false, "cancelled": true, "userOverride": true, "error": "Stopped because you moved the mouse.", "done": c.done });
+        }
         {
             let mut b = B.lock().unwrap();
             b.used_real = false;
@@ -966,7 +1008,7 @@ pub fn act(arg: &str) -> ! {
         // An earlier step may have switched apps (a click, alt+tab); check before every action.
         if what != "wait" {
             if let Some(name) = front_hands_off() {
-                c.stop(format!("Blocked for safety: {name} came to the front, and I never type or click in it."));
+                return c.stop_json(format!("Blocked for safety: {name} came to the front, and I never type or click in it."));
             }
         }
         if what == "click_at" {
@@ -974,7 +1016,7 @@ pub fn act(arg: &str) -> ! {
                 let global = s.get("global").and_then(Value::as_bool) == Some(true);
                 let (gx, gy) = if global { (x, y) } else { (c.w.r.x + x, c.w.r.y + y) };
                 if let Some(name) = window_at(gx, gy).and_then(|u| hands_off(&u.exe)) {
-                    c.stop(format!("Blocked for safety: that spot is on {name}, and I never click in it."));
+                    return c.stop_json(format!("Blocked for safety: that spot is on {name}, and I never click in it."));
                 }
             }
         }
@@ -983,15 +1025,15 @@ pub fn act(arg: &str) -> ! {
         if ["key", "type", "click_at"].contains(&what) {
             if !take_real() {
                 let msg = c.busy();
-                c.stop(msg);
+                return c.stop_json(msg);
             }
             if front_pid() != Some(c.w.pid) && !bring_to_front(&c.w) {
                 let other = front_pid().map_or("another app".to_string(), |p| proc_names(p).0);
-                c.stop(format!("Step {}: {other} is in front instead of {}, so I stopped before typing into the wrong app.", i + 1, c.w.app));
+                return c.stop_json(format!("Step {}: {other} is in front instead of {}, so I stopped before typing into the wrong app.", i + 1, c.w.app));
             }
         }
         if let Err(e) = c.step(s, what, &mut sig_before, &early) {
-            c.stop(e);
+            return c.stop_json(e);
         }
         if B.lock().unwrap().used_real {
             if let Some(last) = c.done.last_mut() {
@@ -1004,8 +1046,8 @@ pub fn act(arg: &str) -> ! {
     if changing {
         // After a switch to a window the plan opened, show that one while it is still open.
         let w2 = c.switched.then(|| windows().into_iter().find(|x| x.id == c.w.id)).flatten().or_else(|| resolve(&c.target)).unwrap_or_else(|| c.w.clone());
-        let now: Vec<Value> = settle(&w2).into_iter().map(|c| c.1).collect();
-        out(json!({ "ok": true, "done": c.done, "window": win_info(&w2), "controls": now, "texts": page_lines(&w2, 2000) }));
+        let now: Vec<Value> = settle(&w2, fast).into_iter().map(|c| c.1).collect();
+        return json!({ "ok": true, "done": c.done, "window": win_info(&w2), "controls": now, "texts": page_lines(&w2, 2000) });
     }
-    out(json!({ "ok": true, "done": c.done, "window": win_info(&c.w) }))
+    json!({ "ok": true, "done": c.done, "window": win_info(&c.w) })
 }

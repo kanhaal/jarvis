@@ -786,6 +786,11 @@
       group('Voice mode', 'How I talk with you.', null,
         picks('Voice mode', [['classic', 'Classic'], ['live', 'Live']], state.voiceMode ?? 'live', (x) => act(`voicemode_${x}`), 'voicemode',
           { classic: 'I listen, think, then speak, one sentence at a time.', live: 'A hands-free Gemini Live call: talk over me any time.' })),
+      (state.voiceMode ?? 'live') === 'live' ? group('Skydive speed', 'Real-time vision, instant commands and full-duplex actions.', null,
+        picks('Live engine', [['fast', 'Gemini Live 1 (Fast)'], ['duplex', 'Duplex 1 (Act while speaking)']], state.liveDuplex ? 'duplex' : 'fast', (x) => act(`live_engine_${x}`), 'liveengine',
+          { fast: 'Fast turn-based Gemini Live 1 (~0.4 s response, generous free tier).', duplex: 'Full-duplex Gemini Live Duplex 1: acts before you finish speaking (5 free calls/day or $0.105/min paid; auto-falls back to Live 1 on quota).' }),
+        toggle('Live screen vision (1 FPS)', 'Streams screen changes during a Live call so I can act without waiting for screenshots. Automatically pauses on password managers, terminals and private windows.', state.liveVision !== false, () => act('live_vision'), 'livevision'),
+        toggle('Instant local commands & fast actions', 'Executes safe volume, mute, brightness, media and app commands in <50 ms while you speak, speeds up desktop clicks, and stops immediately if you move your mouse.', state.fastActions !== false, () => act('fast_actions'), 'fastactions')) : null,
       group('Spoken replies', 'Hear me as well as read me.', null,
         picks('Replies', [['text', 'Text only'], ['voice', 'Voice and text']], state.replies, (x) => {
           if (x === 'voice' && !hasKey) { ui.key = tts; render(`key-${tts}`); note(`Add a ${T} key to hear me talk.`); return; }

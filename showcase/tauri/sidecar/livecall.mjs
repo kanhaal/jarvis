@@ -61,9 +61,13 @@ const silenceFor = (data) => {
  * enough (MIN_LEARN_CHARS), and never when the app quits. echoGate: when true (non-macOS without hardware AEC),
  * sends silent PCM while Jarvis is speaking unless sustained loud speech crosses cutIn.
  */
-export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () => null, hangUpHint = '', newTurn = () => {}, log = () => {}, inkStarted = () => {}, onEnd = () => {}, holdMs = DRAW_HOLD_MS, cutIn = CUT_IN, echoGate = false, echoTailMs = 350, now = Date.now }) {
+export function createLiveCall({
+  makeBrain, fallbackBrain = null, ui, send, ask, toClassic, anim = () => null, hangUpHint = '', newTurn = () => {},
+  log = () => {}, inkStarted = () => {}, onEnd = () => {}, onTurn = () => {}, onPartial = () => {}, onOpen = () => {}, onClose = () => {},
+  onFallback = () => {}, liveVision = false, holdMs = DRAW_HOLD_MS, cutIn = CUT_IN, echoGate = false, echoTailMs = 350, now = Date.now,
+}) {
   let brain = null, call = 0, capturing = false, opening = false;
-  let ready = false, pending = []; // ready: the call is up; pending: crops waiting for it
+  let ready = false, usedFallback = false, pending = []; // ready: the call is up; pending: crops waiting for it
   let turn = null; // her reply on screen: { shown, speech }
   let request; // the request their turn started (newTurn's), for the log
   let speechId = null; // the reply audio playing now
@@ -106,12 +110,14 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
   };
   const closed = () => {
     flushDraws();
+    const wasReady = ready;
     ready = false; pending = [];
     capture(false);
     ui({ kind: 'speech', stop: true });
     endTurn();
     speechId = null;
     playEnd = 0;
+    if (wasReady) { try { onClose(); } catch {} }
     ui({ kind: 'live', state: 'closed' });
   };
 
@@ -121,12 +127,24 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
       case 'turn':
         stats.turns++;
         request = newTurn();
+        try { onTurn(request); } catch {}
+        return;
+      case 'partialHeard':
+        if (e.text) { try { onPartial(e.text); } catch {} }
         return;
       case 'state':
         if (e.state === 'closed') return; // closed() runs once, from hangUp or the error
-        if (e.state !== 'connecting') { ready = true; for (const [d, m] of pending.splice(0)) brain?.pushImage(d, m); }
+        if (e.state !== 'connecting') {
+          const firstReady = !ready;
+          ready = true;
+          for (const [d, m] of pending.splice(0)) brain?.pushImage(d, m);
+          if (firstReady) { try { onOpen(); } catch {} }
+        }
         if (e.state === 'listening') { if (speechId && !turn) speechId = null; capture(true); flushDraws(); if (turn && !speechId) endTurn(); }
-        if (e.state !== 'speaking') ui({ kind: 'live', state: e.state, hint: e.state === 'listening' ? `Live · Listening… ${typeof hangUpHint === 'function' ? hangUpHint() : hangUpHint}`.trim() : undefined });
+        if (e.state !== 'speaking') {
+          const label = (typeof liveVision === 'function' ? liveVision() : liveVision) ? 'Watching' : 'Listening';
+          ui({ kind: 'live', state: e.state, hint: e.state === 'listening' ? `Live · ${label}… ${typeof hangUpHint === 'function' ? hangUpHint() : hangUpHint}`.trim() : undefined });
+        }
         return;
       case 'audio':
         stats.voice++;
@@ -135,7 +153,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
         speechId = e.id;
         playEnd = Math.max(playEnd, now()) + (Buffer.byteLength(e.pcm ?? '', 'base64') / 2 / (e.rate || 24000)) * 1000;
         if (turn) turn.speech ??= e.id;
-        ui({ kind: 'speech', id: e.id, rate: e.rate, pcm: e.pcm });
+        ui({ kind: 'speech', id: e.id, rate: e.rate, pcm: e.pcm, ...(e.duplex ? { duplex: true } : {}) });
         return;
       case 'audioEnd':
         flushDraws();
@@ -154,7 +172,11 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
         words[e.who === 'user' ? 'user' : 'jarvis'].text = e.text;
         if (e.done) turnDone(e.who === 'user' ? 'user' : 'jarvis');
         if (e.who === 'user') stats.heard = Math.max(stats.heard, e.text.length);
-        if (e.who === 'user') { if (!e.done && !turn) ui({ kind: 'live', heard: e.text }); return; }
+        if (e.who === 'user') {
+          if (!e.done && e.text) { try { onPartial(e.text); } catch {} }
+          if (!e.done && !turn) ui({ kind: 'live', heard: e.text });
+          return;
+        }
         startTurn();
         if (e.text.length > turn.shown.length && e.text.startsWith(turn.shown)) {
           ui({ kind: 'agent', e: { type: 'text', text: e.text.slice(turn.shown.length) } });
@@ -176,7 +198,30 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
         ui({ kind: 'agent', e: { type: 'tool_end', id: e.id, isError: !e.ok } });
         return;
       case 'error':
+        if (brain?.duplex && !ready && !usedFallback && fallbackBrain && (e.reason === 'quota' || e.reason === 'unavailable')) {
+          switchToFallback(e.reason, e.message);
+          return;
+        }
         fail(e.reason, e.message);
+    }
+  }
+
+  async function switchToFallback(reason, message) {
+    usedFallback = true;
+    const old = brain;
+    brain = null;
+    const me = ++call;
+    try { old?.stop(); } catch {}
+    log('live_fallback', { from: 'duplex', reason, message: String(message ?? '').slice(0, 120) });
+    try { onFallback(reason); } catch {}
+    try {
+      const b = await fallbackBrain((ev) => onEvent(me, ev));
+      if (me !== call) return b.stop();
+      brain = b;
+      await b.start();
+    } catch (err) {
+      if (me !== call) return;
+      fail('network', err?.message);
     }
   }
 
@@ -218,6 +263,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
 
   return {
     get open() { return !!brain || opening; },
+    get duplex() { return !!brain?.duplex; },
     /** Whether a wake word may open a call now: none is open, and her last voice has had time to play out. */
     wakeOk() { return !brain && !opening && now() >= wakeAfter; },
     /** Opens the call, or hangs up the open one. */
@@ -226,6 +272,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
       if (opening) return hangUp('tap');
       const me = ++call;
       opening = true;
+      usedFallback = false;
       ui({ kind: 'live', state: 'connecting', hint: 'Live · Connecting…' });
       let b;
       try { b = await makeBrain((e) => onEvent(me, e)); } catch (err) {
@@ -238,7 +285,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
       brain = b;
       stats = newStats();
       messages = []; words = { user: { text: '', kept: 0 }, jarvis: { text: '', kept: 0 } };
-      log('live_start', {});
+      log('live_start', { duplex: !!b.duplex });
       await b.start();
     },
     hangUp,
@@ -271,6 +318,8 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
       ui({ kind: 'speech', stop: true });
     },
     pushImage(data, mimeType) { brain?.pushImage(data, mimeType); },
+    pushNote(text) { brain?.pushNote?.(text); },
+    cancelTools(reason) { return brain?.cancelActiveTools?.(reason) ?? 0; },
     /** A crop for the call: straight in when it is up, held until it is listening while it connects, and it opens a call when there is none. */
     async look(data, mimeType) {
       pending.push([data, mimeType]);

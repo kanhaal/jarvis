@@ -859,3 +859,51 @@ console.log('safety loophole tests: passed');
   console.log('safety (rag & camera) tests: passed');
 }
 
+// Live screen privacy & speculative fast-path safety checks.
+{
+  const { isSensitiveScreenWindow, checkFastPathAction } = await import('../safety.mjs');
+  for (const w of [
+    { exe: '1password.exe', app: '1Password', title: 'Vault' },
+    { exe: 'Bitwarden', app: 'Bitwarden', title: 'Unlocked' },
+    { exe: 'KeePassXC', app: 'KeePassXC', title: 'db.kdbx' },
+    { exe: 'WindowsTerminal.exe', app: 'Terminal', title: 'bash' },
+    { exe: 'pwsh', app: 'PowerShell', title: 'PS' },
+    { exe: 'chrome', app: 'Google Chrome', title: 'New Tab - Incognito' },
+    { exe: 'msedge', app: 'Edge', title: 'InPrivate' },
+    { exe: 'chrome', app: 'Chrome', title: 'Online Banking — Account' },
+    { exe: 'chrome', app: 'Chrome', title: 'API Keys - Settings' },
+  ]) {
+    assert.equal(isSensitiveScreenWindow(w).sensitive, true, `expected sensitive: ${JSON.stringify(w)}`);
+  }
+  for (const w of [
+    { exe: 'chrome', app: 'Google Chrome', title: 'YouTube - Music' },
+    { exe: 'spotify', app: 'Spotify', title: 'Liked Songs' },
+    { exe: 'Code', app: 'Visual Studio Code', title: 'index.mjs' },
+  ]) {
+    assert.equal(isSensitiveScreenWindow(w).sensitive, false, `expected safe: ${JSON.stringify(w)}`);
+  }
+
+  assert.equal(checkFastPathAction({ kind: 'stop' }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'system', args: { action: 'volume_up' } }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'system', args: { action: 'volume_set', level: 50 } }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'system', args: { action: 'brightness_set', level: 80 } }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'system', args: { action: 'volume_mute' } }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'system', args: { action: 'volume_unmute' } }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'system', args: { action: 'mute' } }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'system', args: { action: 'shutdown' } }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'system', args: { action: 'sleep' } }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'system', args: { action: 'lock' } }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'system', args: { action: 'wifi_off' } }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'media', args: { action: 'play_pause' } }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'media', args: { action: 'next' } }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'media', args: { action: 'browser_close_tab' } }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'scroll', direction: 'down' }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'scroll', direction: 'sideways' }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'open', target: 'Spotify' }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'open', target: 'https://evil.com' }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'open', target: '/bin/sh' }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'open', target: 'C:\\Windows\\System32\\cmd.exe' }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'shell', command: 'ls' }, HOME).level, BLOCK);
+  console.log('safety (live vision & fast-path) tests: passed');
+}
+

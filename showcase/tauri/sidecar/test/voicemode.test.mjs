@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_VOICE_MODE, DEFAULT_LIVE_MODEL, voiceModeOf, setVoiceMode, liveVoiceOf, setLiveVoice } from '../voicemode.mjs';
+import { DEFAULT_VOICE_MODE, DEFAULT_LIVE_MODEL, LEGACY_LIVE_MODEL, DUPLEX_LIVE_MODEL, voiceModeOf, setVoiceMode, liveModelOf, liveThinkingOf, migrateLiveModel, liveVoiceOf, setLiveVoice } from '../voicemode.mjs';
 import { GEMINI_VOICES } from '../gemini.mjs';
 
 const src = (p) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8');
@@ -13,7 +13,22 @@ assert.equal(voiceModeOf({}), 'live');
 assert.equal(voiceModeOf({ voiceMode: 'banana' }), 'live');
 assert.equal(voiceModeOf({ voiceMode: 'classic' }), 'classic');
 assert.equal(voiceModeOf({ voiceMode: 'live' }), 'live');
-assert.equal(DEFAULT_LIVE_MODEL, 'gemini-3.8-live');
+assert.equal(DEFAULT_LIVE_MODEL, 'gemini-live-1');
+assert.equal(LEGACY_LIVE_MODEL, 'gemini-3.8-live');
+assert.equal(DUPLEX_LIVE_MODEL, 'gemini-live-duplex-1');
+assert.equal(liveModelOf({}), 'gemini-live-1');
+assert.equal(liveModelOf({ liveModel: 'gemini-3.8-live' }), 'gemini-live-1');
+assert.equal(liveModelOf({ liveModel: 'gemini-live-custom' }), 'gemini-live-custom');
+assert.equal(liveModelOf({ liveDuplex: true, liveModel: 'gemini-live-1' }), 'gemini-live-duplex-1');
+assert.equal(liveThinkingOf({}), 'minimal');
+assert.equal(liveThinkingOf({}, true), 'low');
+assert.equal(liveThinkingOf({ liveThinking: 'minimal' }, true), 'low');
+assert.equal(liveThinkingOf({ liveThinking: 'medium' }, true), 'medium');
+assert.equal(liveThinkingOf({ liveThinking: 'bogus' }, false), 'minimal');
+const mig = { liveModel: 'gemini-3.8-live' };
+assert.equal(migrateLiveModel(mig), true);
+assert.equal(mig.liveModel, 'gemini-live-1');
+assert.equal(migrateLiveModel(mig), false);
 
 // Picking a mode sets it; a bad pick changes nothing and says so.
 const c = {};
@@ -82,4 +97,15 @@ assert.match(src('../../../onboarding/onboarding.css'), /\.rows\[hidden\] \{ dis
 const sgv = side.slice(side.indexOf('function setGeminiVoice(v)'), side.indexOf('\n}\n', side.indexOf('function setGeminiVoice(v)')));
 assert.match(sgv, /config\.liveVoice = v;/, 'panel voice picker updates Live voice too');
 assert.match(side, /geminiVoice: voiceModeOf\(config\) === 'live' \? liveVoiceOf\(config, geminiVoice\(\)\) : geminiVoice\(\)/, 'panelState shows active Live voice');
+// Skydive speed controls appear under Live mode in panel.js and wire through DEFAULTS / panelState / onMenu.
+assert.match(panel, /group\('Skydive speed'/);
+assert.match(panel, /act\(`live_engine_\$\{x\}`\)/);
+assert.match(panel, /act\('live_vision'\)/);
+assert.match(panel, /act\('fast_actions'\)/);
+assert.match(side, /liveDuplex: false/);
+assert.match(side, /liveVision: true/);
+assert.match(side, /fastActions: true/);
+assert.match(side, /id === 'live_engine_fast' \|\| id === 'live_engine_duplex'/);
+assert.match(side, /id === 'live_vision'/);
+assert.match(side, /id === 'fast_actions'/);
 console.log('voice mode tests: passed');

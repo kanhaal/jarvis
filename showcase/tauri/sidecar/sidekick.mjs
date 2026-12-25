@@ -34,7 +34,10 @@ import { briefNote } from './brief.mjs';
 import { CHECK_MS, DEFAULT_DISTRACTIONS, check as focusCheck, parseDistractions, startBlock } from './focus.mjs';
 import { saveCardImage } from './cardimage.mjs';
 import { cleanWakeName, wakeName } from './wakename.mjs';
-import { DEFAULT_LIVE_MODEL, DEFAULT_VOICE_MODE, liveVoiceOf, setLiveVoice, setVoiceMode, voiceModeOf } from './voicemode.mjs';
+import { DEFAULT_LIVE_MODEL, DEFAULT_VOICE_MODE, DUPLEX_LIVE_MODEL, liveModelOf, liveThinkingOf, liveVoiceOf, migrateLiveModel, setLiveVoice, setVoiceMode, voiceModeOf } from './voicemode.mjs';
+import { createHandsClient } from './handsclient.mjs';
+import { createFastPath } from './fastpath.mjs';
+import { createScreenStream } from './screenstream.mjs';
 import { cancelHighlightOpen, createLiveCall, lookAtArea, openForHighlight } from './livecall.mjs';
 import { listenThenAsk } from './areaask.mjs';
 import { KEY_NAME as SYNC_KEY, MIN_PASSPHRASE, checkFolder, folderReady, merge as syncMerge, newDevice, prepareFolder, readRemotes, suggestFolders, tooMuchGone, writeOwn } from './sync.mjs';
@@ -163,6 +166,9 @@ const DEFAULTS = {
   voiceMode: DEFAULT_VOICE_MODE, // how I talk: 'classic' (speech to text, the brain, text to speech) or 'live' (a Gemini Live call)
   liveVoice: null, // the Gemini Live voice (a prebuilt one); null follows the look's Gemini voice
   liveModel: DEFAULT_LIVE_MODEL, // the Gemini Live model
+  liveDuplex: false, // full-duplex Gemini Live Duplex 1 (acts while you speak; 5 free calls/day or $0.105/min paid)
+  liveVision: true, // stream 1 FPS delta-gated desktop frames during Live calls (auto-pauses on sensitive apps)
+  fastActions: true, // <50 ms local fast-path commands, persistent hands daemon, fast click pacing & mouse override
   replies: 'voice', // 'voice': spoken (with Fish Audio or Gemini) as well as shown
   speechLang: 'auto', // the language talking is recognised in (macOS): 'auto' follows the Mac's language list, or a locale like 'ar-SA'
   tts: 'gemini', // which one speaks: 'gemini', 'fish' (Fish Audio) or 'voicestudio' (the VoiceStudio app on this computer)
@@ -247,6 +253,7 @@ let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel,
   }
   // Before the Second brain page: the setting was the root folder alone. Its locations are found in it, once.
   if (typeof config.secondBrain === 'string') { config.secondBrain = migrateBrain(config.secondBrain); brainMigrated = true; }
+  if (migrateLiveModel(config)) brainMigrated = true;
 }
 setGeminiAccent(config.look);
 // The second brain's locations in use (null when off or its root is gone): the saved ones, and each one left unset
@@ -729,7 +736,13 @@ const userName = (() => {
 // The open request's voice, if replies are spoken: draw's beat lines are said on it, in order with the reply. In a
 // Live call, she says them after draw answers, and draw's overlay messages wait in the call for her voice (livecall.mjs).
 let turnVoice = null;
-const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn } = createTools({
+const HANDS_BIN = process.env.JARVIS_HANDS || '';
+const handsClient = HANDS_BIN ? createHandsClient({
+  bin: HANDS_BIN,
+  runOneShot: (args, opts) => (HANDS_BIN.endsWith('.mjs') ? run(process.execPath, [HANDS_BIN, ...args], opts) : run(HANDS_BIN, args, opts)),
+}) : null;
+let screenStream = null;
+const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn, syncLiveShot } = createTools({
   focus: HANDS_OK ? { start: (m, t) => startFocus(m, t), stop: () => stopFocus() } : null,
   firedReminders: () => firedReminders,
   allowActions: () => config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow, ask, openUrl, userName,
@@ -746,6 +759,9 @@ const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn 
   askShell: (msg) => shellCall(msg),
   workdir: WORKDIR, fileDir: brainDir, readOnly: rawDirs,
   pointScale: () => pointScale(config.model ?? ''),
+  handsClient,
+  fastActions: () => config.fastActions !== false,
+  onScreenAction: () => screenStream?.notifyActionDone(),
   jobs: { changed: () => { scheduleJobs(); panel(); }, run: (id) => runJob(getJob(id), { now: true }) },
   skills: { changed: () => panel(), used: (s) => { skillsUsed.add(s.slug); } },
   // web_search's side search runs on the chat's own Anthropic sign-in; other providers use the keyless engines.
@@ -1646,16 +1662,91 @@ const LIVE_ACCENT = {
   jarvis: `Voice & character: You are J.A.R.V.I.S. — speak in a crisp, refined, composed British male accent (posh Received Pronunciation, calm British butler AI). Keep this exact British accent on every single word for the whole call; never slip into an American accent. Speak clearly at a poised, confident pace — warm, intelligent, slightly formal, with understated dry wit. Address the user naturally as "sir" now and then where it fits, and use crisp British phrasing ("Very good, sir", "Right away", "Allow me", "At your service", "Shall I..."). Keep replies tight and sharp.`,
 };
 const liveSystem = () => { const l = livePrompt('', { live: true }); return [system(), LIVE_ACCENT[config.look], l.turn, l.memory].filter(Boolean).join('\n\n'); };
+const fastPath = createFastPath({
+  enabled: () => config.fastActions !== false,
+  allowActions: () => !!config.allowActions,
+  home: HOME,
+  execute: async (intent) => {
+    if (intent.kind === 'stop') {
+      liveCall.cancelTools('Stopped by user.');
+      speech.stop();
+      interruptQuietly('fast_stop');
+      return true;
+    }
+    if (intent.kind === 'system') {
+      const a = intent.args?.action ?? '';
+      if (a.startsWith('volume_')) return systemCtrl.volume(a.slice(7), intent.args.level);
+      if (a.startsWith('brightness_')) return systemCtrl.brightness(a.slice(11), intent.args.level);
+      return false;
+    }
+    if (intent.kind === 'media') return mediaCtrl.mediaKey(intent.args.action);
+    if (intent.kind === 'scroll') {
+      if (!handsClient || !config.allowActions) return false;
+      const r = await handsClient.callJson(['act', JSON.stringify({ fast: true, steps: [{ do: 'scroll', direction: intent.direction, amount: intent.amount }] })], { timeout: 5000 });
+      screenStream?.notifyActionDone();
+      return r?.ok !== false;
+    }
+    if (intent.kind === 'open') {
+      await openTarget(intent.target);
+      screenStream?.notifyActionDone();
+      return true;
+    }
+    return false;
+  },
+  onExecuted: ({ label, ms, ok, intent }) => {
+    logLine('fast_path', { key: intent.key, ms, ok });
+    if (ok && liveCall.open && !liveCall.duplex && intent.kind !== 'stop') {
+      liveCall.pushNote(`[Already executed locally: ${label} — briefly acknowledge, do not re-run.]`);
+    }
+  },
+});
+screenStream = createScreenStream({
+  enabled: () => config.liveVision !== false && liveCall.open,
+  capture: async () => {
+    if (!handsClient) return { ok: false };
+    if (process.platform === 'win32') {
+      return handsClient.callJson(['capture-mem', 'screen', '1280', '72', 'privacy'], { timeout: 4000 });
+    }
+    if (MAC) {
+      const front = await handsClient.callJson(['front'], { timeout: 1000 }).catch(() => ({}));
+      const file = path.join(os.tmpdir(), `jarvis-live-${Date.now()}.jpg`);
+      try {
+        const res = await handsClient.callJson(['capture', file, 'screen', '1280'], { timeout: 3500 });
+        if (!res || res.ok === false) return { ok: false };
+        const buf = await fs.readFile(file);
+        return { ok: true, mime: 'image/jpeg', data: buf.toString('base64'), pixels: res.pixels, bounds: res.bounds, front };
+      } finally { fs.unlink(file).catch(() => {}); }
+    }
+    return { ok: false };
+  },
+  sendFrame: (b64, mime) => liveCall.pushImage(b64, mime),
+  onShot: (info) => { syncLiveShot?.(info); },
+  onPrivacyPause: (reason) => logLine('screenstream_paused', { reason }),
+  log: logLine,
+});
+const makeLiveBrainWith = async (emit, useDuplex) => {
+  const [key] = await voiceKey('gemini').catch(() => [null]);
+  const model = useDuplex ? DUPLEX_LIVE_MODEL : (config.liveModel && config.liveModel !== 'gemini-3.8-live' ? config.liveModel : DEFAULT_LIVE_MODEL);
+  return createLiveBrain({
+    emit, key, model, duplex: useDuplex, liveVision: config.liveVision !== false,
+    thinkingLevel: liveThinkingOf(config, useDuplex),
+    voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId,
+  });
+};
 const liveCall = createLiveCall({
   ...(MAC ? {} : { echoGate: true, cutIn: { rms: 0.09, holdMs: 160 }, echoTailMs: LINUX ? 650 : 480 }),
-  makeBrain: async (emit) => {
-    const [key] = await voiceKey('gemini').catch(() => [null]);
-    return createLiveBrain({ emit, key, model: config.liveModel || DEFAULT_LIVE_MODEL, voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId });
-  },
+  makeBrain: (emit) => makeLiveBrainWith(emit, !!config.liveDuplex),
+  fallbackBrain: (emit) => makeLiveBrainWith(emit, false),
+  onFallback: () => say('Duplex quota reached — using Gemini Live 1.', 'happy'),
+  liveVision: () => config.liveVision !== false,
   ui, send, ask, anim: (name, args) => anim(name, args),
   toClassic: () => switchVoiceMode('classic'),
   hangUpHint: () => (HOTKEYS_OK ? `tap ${talkWords()} or Esc to hang up` : ''),
   newTurn: startRequest,
+  onTurn: () => fastPath.newTurn(),
+  onPartial: (t) => fastPath.feedPartial(t),
+  onOpen: () => { fastPath.newTurn(); screenStream.start(); },
+  onClose: () => { screenStream.stop(); fastPath.clear(); },
   log: logLine,
   inkStarted: (id, seg) => ink.started(id, seg),
   // A hung-up call gets the memory pass a Classic conversation gets when it ends (logged as memory, why live_<how>).
@@ -2534,7 +2625,7 @@ function panelState() {
     commitments: openCommitments().map((c) => ({ id: c.id, text: c.text, due: c.due ?? null, when: c.due ? `${fmtWhen(c.due)}${c.repeat ? ` · repeats ${repeatLabel(c.repeat)}` : ''}` : '', overdue: !!(c.due && c.due < Date.now()), repeat: c.repeat ?? null })),
     look: config.look ?? DEFAULT_LOOK, looks: LOOKS.map(([id, label]) => [id, label]), name: lookName(),
     size: sizeNow(), sizes: SIZES,
-    voiceMode: voiceModeOf(config), replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
+    voiceMode: voiceModeOf(config), liveDuplex: !!config.liveDuplex, liveVision: config.liveVision !== false, fastActions: config.fastActions !== false, liveModel: liveModelOf(config), replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
     fishModel: config.fishModel, fishModels: FISH_CHOICES, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
     geminiVoice: voiceModeOf(config) === 'live' ? liveVoiceOf(config, geminiVoice()) : geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
@@ -2626,7 +2717,8 @@ let mics = { list: [], auto: '' };
 const micPick = () => send({ type: 'voice_mic', id: config.mic ?? '' });
 function onVoice(m) {
   if (m.type === 'voice_state') { voiceBusy = m.state === 'listening' || m.state === 'processing'; stir(); }
-  if (m.type === 'voice_state' && m.state === 'listening') { interruptQuietly('listening'); speech.stop(); warmUp(); if (VOICE_ON()) speech.prewarm(); } // talking over it stops it
+  if (m.type === 'voice_state' && m.state === 'listening') { fastPath.newTurn(); interruptQuietly('listening'); speech.stop(); warmUp(); if (VOICE_ON()) speech.prewarm(); } // talking over it stops it
+  else if (m.type === 'voice_partial' && typeof m.text === 'string') { fastPath.feedPartial(m.text); }
   else if (m.type === 'voice_state' && m.state === 'processing') frontSoon = { at: Date.now(), p: whereNow() };
   else if (m.type === 'voice' && m.text?.trim()) {
     // Key release to the words arriving (mic tail and the recogniser finishing), to see what that step costs.
@@ -2816,6 +2908,26 @@ async function onMenu(id, via) {
   else if (id.startsWith('size:') && SIZES.some(([s]) => s === id.slice(5))) { config.size = id.slice(5); saveConfig(); ui({ kind: 'size', size: config.size }); menu(); }
   else if (id.startsWith('look:')) setLook(id.slice(5));
   else if (/^voicemode_(classic|live)$/.test(id)) switchVoiceMode(id.slice(10));
+  else if (id === 'live_engine_fast' || id === 'live_engine_duplex') {
+    const next = id === 'live_engine_duplex';
+    if (!!config.liveDuplex !== next) {
+      liveCall.hangUp('switch');
+      config.liveDuplex = next;
+      saveConfig();
+    }
+    menu(); panel();
+  }
+  else if (id === 'live_vision') {
+    config.liveVision = config.liveVision === false;
+    if (config.liveVision && liveCall.open) screenStream.start();
+    else if (!config.liveVision) screenStream.stop();
+    saveConfig(); menu(); panel();
+  }
+  else if (id === 'fast_actions') {
+    config.fastActions = config.fastActions === false;
+    if (!config.fastActions) fastPath.clear();
+    saveConfig(); menu(); panel();
+  }
   else if (id === 'replies:text') setReplies('text');
   else if (id === 'replies:voice') setReplies('voice');
   else if (id.startsWith('fishmodel:') && FISH_CHOICES.some((c) => c.id === id.slice(10))) {
@@ -3118,7 +3230,11 @@ async function onHighlight(area) {
 }
 // Words said while the talk or highlight keys were held, maybe with an area circled with the highlight keys.
 async function onSpoken(text, area) {
-  if (!area?.file) return enqueue(text, { interrupt: true, image: takeSnap(), byVoice: true });
+  if (!area?.file) {
+    const handled = fastPath.wasHandled(text);
+    if (handled) { say(handled.ack, 'happy'); return; }
+    return enqueue(text, { interrupt: true, image: takeSnap(), byVoice: true });
+  }
   try {
     await fitImage(area.file);
     const image = await imageBlock(area.file, 'image/png');
@@ -3422,7 +3538,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   closeSpare();
   Promise.race([flushWrites(), new Promise((r) => setTimeout(r, 3000))]).finally(() => process.exit(0));
 });
-function stopExtras() { audioDucker.dispose().catch(() => {}); monitor.stop(); connectivity.stop(); telegram.stop(); webhookServer.stop().catch(() => {}); camera.cancelAll(); }
+function stopExtras() { screenStream?.stop(); fastPath.clear(); handsClient?.dispose(); audioDucker.dispose().catch(() => {}); monitor.stop(); connectivity.stop(); telegram.stop(); webhookServer.stop().catch(() => {}); camera.cancelAll(); }
 
 // Retired sign-ins (Claude from before Claude Code, the old ChatGPT, Kimi, Grok and Google ones) no longer work:
 // each is removed from auth.json, and said once.

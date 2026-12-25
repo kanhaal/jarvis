@@ -42,7 +42,7 @@ export const val = (x) => (typeof x === 'function' ? x() : x);
  * fresh context). connect defaults to the real Gemini socket for the key.
  */
 export function createLive({
-  emit, key, model = DEFAULT_LIVE_MODEL, voice, systemInstruction = '', tools, connect,
+  emit, key, model = DEFAULT_LIVE_MODEL, voice, thinkingLevel = 'minimal', systemInstruction = '', tools, connect,
   connectTimeoutMs = 15000,
   retryDelayMs = (attempt) => (attempt <= 1 ? 0 : Math.min(3000, 500 * 2 ** (attempt - 2))),
 }) {
@@ -78,6 +78,7 @@ export function createLive({
   const config = () => ({
     responseModalities: ['AUDIO'],
     ...(voice ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } } : {}),
+    ...(thinkingLevel && thinkingLevel !== 'minimal' ? { thinkingConfig: { thinkingLevel } } : {}),
     systemInstruction: val(systemInstruction),
     ...(val(tools) ? { tools: val(tools) } : {}),
     inputAudioTranscription: {},
@@ -89,8 +90,8 @@ export function createLive({
         disabled: false,
         startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
         endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH',
-        prefixPaddingMs: 100,
-        silenceDurationMs: 400,
+        prefixPaddingMs: 80,
+        silenceDurationMs: 280,
       },
     },
   });

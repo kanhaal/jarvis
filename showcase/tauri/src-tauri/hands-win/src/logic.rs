@@ -831,7 +831,91 @@ pub fn self_test() -> Vec<(&'static str, bool)> {
         ("a field that kept its old text stops", type_verdict(Some("old search"), Some("old search"), "new") == TypeVerdict::Dropped),
         ("a label's … matches three typed dots", fold("Add a reply…") == fold("Add a reply...") && fold("Add a reply…").contains(&fold("Add a reply..."))),
         ("long scrolled-off text keeps its start and end", offscreen_text((0..50).map(|i| (i as f64, format!("line number {i}"))).collect(), 100).last().map(String::as_str) == Some("line number 49")),
+        ("base64_encode matches RFC 4648", base64_encode(b"") == "" && base64_encode(b"f") == "Zg==" && base64_encode(b"fo") == "Zm8=" && base64_encode(b"foo") == "Zm9v" && base64_encode(b"foobar") == "Zm9vYmFy"),
+        ("frame_signature returns 64 samples and detects change", {
+            let dark = vec![10u8; 64 * 64 * 4];
+            let bright = vec![240u8; 64 * 64 * 4];
+            let sd = frame_signature(&dark, 64, 64);
+            let sb = frame_signature(&bright, 64, 64);
+            sd.len() == 64 && sb.len() == 64 && signature_diff(&sd, &sd) == 0.0 && signature_diff(&sd, &sb) > 0.8 && signature_diff(&sd, &[]) == 1.0 && frame_signature(&[], 0, 0).is_empty()
+        }),
+        ("user_moved_mouse detects movement past threshold", !user_moved_mouse((100, 100), (140, 100), 40) && user_moved_mouse((100, 100), (141, 100), 40) && user_moved_mouse((100, 100), (100, 59), 40)),
+        ("parse_daemon_request parses valid JSON lines and rejects bad ones", {
+            parse_daemon_request(r#"{"id":7,"cmd":"capture-mem","args":["screen","1280"]}"#) == Some((7, "capture-mem".into(), vec!["screen".into(), "1280".into()]))
+                && parse_daemon_request(r#"{"id":1,"cmd":"windows"}"#) == Some((1, "windows".into(), vec![]))
+                && parse_daemon_request("not json").is_none()
+                && parse_daemon_request(r#"{"cmd":"windows"}"#).is_none()
+        }),
     ]
+}
+
+// ---------- Skydive daemon & live-vision pure helpers (tested on all platforms) ----------
+
+/// RFC 4648 standard base64 encoder with zero external dependencies.
+pub fn base64_encode(bytes: &[u8]) -> String {
+    const LUT: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(LUT[((n >> 18) & 63) as usize] as char);
+        out.push(LUT[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { LUT[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { LUT[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+/// Fast 8x8 luminance signature (64 bytes) sampled evenly across an RGBA frame for delta-gating.
+pub fn frame_signature(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
+    if w == 0 || h == 0 || rgba.len() < w.saturating_mul(h).saturating_mul(4) {
+        return Vec::new();
+    }
+    let mut sig = Vec::with_capacity(64);
+    for gy in 0..8 {
+        let y = (gy * h + h / 2) / 8;
+        let y = y.min(h - 1);
+        for gx in 0..8 {
+            let x = (gx * w + w / 2) / 8;
+            let x = x.min(w - 1);
+            let i = (y * w + x) * 4;
+            let luma = (rgba[i] as u32 * 299 + rgba[i + 1] as u32 * 587 + rgba[i + 2] as u32 * 114) / 1000;
+            sig.push(luma as u8);
+        }
+    }
+    sig
+}
+
+/// Mean normalized absolute difference [0.0, 1.0] between two frame signatures (1.0 when incomparable).
+pub fn signature_diff(a: &[u8], b: &[u8]) -> f64 {
+    if a.is_empty() || a.len() != b.len() {
+        return 1.0;
+    }
+    let sum: u64 = a.iter().zip(b.iter()).map(|(&x, &y)| x.abs_diff(y) as u64).sum();
+    (sum as f64) / (a.len() as f64 * 255.0)
+}
+
+/// True when the actual cursor moved past `threshold_px` on either axis from where Jarvis placed it.
+pub fn user_moved_mouse(expected: (i32, i32), actual: (i32, i32), threshold_px: i32) -> bool {
+    (actual.0.saturating_sub(expected.0)).abs().max((actual.1.saturating_sub(expected.1)).abs()) > threshold_px
+}
+
+/// Parses one JSON-lines daemon request: `{"id": N, "cmd": "...", "args": [...]}`.
+pub fn parse_daemon_request(line: &str) -> Option<(u64, String, Vec<String>)> {
+    let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    let id = v.get("id")?.as_u64()?;
+    let cmd = v.get("cmd")?.as_str()?.to_string();
+    if cmd.is_empty() {
+        return None;
+    }
+    let args = match v.get("args") {
+        None | Some(serde_json::Value::Null) => Vec::new(),
+        Some(serde_json::Value::Array(arr)) => arr.iter().map(|x| x.as_str().map(str::to_owned).unwrap_or_else(|| x.to_string())).collect(),
+        Some(_) => return None,
+    };
+    Some((id, cmd, args))
 }
 
 #[cfg(test)]

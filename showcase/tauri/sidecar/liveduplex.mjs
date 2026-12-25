@@ -1,0 +1,381 @@
+// One Gemini Live Interactions API call (full-duplex audio + 1 FPS live video + async tools over WebSocket v1beta).
+// Used for `gemini-live-duplex-1`, where the model listens, sees, thinks, and speaks simultaneously with no rigid turn
+// boundaries — starting tool calls before the user finishes speaking. Emits the same event contract as live.mjs
+// (`state`, `turn`, `audio`, `audioEnd`, `caption`, `partialHeard`, `toolCall`, `error`).
+import { DUPLEX_LIVE_MODEL } from './voicemode.mjs';
+import { resolveToolSchema } from '@kenkaiiii/gg-ai';
+
+export const LIVE_IN_RATE = 16000;
+export const LIVE_OUT_RATE = 24000;
+export const KEEPALIVE_MS = 100;
+export const VIDEO_MIN_INTERVAL_MS = 1000;
+export const SILENCE_100MS_B64 = Buffer.alloc(3200).toString('base64'); // 100 ms of 16 kHz s16le mono PCM zeros
+const RETRIES = 3;
+
+const b64 = (x) => (typeof x === 'string' ? x : Buffer.from(x.buffer ?? x, x.byteOffset ?? 0, x.byteLength ?? x.length).toString('base64'));
+const val = (x) => (typeof x === 'function' ? x() : x);
+
+function reasonFor(text) {
+  const s = String(text ?? '');
+  if (/api[ _-]?key|permission[ _-]?denied|unauthori[sz]ed|\b40[13]\b/i.test(s)) return 'key';
+  if (/quota|resource[ _-]?exhausted|rate[ -]?limit/i.test(s)) return 'quota';
+  if (/not found|unsupported|invalid model|model.*not.*available|\b404\b/i.test(s)) return 'unavailable';
+  return null;
+}
+
+/** Converts Jarvis tools into Live Interactions API function tool definitions. */
+export function liveInteractionTools(tools) {
+  const out = [];
+  for (const t of Array.isArray(tools) ? tools : []) {
+    let parameters;
+    try { parameters = resolveToolSchema(t); } catch { continue; }
+    out.push({ type: 'function', name: t.name, description: t.description, parameters });
+  }
+  return out;
+}
+
+/** Real @google/genai v1beta Live Interactions transport (Node WebSocket). */
+export const geminiDuplexConnect = (key, load = () => import('@google/genai')) => {
+  let client = null;
+  const getClient = async () => {
+    if (client) return client;
+    const { GoogleGenAI } = await load();
+    client = new GoogleGenAI({ apiKey: key, apiVersion: 'v1beta' });
+    return client;
+  };
+  return {
+    create: async (params) => {
+      const ai = await getClient();
+      return ai.interactions.create({ ...params, store: false, api_version: 'v1beta' });
+    },
+    connect: async (id) => {
+      const ai = await getClient();
+      return ai.interactions.connect(id, { api_version: 'v1beta' });
+    },
+  };
+};
+
+/**
+ * Full-duplex session manager. Uses continuous zero-PCM keepalive (required by gemini-live-duplex-1 over WebSocket
+ * to prevent 60 s idle disconnects) and 1 FPS video throttling.
+ */
+export function createLiveDuplex({
+  emit,
+  key,
+  model = DUPLEX_LIVE_MODEL,
+  voice,
+  language = 'en-US',
+  thinkingLevel = 'low',
+  systemInstruction = '',
+  tools,
+  transport,
+  connectTimeoutMs = 15_000,
+  keepaliveMs = KEEPALIVE_MS,
+  videoMinIntervalMs = VIDEO_MIN_INTERVAL_MS,
+  retryDelayMs = (attempt) => (attempt <= 1 ? 0 : Math.min(3000, 500 * 2 ** (attempt - 2))),
+  now = Date.now,
+}) {
+  let session = null;
+  let interactionId = null;
+  let gen = 0;
+  let stopped = true;
+  let tries = 0;
+  let retryTimer = null;
+  let keepaliveTimer = null;
+  let lastAudioSentAt = 0;
+  let lastVideoSentAt = 0;
+  let turn = 0;
+  let audioOut = false;
+  let userTurn = true;
+  let userText = '';
+  let modelText = '';
+  const transcripts = new Map(); // transcript_id -> { source, text }
+  const live = { state: 'closed' };
+
+  const setState = (s) => { if (live.state !== s) { live.state = s; emit({ type: 'state', state: s }); } };
+  const clearRetry = () => { if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; } };
+  const stopKeepalive = () => { if (keepaliveTimer) { clearInterval(keepaliveTimer); keepaliveTimer = null; } };
+
+  const startKeepalive = (g) => {
+    stopKeepalive();
+    if (!(keepaliveMs > 0)) return;
+    lastAudioSentAt = now();
+    keepaliveTimer = setInterval(() => {
+      if (stopped || g !== gen || !session) return;
+      if (now() - lastAudioSentAt >= keepaliveMs) {
+        sendEvent({ event_type: 'input.audio.append', data: SILENCE_100MS_B64 });
+        lastAudioSentAt = now();
+      }
+    }, keepaliveMs);
+    keepaliveTimer.unref?.();
+  };
+
+  function sendEvent(ev) {
+    if (!session || stopped) return;
+    try {
+      const p = session.send(ev);
+      if (p?.catch) p.catch(() => {});
+    } catch {}
+  }
+
+  function flushTurnEnd() {
+    if (userText) { emit({ type: 'caption', who: 'user', text: userText, done: true }); userText = ''; }
+    if (modelText) { emit({ type: 'caption', who: 'jarvis', text: modelText, done: true }); modelText = ''; }
+    if (audioOut) { emit({ type: 'audioEnd', id: `duplex-${turn}` }); audioOut = false; }
+    turn++;
+    userTurn = true;
+  }
+
+  function hangUp({ complete = false } = {}) {
+    stopped = true;
+    gen++;
+    clearRetry();
+    stopKeepalive();
+    const s = session;
+    session = null;
+    if (s) {
+      try {
+        if (complete && typeof s.complete === 'function') {
+          Promise.resolve(s.complete()).catch(() => {}).finally(() => {
+            try { s.detach?.(); } catch {}
+          });
+        } else if (typeof s.detach === 'function') {
+          s.detach();
+        }
+      } catch {}
+    }
+  }
+
+  function fail(reason, message) {
+    hangUp({ complete: false });
+    emit({ type: 'error', reason, message: String(message || reason) });
+    setState('closed');
+  }
+
+  function onServerEvent(ev) {
+    tries = 0;
+    const type = ev?.event_type;
+    if (type === 'output.transcript.start') {
+      const source = ev.source === 'user' ? 'user' : 'model';
+      transcripts.set(ev.transcript_id, { source, text: '' });
+      if (source === 'user' && userTurn) { userTurn = false; emit({ type: 'turn' }); }
+      return;
+    }
+    if (type === 'output.transcript.delta') {
+      const entry = transcripts.get(ev.transcript_id);
+      if (!entry || !ev.text) return;
+      if (entry.source === 'user') {
+        const preview = entry.text + ev.text;
+        emit({ type: 'partialHeard', text: preview });
+        if (ev.transcription_type !== 'interim') {
+          if (userTurn) { userTurn = false; emit({ type: 'turn' }); }
+          entry.text = preview;
+          userText = preview;
+          emit({ type: 'caption', who: 'user', text: userText, done: false });
+        }
+      } else if (ev.transcription_type !== 'interim') {
+        entry.text += ev.text;
+        modelText = entry.text;
+        if (live.state === 'listening') setState('thinking');
+        emit({ type: 'caption', who: 'jarvis', text: modelText, done: false });
+      }
+      return;
+    }
+    if (type === 'output.transcript.stop') {
+      const entry = transcripts.get(ev.transcript_id);
+      transcripts.delete(ev.transcript_id);
+      if (!entry) return;
+      if (entry.source === 'user') {
+        if (entry.text) emit({ type: 'caption', who: 'user', text: entry.text, done: true });
+        userText = '';
+        userTurn = true;
+      } else {
+        if (entry.text) emit({ type: 'caption', who: 'jarvis', text: entry.text, done: true });
+        modelText = '';
+      }
+      return;
+    }
+    if (type === 'output.audio.append' && ev.data) {
+      audioOut = true;
+      setState('speaking');
+      emit({ type: 'audio', id: `duplex-${turn}`, rate: LIVE_OUT_RATE, pcm: ev.data, duplex: true });
+      return;
+    }
+    if (type === 'output.audio.stop') {
+      if (audioOut) { emit({ type: 'audioEnd', id: `duplex-${turn}` }); audioOut = false; turn++; }
+      setState('listening');
+      return;
+    }
+    if (type === 'output.interrupted') {
+      if (audioOut) { audioOut = false; turn++; }
+      modelText = '';
+      emit({ type: 'interrupted' });
+      setState('listening');
+      return;
+    }
+    if (type === 'function_call') {
+      setState('thinking');
+      emit({
+        type: 'toolCall',
+        calls: [{ id: ev.call_id, name: ev.name, args: ev.arguments ?? {} }],
+      });
+      return;
+    }
+    if (type === 'interaction.status_update') {
+      if (ev.status === 'idle') {
+        flushTurnEnd();
+        setState('listening');
+      } else if (ev.status === 'failed') {
+        fail('dropped', 'Live Duplex session failed.');
+      }
+      return;
+    }
+    if (type === 'interaction.requires_reconnection') {
+      if (interactionId) open(true, true);
+      return;
+    }
+    if (type === 'error') {
+      const msg = ev.error?.message || ev.message || 'Live Duplex error';
+      const why = reasonFor(msg);
+      if (why) fail(why, msg);
+      else if (interactionId) open(true);
+      else fail('dropped', msg);
+    }
+  }
+
+  async function pump(s, g) {
+    try {
+      for await (const ev of s.receive()) {
+        if (g !== gen || stopped) return;
+        onServerEvent(ev);
+      }
+      if (g === gen && !stopped) {
+        if (interactionId) open(true);
+        else fail('dropped', 'Live Duplex connection closed.');
+      }
+    } catch (err) {
+      if (g !== gen || stopped) return;
+      const why = reasonFor(err?.message);
+      if (why) return fail(why, err?.message);
+      if (interactionId) open(true);
+      else fail('network', err?.message);
+    }
+  }
+
+  async function withTimeout(promise, label) {
+    if (!(connectTimeoutMs > 0)) return promise;
+    let timer;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`Timed out ${label}`)), connectTimeoutMs); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function connectNow(g, resuming) {
+    const k = val(key);
+    if (!k) return fail('key', 'No Gemini key: add one on the keys card');
+    const tr = transport ?? geminiDuplexConnect(k);
+    try {
+      if (!resuming || !interactionId) {
+        const declared = val(tools);
+        const level = thinkingLevel === 'minimal' ? 'low' : (thinkingLevel || 'low');
+        const created = await withTimeout(tr.create({
+          model,
+          system_instruction: val(systemInstruction),
+          ...(Array.isArray(declared) && declared.length ? { tools: declared } : {}),
+          generation_config: {
+            thinking_level: level,
+            audio_config: { input_stream: `audio/pcm;rate=${LIVE_IN_RATE}` },
+            ...(voice ? { speech_config: [{ voice, language }] } : {}),
+          },
+        }), 'creating Gemini Live Duplex session');
+        if (g !== gen || stopped) return;
+        interactionId = created?.id;
+        if (!interactionId) throw new Error('Gemini Live Duplex returned no interaction id');
+      }
+      const s = await withTimeout(tr.connect(interactionId), 'connecting to Gemini Live Duplex');
+      if (g !== gen || stopped) {
+        try { s?.detach?.(); } catch {}
+        return;
+      }
+      session = s;
+      startKeepalive(g);
+      setState('listening');
+      pump(s, g);
+    } catch (err) {
+      if (g !== gen || stopped) return;
+      const why = reasonFor(err?.message);
+      if (resuming && interactionId && !why) { open(true); return; }
+      fail(why ?? 'network', err?.message);
+    }
+  }
+
+  async function open(resuming, immediate = false) {
+    clearRetry();
+    stopKeepalive();
+    if (resuming && ++tries > RETRIES) return fail('dropped', 'The Live Duplex call kept dropping');
+    const g = ++gen;
+    const old = session;
+    session = null;
+    try { old?.detach?.(); } catch {}
+    if (resuming) flushTurnEnd();
+    else setState('connecting');
+    if (resuming && !immediate) {
+      const delay = typeof retryDelayMs === 'function' ? retryDelayMs(tries) : Number(retryDelayMs) || 0;
+      if (delay > 0) {
+        retryTimer = setTimeout(() => { retryTimer = null; if (!stopped && g === gen) connectNow(g, resuming); }, delay);
+        return;
+      }
+    }
+    await connectNow(g, resuming);
+  }
+
+  return Object.assign(live, {
+    duplex: true,
+    async start() {
+      if (!stopped) return;
+      stopped = false;
+      interactionId = null;
+      tries = 0;
+      userTurn = true;
+      transcripts.clear();
+      await open(false);
+    },
+    stop() {
+      if (stopped) return;
+      hangUp({ complete: true });
+      setState('closed');
+    },
+    pushAudio(pcm) {
+      if (!session || stopped) return;
+      sendEvent({ event_type: 'input.audio.append', data: b64(pcm) });
+      lastAudioSentAt = now();
+    },
+    pushImage(data, mimeType = 'image/jpeg') {
+      if (!session || stopped) return;
+      const t = now();
+      if (t - lastVideoSentAt < videoMinIntervalMs) return;
+      lastVideoSentAt = t;
+      sendEvent({ event_type: 'input.video.append', mime_type: mimeType, data: b64(data) });
+    },
+    // gemini-live-duplex-1 rejects mid-session discrete text turns; silently ignore to avoid protocol errors.
+    pushNote() {},
+    respond(functionResponses) {
+      if (!session || stopped) return;
+      for (const r of Array.isArray(functionResponses) ? functionResponses : []) {
+        const isErr = !!r?.response?.error;
+        sendEvent({
+          event_type: 'function_result',
+          call_id: r.id,
+          name: r.name,
+          is_error: isErr,
+          result: isErr ? { error: String(r.response.error) } : { output: String(r.response?.output ?? '') },
+        });
+      }
+    },
+  });
+}

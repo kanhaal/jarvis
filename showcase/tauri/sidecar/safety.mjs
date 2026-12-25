@@ -995,4 +995,58 @@ export function checkCameraAction() {
   return { ...verdict(ASK, 'Take a single snapshot from your webcam?'), always: true };
 }
 
+// ---------- live screen streaming & fast-path ----------
 
+export const SENSITIVE_SCREEN_APPS = new Set([
+  '1password', 'bitwarden', 'keepass', 'keepassxc', 'lastpass', 'dashlane', 'enpass', 'roboform',
+  'keychain', 'keychainaccess', 'credentialuibroker', 'credential', 'vault', 'consent',
+  'cmd', 'powershell', 'powershell_ise', 'pwsh', 'windowsterminal', 'openconsole', 'conhost',
+  'wt', 'terminal', 'iterm2', 'warp', 'alacritty', 'kitty', 'wezterm', 'wezterm-gui', 'mintty',
+  'putty', 'hyper', 'tabby', 'wsl', 'authenticator', 'authy', 'regedit', 'mmc',
+]);
+
+const SENSITIVE_TITLE_RE = /\b(incognito|inprivate|private browsing|password manager|sign in|log ?in|two[- ]factor|2fa|authenticator|seed phrase|recovery phrase|secret key|api keys?|billing|checkout|credit card|online banking|netbanking)\b/i;
+
+/** Returns { sensitive, reason } when live screen streaming must pause to protect secrets/passwords/terminals. */
+export function isSensitiveScreenWindow({ app = '', exe = '', title = '' } = {}) {
+  const normName = (v) => String(v ?? '').trim().toLowerCase().replace(/\.(exe|app)$/i, '').replace(/\s+/g, '');
+  const e = normName(exe);
+  const a = normName(app);
+  if (e && SENSITIVE_SCREEN_APPS.has(e)) return { sensitive: true, reason: `sensitive app (${exe || app})` };
+  if (a && SENSITIVE_SCREEN_APPS.has(a)) return { sensitive: true, reason: `sensitive app (${app})` };
+  const t = String(title ?? '');
+  if (t && SENSITIVE_TITLE_RE.test(t)) return { sensitive: true, reason: 'private or sensitive window title' };
+  return { sensitive: false, reason: '' };
+}
+
+/** Speculative fast-path safety gate: only strictly SAFE actions may run before speech finishes. */
+export function checkFastPathAction(intent, home = process.env.HOME || process.env.USERPROFILE || '') {
+  if (!intent || typeof intent !== 'object') return verdict(BLOCK, 'Invalid fast-path intent.');
+  switch (intent.kind) {
+    case 'stop':
+      return verdict(SAFE, 'stop active turn');
+    case 'system': {
+      const v = checkSystemAction(intent.args);
+      return v.level === SAFE ? v : verdict(BLOCK, v.reason || 'Not allowed on speculative fast-path.');
+    }
+    case 'media': {
+      const v = checkMediaAction(intent.args);
+      return v.level === SAFE ? v : verdict(BLOCK, v.reason || 'Not allowed on speculative fast-path.');
+    }
+    case 'scroll': {
+      const dir = String(intent.direction ?? '');
+      if (dir !== 'up' && dir !== 'down') return verdict(BLOCK, 'Invalid scroll direction.');
+      return verdict(SAFE, 'scroll screen');
+    }
+    case 'open': {
+      const target = String(intent.target ?? '').trim();
+      if (!target || /[:/\\]|\.\./.test(target) || /^[~/.]/.test(target)) {
+        return verdict(BLOCK, 'Fast-path open only allows plain app names.');
+      }
+      const v = checkOpen(target, home);
+      return v.level === SAFE ? v : verdict(BLOCK, v.reason || 'Not allowed on speculative fast-path.');
+    }
+    default:
+      return verdict(BLOCK, 'Not allowed on speculative fast-path.');
+  }
+}

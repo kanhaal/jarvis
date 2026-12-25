@@ -1,0 +1,192 @@
+// Gemini Live Duplex 1 tests (liveduplex.mjs) + LiveCall Duplex-to-Live-1 fallback. Run: npm test
+import assert from 'node:assert/strict';
+import { z } from 'zod';
+import { createLiveDuplex, liveInteractionTools, SILENCE_100MS_B64 } from '../liveduplex.mjs';
+import { createLiveBrain } from '../livebrain.mjs';
+import { createLiveCall } from '../livecall.mjs';
+
+const fakeTransport = () => {
+  const created = [], sent = [];
+  let pushEvent = null, endStream = null, detached = false, completed = false;
+  return {
+    created, sent,
+    get detached() { return detached; },
+    get completed() { return completed; },
+    emitServer: (ev) => pushEvent?.(ev),
+    closeServer: () => endStream?.(),
+    create: async (params) => { created.push(params); return { id: `ix-${created.length}` }; },
+    connect: async (id) => {
+      const queue = [];
+      let waiter = null, done = false;
+      const push = (ev) => {
+        if (waiter) { const w = waiter; waiter = null; w({ value: ev, done: false }); }
+        else queue.push(ev);
+      };
+      pushEvent = push;
+      endStream = () => {
+        done = true;
+        if (waiter) { const w = waiter; waiter = null; w({ value: undefined, done: true }); }
+      };
+      return {
+        id,
+        send: async (ev) => { sent.push(ev); },
+        complete: async () => { completed = true; endStream(); },
+        detach: () => { detached = true; endStream(); },
+        receive: async function* () {
+          while (!done || queue.length) {
+            if (queue.length) yield queue.shift();
+            else {
+              const item = await new Promise((res) => { waiter = res; });
+              if (item.done) return;
+              yield item.value;
+            }
+          }
+        },
+      };
+    },
+  };
+};
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+{ // liveInteractionTools converts zod tools to Interactions API schema and skips unconvertible ones.
+  const tools = liveInteractionTools([
+    { name: 'get_time', description: 'Time.', parameters: z.object({ tz: z.string().optional() }), execute: async () => '' },
+  ]);
+  assert.equal(tools.length, 1);
+  assert.equal(tools[0].type, 'function');
+  assert.equal(tools[0].name, 'get_time');
+  assert.equal(tools[0].parameters.type, 'object');
+}
+
+{ // Creates session with store-less v1beta config, sends 100ms keepalive silence, throttles video to 1 FPS,
+  // streams interim partialHeard + rolling transcripts, handles function_call -> function_result,
+  // reconnects on requires_reconnection to same interactionId, and completes on stop().
+  let t = 1000;
+  const tr = fakeTransport();
+  const out = [];
+  const duplex = createLiveDuplex({
+    emit: (e) => out.push(e),
+    key: 'k',
+    voice: 'Charon',
+    thinkingLevel: 'minimal', // mapped to 'low' since Duplex rejects 'minimal'
+    systemInstruction: 'You are Jarvis.',
+    tools: [{ type: 'function', name: 'ping', description: 'Ping.', parameters: { type: 'object', properties: {} } }],
+    transport: tr,
+    keepaliveMs: 25,
+    videoMinIntervalMs: 1000,
+    now: () => t,
+  });
+
+  await duplex.start();
+  assert.equal(tr.created.length, 1);
+  assert.equal(tr.created[0].model, 'gemini-live-duplex-1');
+  assert.equal(tr.created[0].generation_config.thinking_level, 'low');
+  assert.equal(duplex.state, 'listening');
+
+  // Keepalive sends SILENCE_100MS_B64 when idle
+  t += 40;
+  await wait(45);
+  assert.ok(tr.sent.some((e) => e.event_type === 'input.audio.append' && e.data === SILENCE_100MS_B64), 'zero-PCM keepalive sent');
+
+  // Video throttled to 1 FPS
+  duplex.pushImage('frame1', 'image/jpeg');
+  duplex.pushImage('frame2', 'image/jpeg');
+  t += 1001;
+  duplex.pushImage('frame3', 'image/jpeg');
+  assert.deepEqual(tr.sent.filter((e) => e.event_type === 'input.video.append').map((e) => e.data), ['frame1', 'frame3']);
+
+  // pushNote is silently ignored on Duplex (protocol rejects mid-session text turns)
+  const sentBefore = tr.sent.length;
+  duplex.pushNote('should ignore');
+  assert.equal(tr.sent.length, sentBefore);
+
+  // Rolling transcript with interim partialHeard
+  tr.emitServer({ event_type: 'output.transcript.start', transcript_id: 'u1', source: 'user' });
+  tr.emitServer({ event_type: 'output.transcript.delta', transcript_id: 'u1', transcription_type: 'interim', text: 'mute' });
+  tr.emitServer({ event_type: 'output.transcript.delta', transcript_id: 'u1', transcription_type: 'final', text: 'mute audio' });
+  tr.emitServer({ event_type: 'output.transcript.stop', transcript_id: 'u1' });
+  await wait(10);
+  assert.ok(out.some((e) => e.type === 'turn'));
+  assert.ok(out.some((e) => e.type === 'partialHeard' && e.text === 'mute'));
+  assert.ok(out.some((e) => e.type === 'caption' && e.who === 'user' && e.done && e.text === 'mute audio'));
+
+  // Audio output marks duplex: true
+  tr.emitServer({ event_type: 'output.audio.append', data: 'AQID' });
+  await wait(10);
+  assert.ok(out.some((e) => e.type === 'audio' && e.duplex === true && e.rate === 24000));
+
+  // Function call + response
+  tr.emitServer({ event_type: 'function_call', call_id: 'c1', name: 'ping', arguments: { x: 1 } });
+  await wait(10);
+  assert.deepEqual(out.find((e) => e.type === 'toolCall'), { type: 'toolCall', calls: [{ id: 'c1', name: 'ping', args: { x: 1 } }] });
+  duplex.respond([{ id: 'c1', name: 'ping', response: { output: 'pong' } }]);
+  assert.deepEqual(tr.sent.at(-1), { event_type: 'function_result', call_id: 'c1', name: 'ping', is_error: false, result: { output: 'pong' } });
+
+  // Server requires reconnection: reconnects to same interaction id without creating a new one
+  tr.emitServer({ event_type: 'interaction.requires_reconnection' });
+  await wait(25);
+  assert.equal(tr.created.length, 1, 'reconnected to existing interactionId');
+  assert.equal(duplex.state, 'listening');
+
+  // Server interrupts speaking turn cleanly
+  tr.emitServer({ event_type: 'output.audio.append', data: 'AQID' });
+  await wait(10);
+  assert.equal(duplex.state, 'speaking');
+  tr.emitServer({ event_type: 'output.interrupted' });
+  await wait(10);
+  assert.ok(out.some((e) => e.type === 'interrupted'));
+  assert.equal(duplex.state, 'listening');
+
+  // stop() calls complete() cleanly and detaches the socket once complete() settles
+  duplex.stop();
+  await Promise.resolve();
+  await wait(0);
+  assert.equal(tr.completed, true);
+  assert.equal(tr.detached, true);
+  assert.equal(duplex.state, 'closed');
+}
+
+{ // liveCall automatically falls back from Duplex quota error to gemini-live-1 fallbackBrain.
+  const fallbacks = [];
+  const uis = [];
+  const call = createLiveCall({
+    makeBrain: async (emit) => createLiveBrain({
+      emit,
+      key: 'k',
+      duplex: true,
+      tools: [],
+      system: () => 'Jarvis',
+      duplexTransport: {
+        create: async () => { throw new Error('quota exceeded for gemini-live-duplex-1'); },
+        connect: async () => { throw new Error('should not connect'); },
+      },
+    }),
+    fallbackBrain: async (emit) => createLiveBrain({
+      emit,
+      key: 'k',
+      model: 'gemini-live-1',
+      tools: [],
+      system: () => 'Jarvis',
+      connect: async () => ({
+        sendRealtimeInput: () => {},
+        sendClientContent: () => {},
+        sendToolResponse: () => {},
+        close: () => {},
+      }),
+    }),
+    onFallback: (reason) => fallbacks.push(reason),
+    ui: (m) => uis.push(m),
+    send: () => {},
+    ask: async () => assert.fail('should fall back silently instead of showing error dialog'),
+    toClassic: () => {},
+  });
+  await call.toggle();
+  await wait(25);
+  assert.deepEqual(fallbacks, ['quota']);
+  assert.equal(call.open, true);
+  assert.equal(call.duplex, false, 'now running on fallback Live 1 brain');
+  assert.ok(uis.some((m) => m.kind === 'live' && m.state === 'listening'));
+  call.hangUp('tap');
+}
+
+console.log('liveduplex tests: passed');

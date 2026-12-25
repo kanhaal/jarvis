@@ -11,9 +11,14 @@
 import { resolveToolSchema } from '@kenkaiiii/gg-ai';
 import { unknownToolMessage } from '@kenkaiiii/gg-agent';
 import { createLive, val } from './live.mjs';
+import { createLiveDuplex, liveInteractionTools } from './liveduplex.mjs';
+import { liveThinkingOf } from './voicemode.mjs';
 import { SLOW_TOOLS } from './tools.mjs';
 
 export const LIVE_GUIDANCE = `You're in a live voice call: everything you say is heard out loud, the moment you say it, and they can cut in any time. Talk like on the phone: one to three short sentences, plain words, contractions. No markdown, lists, emoji, links, code, file paths, bracketed cues or tags like [happy]: they'd be read aloud. Name the site, file or app instead. Before anything slow (the web, a page, the screen, an app, a command), say a short beat like "On it, one sec." and keep talking with them while it runs. When a result comes back, tell them briefly. Never say you don't know something about them before looking it up with your tools (their second brain, if they have one). Reply in the language they're speaking and keep that one language for the whole call: never switch because a bit of audio was unclear or sounded foreign, only when they clearly switch themselves. If you're not sure, use English.`;
+
+const VISION_GUIDANCE = `\nLive screen vision is active: you receive a continuous 1 FPS view of their desktop. Act directly with act_in_app or answer what you see without calling take_screenshot first unless tiny text requires a higher-resolution crop.`;
+const DUPLEX_GUIDANCE = `\nFull-duplex mode is active: start clear actions right away even before the user finishes speaking, keep spoken acknowledgements ultra-brief (a few words), and adapt instantly if they redirect you mid-task.`;
 
 /** The tools as Live function declarations: [{functionDeclarations}] for the session's config.tools. */
 export function liveDeclarations(tools, slow = SLOW_TOOLS) {
@@ -49,22 +54,37 @@ export const langLine = (code) => {
  * is named in the prompt. Native-audio Live models take their language from the conversation and the system
  * instruction (the Live API guide), so it isn't sent as speechConfig.languageCode.
  */
-export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speechLang = 'auto', ...liveOpts }) {
+export function createLiveBrain({
+  emit, tools, system, slow = SLOW_TOOLS, speechLang = 'auto',
+  duplex = false, liveVision = false, thinkingLevel, duplexTransport, ...liveOpts
+}) {
   const running = new Map(); // call id → AbortController
   const held = []; // agent news waiting for a quiet moment
   const quiet = () => live.state === 'listening' && !running.size;
   const flush = () => { while (held.length && quiet()) live.pushNote(held.shift()); };
-  const live = createLive({
-    ...liveOpts,
-    systemInstruction: () => `${val(system) ?? ''}\n\n${LIVE_GUIDANCE}${langLine(val(speechLang))}`,
-    tools: () => liveDeclarations(val(tools), slow),
-    emit: (e) => {
-      if (e.type === 'toolCall') return batch(e.calls);
-      if (e.type === 'toolCancel') return e.ids.forEach((id) => running.get(id)?.abort());
-      emit(e);
-      if (e.type === 'state') flush();
-    },
-  });
+  const buildSystem = () => `${val(system) ?? ''}\n\n${LIVE_GUIDANCE}${liveVision ? VISION_GUIDANCE : ''}${duplex ? DUPLEX_GUIDANCE : ''}${langLine(val(speechLang))}`;
+  const onLiveEvent = (e) => {
+    if (e.type === 'toolCall') return batch(e.calls);
+    if (e.type === 'toolCancel') return e.ids.forEach((id) => running.get(id)?.abort());
+    emit(e);
+    if (e.type === 'state') flush();
+  };
+  const live = duplex
+    ? createLiveDuplex({
+        ...liveOpts,
+        transport: duplexTransport,
+        thinkingLevel: liveThinkingOf({ liveThinking: thinkingLevel }, true),
+        systemInstruction: buildSystem,
+        tools: () => liveInteractionTools(val(tools)),
+        emit: onLiveEvent,
+      })
+    : createLive({
+        ...liveOpts,
+        thinkingLevel: liveThinkingOf({ liveThinking: thinkingLevel }, false),
+        systemInstruction: buildSystem,
+        tools: () => liveDeclarations(val(tools), slow),
+        emit: onLiveEvent,
+      });
 
   // Parallel calls in one turn are answered together, one toolResponse per kind once the last of that kind is done:
   // one per result made her answer once per result. The quick (blocking) ones and the slow (NON_BLOCKING) ones go
@@ -113,7 +133,21 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
     return r;
   }
 
+  function cancelActiveTools(reason = 'Cancelled by user.') {
+    const entries = [...running.entries()];
+    running.clear();
+    const responses = [];
+    for (const [id, ac] of entries) {
+      ac.abort();
+      if (duplex) responses.push({ id, name: 'tool', response: { error: reason } });
+    }
+    if (responses.length) live.respond(responses);
+    flush();
+    return entries.length;
+  }
+
   return {
+    duplex: !!duplex,
     get state() { return live.state; },
     start: () => live.start(),
     stop() {
@@ -123,10 +157,12 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
       running.clear();
       for (const ac of controllers) ac.abort();
     },
+    cancelActiveTools,
     /** True when nothing is going on in the call: she isn't talking or thinking and no tool is running. */
     quiet,
     /** A background agent's news (newsDesk's enqueue text): into the call now if quiet, else at the next quiet moment. */
     news(text) { held.push(String(text)); flush(); },
+    pushNote(text) { live.pushNote(text); },
     pushAudio: (pcm) => live.pushAudio(pcm),
     pushImage: (data, mimeType) => live.pushImage(data, mimeType),
   };
