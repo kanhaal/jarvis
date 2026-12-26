@@ -54,8 +54,9 @@ const FEEL_OF = new Map(Object.entries(FEELS).flatMap(([f, cues]) => cues.map((c
 /** The feeling of a sentence: its first cue that has one, read from the cue's words ("[slightly sad]", "[warm and
  * curious]", "[quietly, a little embarrassed]"), or null. */
 export function cueFeel(sentence) {
-  for (const [, inner] of String(sentence).matchAll(/\[([^\]\n]{1,60})\]/g)) {
-    for (const part of inner.toLowerCase().split(/,|\band\b/)) {
+  for (const [, b, p] of String(sentence).matchAll(/\[([^\]\n]{1,60})\]|\(([^)\n]{1,60})\)/g)) {
+    const raw = (b ?? p ?? '').toLowerCase();
+    for (const part of raw.split(/,|\band\b/)) {
       const words = part.trim().replace(/^(?:slightly|very|extremely|a bit|a little|quietly|deeply)\s+/, '');
       const f = FEEL_OF.get(words) ?? words.split(/\s+/).map((w) => FEEL_OF.get(w)).find(Boolean);
       if (f) return f;
@@ -68,17 +69,41 @@ const alt = (list) => list.slice().sort((a, b) => b.length - a.length).map((x) =
 const MOOD = alt(VOICE_CUES.emotions);
 const DELIVERY = alt([...VOICE_CUES.tones, ...VOICE_CUES.sounds, ...VOICE_CUES.effects]);
 const CUE_BODY = `(?:(?:${alt(CUE_INTENSITY)})\\s+)?(?:(?:${MOOD})(?:(?:,\\s*|\\s+and\\s+)(?:${MOOD}))?|${DELIVERY})`;
+const STAGE_MAP = {
+  warmly: 'warm', calmly: 'calm', softly: 'soft tone', gently: 'gentle', dryly: 'dry', quietly: 'soft tone',
+  politely: 'warm', lightly: 'playful', cheerfully: 'cheerful', playfully: 'playful', seriously: 'serious',
+  sadly: 'sad', happily: 'happy', sarcastically: 'sarcastic', thoughtfully: 'thoughtful', hesitantly: 'uncertain',
+  nervously: 'nervous', excitedly: 'excited', confidently: 'confident', firmly: 'determined', tenderly: 'tender',
+  amusedly: 'amused', wryly: 'dry', chuckles: 'chuckling', laughs: 'laughing', sighs: 'sighing',
+  'clears throat': 'clear throat', pauses: 'break', 'warm tone': 'warm', 'calm tone': 'calm', 'dry tone': 'dry',
+  'gentle tone': 'gentle', 'serious tone': 'serious', 'playful tone': 'playful', 'friendly tone': 'friendly',
+  'reassuring tone': 'reassuring', 'quiet tone': 'soft tone', 'hushed tone': 'soft tone',
+};
+const STAGE_RE = alt(Object.keys(STAGE_MAP));
+const PAREN_BODY = `(?:${CUE_BODY}|(?:(?:${alt(CUE_INTENSITY)})\\s+)?(?:${STAGE_RE}))`;
+const PAREN_DELIVERY_RE = alt([...VOICE_CUES.tones, ...VOICE_CUES.sounds, ...VOICE_CUES.effects, 'chuckles', 'laughs', 'sighs', 'clears throat', 'pauses']);
 export const CUE = new RegExp(`\\[(?:${CUE_BODY})\\]`, 'gi');
+export const PAREN_CUE = new RegExp(`\\((?:${PAREN_BODY})\\)`, 'gi');
 const IS_CUE = new RegExp(`^\\[(?:${CUE_BODY})\\]$`, 'i');
+const IS_PAREN_CUE = new RegExp(`^\\((?:${PAREN_BODY})\\)$`, 'i');
+const IS_PAREN_DELIVERY = new RegExp(`^\\((?:${PAREN_DELIVERY_RE})\\)$`, 'i');
+export const normalizeCueInner = (inner) => {
+  const low = String(inner ?? '').trim().toLowerCase();
+  if (STAGE_MAP[low]) return STAGE_MAP[low];
+  const m = low.match(new RegExp(`^((?:${alt(CUE_INTENSITY)})\\s+)(.+)$`, 'i'));
+  if (m && STAGE_MAP[m[2]]) return `${m[1]}${STAGE_MAP[m[2]]}`;
+  return low;
+};
 // S2 also takes free descriptions ("[caring]", "[quietly proud]"). One that isn't on the list counts as a cue
 // only where cues go: lowercase, a few words, at the start of a sentence. Mid-sentence brackets (a draft's
 // "[landlord name]") stay text.
 const LOOSE = /^\[[a-z]+(?:[ ,-]+[a-z]+){0,3}\]$/;
-const SENTENCE_START = /(?:^|[.!?…]["'”’)]*)\s*$/;
+const SENTENCE_START = /(?:^|[.!?…:\n]["'”’)\]]*)\s*$/;
+const MAYBE_PAREN_CUE = /^\([a-zA-Z ,-]{0,38}$/;
 // The body's emote tags set the tone of what follows when the model gave none.
 export const EMOTE_TONE = { hype: '[excited]', upset: '[frustrated]', motivate: '[encouraging]', wave: '[warm]', remind: '[serious]' };
 
-/** Streaming: drops voice cues from text that's shown, even when a cue is split across chunks. */
+/** Streaming: drops voice cues (square-bracket and parenthesized stage cues) from text that's shown, even when split across chunks. */
 export class CueFilter {
   constructor() { this.held = ''; this.trim = true; this.space = true; this.before = ''; } // before: the end of what's been shown // space: what's been shown so far ends in a space (or is nothing) // trim: drop the spaces a removed cue leaves behind
   push(text) {
@@ -86,29 +111,50 @@ export class CueFilter {
     this.held = '';
     if (this.trim) { s = s.replace(/^[ \t]+/, ''); if (!s) return ''; this.trim = false; }
     for (;;) {
-      const i = s.indexOf('[');
+      const bi = s.indexOf('['), pi = s.indexOf('(');
+      const i = bi < 0 ? pi : pi < 0 ? bi : Math.min(bi, pi);
       if (i < 0) { out += s; return this.shown(out); }
       out += s.slice(0, i);
-      const j = s.indexOf(']', i);
+      const open = s[i], close = open === '[' ? ']' : ')';
+      const j = s.indexOf(close, i);
       if (j < 0) {
         // Could still become a cue: wait for more (up to the longest cue's length).
-        if (s.length - i <= 40) { this.held = s.slice(i); return this.shown(out); }
-        out += s[i]; s = s.slice(i + 1); continue;
+        const tail = s.slice(i);
+        const holdable = open === '['
+          ? tail.length <= 40
+          : tail.length <= 40 && !/\]$/.test(this.before + out) && MAYBE_PAREN_CUE.test(tail);
+        if (holdable) { this.held = tail; return this.shown(out); }
+        out += open; s = s.slice(i + 1); continue;
       }
       const tag = s.slice(i, j + 1);
-      const loose = !IS_CUE.test(tag) && LOOSE.test(tag) && SENTENCE_START.test(this.before + out);
-      // A link's "[name](url)" is never a cue: wait to see what follows the "]".
-      if (loose && j + 1 === s.length) { this.held = s.slice(i); return this.shown(out); }
-      if (IS_CUE.test(tag) || (loose && s[j + 1] !== '(')) {
-        s = s.slice(j + 1);
-        // "a. [cue] b" → "a. b": the space before the cue stays, the one after goes (now or in the next chunk).
-        if (/\s$/.test(out) || (!out && this.space)) { s = s.replace(/^[ \t]+/, ''); if (!s) this.trim = true; }
+      if (open === '[') {
+        const loose = !IS_CUE.test(tag) && LOOSE.test(tag) && SENTENCE_START.test(this.before + out);
+        // A link's "[name](url)" is never a cue: wait to see what follows the "]".
+        if (loose && j + 1 === s.length) { this.held = s.slice(i); return this.shown(out); }
+        if (IS_CUE.test(tag) || (loose && s[j + 1] !== '(')) {
+          s = s.slice(j + 1);
+          // "a. [cue] b" → "a. b": the space before the cue stays, the one after goes (now or in the next chunk).
+          if (/\s$/.test(out) || (!out && this.space)) { s = s.replace(/^[ \t]+/, ''); if (!s) this.trim = true; }
+        } else { out += open; s = s.slice(i + 1); }
+      } else {
+        const afterBracket = /\]$/.test(this.before + out);
+        const dropParen = !afterBracket && (IS_PAREN_DELIVERY.test(tag) || (IS_PAREN_CUE.test(tag) && SENTENCE_START.test(this.before + out)));
+        if (dropParen) {
+          s = s.slice(j + 1);
+          if (/\s$/.test(out) || (!out && this.space)) { s = s.replace(/^[ \t]+/, ''); if (!s) this.trim = true; }
+        } else { out += open; s = s.slice(i + 1); }
       }
-      else { out += s[i]; s = s.slice(i + 1); }
     }
   }
   shown(out) { if (out) { this.space = /\s$/.test(out); this.before = (this.before + out).slice(-12); } return out; }
   flush() { const h = this.held; this.held = ''; return h; }
+}
+
+/** Strips voice/stage cues like [warm] and sentence-start (warm) from text (when complete=false, holds an unfinished cue prefix). */
+export function stripVoiceCues(text, { complete = true } = {}) {
+  const f = new CueFilter();
+  const body = f.push(String(text ?? ''));
+  return complete ? body + f.flush() : body;
 }
 
 const SUPERSCRIPT = { '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4', '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9' };
@@ -135,7 +181,8 @@ export function speakable(text) {
     .replace(/`([^`]*)`/g, (_, c) => (c.length > 24 || /[/\\{}();=<>]|^\S+\.[a-z0-9]{1,5}$/i.test(c) ? '' : c)) // code: short words only
     .replace(/(\*\*|__|\*|~~)(?=\S)([^*~]*?\S)\1/g, '$2') // bold, italic, strike
     .replace(/(?:^|\s)(?:~|\/)?(?:[\w.-]+\/){2,}[\w-]*(?:\.\w+)*/g, ' ') // file paths (the sentence's full stop stays)
-    .replace(/\[([^\]]{1,40})\]/g, (m, inner, at, all) => (IS_CUE.test(m) || (LOOSE.test(m) && SENTENCE_START.test(all.slice(0, at))) ? m.toLowerCase() : inner)) // voice cues stay; [placeholders] lose their brackets (Fish would act them out)
+    .replace(/\(([^)\n]{1,40})\)/g, (m, inner, at, all) => (IS_PAREN_DELIVERY.test(m) || (IS_PAREN_CUE.test(m) && SENTENCE_START.test(all.slice(0, at))) ? `[${normalizeCueInner(inner)}]` : m))
+    .replace(/\[([^\]]{1,40})\]/g, (m, inner, at, all) => (IS_CUE.test(m) || (LOOSE.test(m) && SENTENCE_START.test(all.slice(0, at))) ? `[${normalizeCueInner(inner)}]` : inner)) // voice cues stay; [placeholders] lose their brackets (Fish would act them out)
     .replace(/[\s\S]+/, mathWords)
     .replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{FE0F}\u{200D}\u{20E3}]/gu, '')
     .replace(/\(\s*\)|\[\s*\]/g, '')
@@ -253,6 +300,7 @@ export class SpeechText {
 export function endsWithQuestion(text) {
   const s = String(text ?? '')
     .replace(CUE, '')
+    .replace(PAREN_CUE, '')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1') // [name](url) → name
     .replace(/\[[a-z]+(?:[ ,-]+[a-z]+){0,3}\]\s*$/, '') // a free-form cue at the very end
     .replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{FE0F}\u{200D}\u{20E3}]/gu, '')

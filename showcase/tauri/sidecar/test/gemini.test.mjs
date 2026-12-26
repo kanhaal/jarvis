@@ -71,6 +71,15 @@ assert.deepEqual(plain('[audience laughing] Ta-da.'), { text: 'Ta-da.', style: n
 for (const c of Object.keys(GEMINI_TAGS)) assert.ok([...VOICE_CUES.sounds, ...VOICE_CUES.effects].includes(c), `${c} is a Fish cue`);
 assert.deepEqual(plain('Dear [Landlord Name], hello.'), { text: 'Dear [Landlord Name], hello.', style: null }, "a draft's brackets stay");
 assert.deepEqual(plain('[warm]'), { text: '', style: 'warm' });
+// Parenthesized delivery/mood cues like (warm) are also extracted & stripped so Gemini TTS never speaks them aloud.
+assert.deepEqual(plain('(warm) At your service, sir.'), { text: 'At your service, sir.', style: 'warm' });
+assert.deepEqual(plain('(warmly) Good evening, sir.'), { text: 'Good evening, sir.', style: 'warm' });
+assert.deepEqual(plain('(chuckling) Quite right, sir.'), { text: '<chuckle> Quite right, sir.', style: null });
+assert.deepEqual(plain('(break) (warm) Right away, sir.'), { text: '<short pause> Right away, sir.', style: 'warm' });
+assert.deepEqual(plain('Done, sir. (warm) Anything else?'), { text: 'Done, sir. Anything else?', style: 'warm' });
+assert.deepEqual(plain('Done, sir. [quietly proud] All green.'), { text: 'Done, sir. All green.', style: 'quietly proud' });
+assert.deepEqual(plain('(warm)'), { text: '', style: 'warm' });
+assert.deepEqual(plain('Check section 2 (see page 5).'), { text: 'Check section 2 (see page 5).', style: null }, 'ordinary parenthetical prose stays');
 
 // The request: the documented shape, preset resolution, raw pass-through, and no style note when there's no cue.
 assert.deepEqual(speechRequest('Hi.', { voice: 'Kore', style: 'warm' }), {
@@ -221,6 +230,7 @@ assert.equal(resolveGeminiVoice('ultron', null), 'Algenib');
             { id: 'en-gb-scot-1', language_code: 'en-GB', gender: 'male', persona: 'scottish edinburgh calm advisor' }, // penalized
             { id: 'en-gb-elder-1', language_code: 'en-GB', gender: 'male', persona: 'elderly cockney british butler' }, // penalized
             { id: 'en-gb-advisor-1', language_code: 'en-GB', gender: 'male', pitch: 'medium', persona: 'calm refined london rp british butler advisor' },
+            { id: 'en-gb-baritone-1', language_code: 'en-GB', gender: 'male', pitch: 'low', persona: 'deep resonant baritone calm refined london rp british butler advisor' },
           ],
         }),
       };
@@ -249,7 +259,7 @@ assert.equal(resolveGeminiVoice('ultron', null), 'Algenib');
     };
   };
   assert.deepEqual(await discoverGeminiVoices('k', { fetchImpl: listFetch }), {
-    jarvis: 'en-gb-advisor-1',
+    jarvis: 'en-gb-baritone-1',
     ultron: 'Neno',
     edith: 'Tari',
   });
@@ -300,7 +310,7 @@ assert.equal(resolveGeminiVoice('ultron', null), 'Algenib');
   assert.equal(sent.body.voice.region_code, 'GB');
   assert.equal(sent.body.voice.accent, 'British');
   assert.equal(sent.body.voice.gender, 'male');
-  assert.equal(sent.body.voice.pitch, 'medium');
+  assert.equal(sent.body.voice.pitch, 'low');
   assert.match(sent.body.voice.prompted.input, /Drier wit\.$/);
   const failRes = await designGeminiVoice('k', 'ultron', { fetchImpl: async () => ({ ok: false, status: 400, json: async () => ({ error: { message: 'bad prompt' } }) }) });
   assert.deepEqual(failRes, { ok: false, error: 'bad prompt' });

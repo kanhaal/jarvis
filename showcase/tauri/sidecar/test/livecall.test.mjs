@@ -534,4 +534,19 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   call.hangUp('tap');
 }
 
+{ // Stray (warm) or [warm] tags in Live outputTranscription are stripped from captions without leaking across streaming chunks.
+  const { t, call, agentEvents } = setup();
+  await call.toggle();
+  await until(() => t.calls.length === 1);
+  const s = t.calls[0];
+  s.server({ serverContent: { outputTranscription: { text: '(wa' } } });
+  s.server({ serverContent: { outputTranscription: { text: 'rm) ' } } });
+  s.server({ serverContent: { outputTranscription: { text: 'At your service, ' } } });
+  s.server({ serverContent: { outputTranscription: { text: 'sir.' } } });
+  s.server({ serverContent: { turnComplete: true } });
+  const shown = agentEvents().filter((e) => e.type === 'text').map((e) => e.text).join('');
+  assert.equal(shown, 'At your service, sir.');
+  call.hangUp('tap');
+}
+
 console.log('livecall tests passed');

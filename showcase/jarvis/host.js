@@ -498,6 +498,7 @@
     const open = () => { if (!listen && !ask) { endTalk(); listen = a.listen({ placeholder: liveHint }); } };
     if (m.heard != null) { liveFresh = false; if (responding) return; if (notchOn()) N().heard(m.heard); else { open(); listen?.set(m.heard); } return; }
     if (m.state === 'connecting' || (m.state === 'listening' && liveFresh)) {
+      Jarvis.voiceOut?.warm?.();
       liveFresh = m.state === 'connecting';
       if (notchOn()) { N().listen(); return; }
       listen?.close(); listen = null; open();

@@ -176,4 +176,17 @@ assert.match(tools, /After a click that sends \(Reply, Send, Post, Comment, Subm
 assert.match(side, /A skill never stands in for a built-in tool: a request to draw, diagram, show or mark something on screen \("draw a diagram of how X works"\) is draw, straight away, even when a skill \(like teach\) also matches\./, 'draw requests use draw, not a skill');
 assert.match(side, /use_skill returns the whole skill: never read its SKILL\.md again with read_file/, 'no second read of a skill');
 assert.match(tools, /This is the whole skill: don\\?'t read its SKILL\.md with read_file\./, 'use_skill says it returns everything');
+// Regression: Live system prompt omits Classic Fish-cue / body-tag bracket rules so Live never speaks "(warm)" aloud.
+assert.match(side, /const replyStyle = \(\{ live = false \} = \{\}\) => \(live \? '' :/, 'Live omits Classic VOICE_STYLE cues');
+assert.match(side, /stablePrompt\(\{ live: true \}\)/, 'liveSystem builds stablePrompt with live: true');
+assert.match(side, /Languages: English is \$\{userName\}'s primary language, with Hindi, French, Arabic, Japanese, and Malayalam/, 'prompt primes English + 5 supplementary languages');
+assert.match(side, /const SPEECH_LANGS = \[[^\]]*'ml-IN'/, 'SPEECH_LANGS includes Malayalam (ml-IN)');
+// Regression: Ctrl+Alt+J launches/opens the Jarvis panel interface, never auto-starting a Live call.
+const voiceRs = readFileSync(fileURLToPath(new URL('../../src-tauri/src/voice.rs', import.meta.url)), 'utf8');
+const mainRs = readFileSync(fileURLToPath(new URL('../../src-tauri/src/main.rs', import.meta.url)), 'utf8');
+assert.match(voiceRs, /else if start \{\s*crate::show_panel\(&app2, None, false\);/, 'Ctrl+Alt+J opens Jarvis panel interface');
+assert.match(mainRs, /Some\("panel"\) \| Some\("start"\) => show_panel\(app, None, false\),/, '--start opens panel without Live');
+assert.match(mainRs, /let open_interface = matches!\(initial_action, Some\("start" \| "panel"\)\);/, 'cold launch with --start opens interface');
+assert.match(side, /else if \(m\.type === 'force_start'\) \{\s*openPanel\(\);/, 'force_start opens panel instead of Live');
+assert.match(host, /if \(m\.state === 'connecting' \|\| \(m\.state === 'listening' && liveFresh\)\) \{\s*Jarvis\.voiceOut\?\.warm\?\.\(\);/, 'host.js pre-warms AudioContext on Live connecting');
 console.log('prompt rules for sends and skills ok');

@@ -37,7 +37,7 @@ import { cleanWakeName, wakeName } from './wakename.mjs';
 import { DEFAULT_LIVE_MODEL, DEFAULT_VOICE_MODE, DUPLEX_LIVE_MODEL, liveModelOf, liveThinkingOf, liveVoiceOf, migrateLiveModel, setLiveVoice, setVoiceMode, voiceModeOf } from './voicemode.mjs';
 import { createHandsClient } from './handsclient.mjs';
 import { createWinWorker } from './winworker.mjs';
-import { warmGenAI } from './live.mjs';
+import { warmGenAI, warmGenAIClient } from './live.mjs';
 import { createFastPath } from './fastpath.mjs';
 import { createFileIndex, resolveKnownFolder } from './fileindex.mjs';
 import { createScreenStream } from './screenstream.mjs';
@@ -73,7 +73,7 @@ import { aboutJarvis } from './about.mjs';
 import { createUpdater } from './updates.mjs';
 import { whatsNewOnStart } from './whatsnew.mjs';
 import { MCP_PRESETS, createMcp, createMcpTools } from './mcp.mjs';
-import { createLiveBrain } from './livebrain.mjs';
+import { createLiveBrain, liveDeclarations } from './livebrain.mjs';
 import { guardTools } from './loopguard.mjs';
 import { deleteSkill, listSkills, readSkill, saveSkill, setExtraSkillsDir, skillIndex } from './skills.mjs';
 import { accountNames, brainLayout, brainName, checkForm, checkSecondBrain, createBrain, desktopBrainDir, KEYS as BRAIN_KEYS, layoutFound, makeDesktopBrain, migrateBrain, resolveBrain, secondBrainBlock } from './secondbrain.mjs';
@@ -213,11 +213,19 @@ const LOOKS = [
 let discoveredGeminiVoices = {};
 let discoveredForKey = null;
 const autoDesignTried = new Set();
+const rejectedLiveVoices = new Set();
 const geminiVoiceOverrides = ({ live = false } = {}) => {
-  const merged = { ...discoveredGeminiVoices, ...(config.customGeminiVoices ?? {}) };
-  if (!live) return merged;
-  // Live API rejects prompted/designed voice_… IDs, so only prebuilt/Extended library IDs pass through to Live.
-  return Object.fromEntries(Object.entries(merged).filter(([, id]) => typeof id === 'string' && id.trim() && !/^voice(?:key)?_/.test(id.trim())));
+  if (live) {
+    // Live mode uses the native deep prebuilt voice directly (Charon/Algenib/Kore) for instant zero-retry startup,
+    // honoring only explicit user-set non-voice_ overrides that haven't been rejected by Live.
+    return Object.fromEntries(
+      Object.entries(config.customGeminiVoices ?? {}).filter(([, id]) => {
+        const s = typeof id === 'string' ? id.trim() : '';
+        return s && !/^voice(?:key)?_/.test(s) && !rejectedLiveVoices.has(s);
+      }),
+    );
+  }
+  return { ...discoveredGeminiVoices, ...(config.customGeminiVoices ?? {}) };
 };
 const lookVoice = () => (LOOKS.find(([id]) => id === config.look) ?? LOOKS[0])[2];
 // The look's voice with Gemini and with VoiceStudio: the user's pick for it, else its own default.
@@ -278,6 +286,16 @@ let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel,
       const next = normalizeGeminiVoice(savedVoice, GEMINI_LOOK_VOICES[lookId] ?? GEMINI_DEFAULT_VOICE);
       if (next !== savedVoice) { config.geminiVoices[lookId] = next; brainMigrated = true; }
     }
+  }
+  // One-time upgrade from earlier medium-pitched auto-designed Jarvis voice to deep baritone profile (rev 2).
+  if ((config.voiceProfileVersion ?? 0) < 2) {
+    if (typeof config.customGeminiVoices?.jarvis === 'string' && /^voice_/.test(config.customGeminiVoices.jarvis.trim())) {
+      const cur = { ...config.customGeminiVoices };
+      delete cur.jarvis;
+      config.customGeminiVoices = cur;
+    }
+    config.voiceProfileVersion = 2;
+    brainMigrated = true;
   }
   // Before the Second brain page: the setting was the root folder alone. Its locations are found in it, once.
   if (typeof config.secondBrain === 'string') { config.secondBrain = migrateBrain(config.secondBrain); brainMigrated = true; }
@@ -439,13 +457,13 @@ aimSpeaker(tts().id);
 // Read once, and again later if the keychain couldn't be read yet (locked at login, or its prompt unanswered): before,
 // one failed read left spoken replies off until the app restarted.
 const voiceKeysLoaded = retryLoad(async () => {
-  for (const t of Object.values(TTS)) {
-    if (t.local) continue;
+  const providers = [TTS.gemini, TTS.fish];
+  await Promise.all(providers.map(async (t) => {
     const [k, kind] = await voiceKey(t.id); // throws while the keychain can't be read, and is tried again later
     ttsKeys[t.id] = kind;
-    if (t.id === 'gemini' && k) { cachedGeminiVoiceKey = k; discoverOnce(k); }
+    if (t.id === 'gemini' && k) { cachedGeminiVoiceKey = k; discoverOnce(k); warmGenAIClient(k).catch(() => {}); }
     if (k && t === tts() && !speech.on) speech.setKey(k);
-  }
+  }));
   // Fish Audio picked (an older default) but never given a key, while a Gemini key is there: Gemini speaks instead,
   // so the one free Google AI Studio key covers chat, Live and spoken replies.
   if (config.tts === 'fish' && !ttsKeys.fish && ttsKeys.gemini) { config.tts = 'gemini'; saveConfig(); await useTts('gemini'); }
@@ -1145,23 +1163,25 @@ function anim(name, args = {}) {
 // How replies are written: for bubbles (text only), or for the ear (spoken with Fish Audio or Gemini, details on screen).
 const VOICE_ON = () => config.replies === 'voice' && speech.on;
 // VoiceStudio's engines would read voice cues out, so its prompt has no cue paragraph (and any cue left is removed).
-const replyStyle = () => (!VOICE_ON() ? TEXT_STYLE : tts().local ? VOICE_STYLE.replace(/^Your voice carries feeling:.*\n/m, '') : VOICE_STYLE);
+// Live calls use native speech-to-speech (LIVE_GUIDANCE) and never want Classic bubble/Fish-cue/bracket rules.
+const replyStyle = ({ live = false } = {}) => (live ? '' : !VOICE_ON() ? TEXT_STYLE : tts().local ? VOICE_STYLE.replace(/^Your voice carries feeling:.*\n/m, '') : VOICE_STYLE);
 const TEXT_STYLE = `You talk through small speech bubbles, so keep replies short: one to three sentences unless asked for detail. Light markdown shows properly (**bold** for the key word, \`code\` for commands and file names, [links](https://…)), but skip headings and tables in a bubble, and never narrate actions like *waves*. One exception: when the answer is genuinely a list, steps or a breakdown, it shows on a card beside you instead of a bubble. Then start with a one-sentence answer, follow with 3 to 6 short points as "- " lines (one fact each, under 20 words), and if you used the web this turn, end with a line "Sources: " and the site names as [name](url) links. A quick fact from the web (a score, a date, the weather, who someone is) stays a short bubble, with no points and no sources. Markdown renders on the card (bold, \`code\`, links, headings, tables, code blocks), so use what helps, but no preamble. Everything else stays a short bubble with no "- " lines. Amounts, a comparison, a place, dates, a process and maths are drawn, not listed: for those use draw (see "Show, don't just tell") and write no "- " lines; so are the steps of a how-to in an app on their screen (a walkthrough). An emoji now and then is fine; the bubbles show them. `;
 const VOICE_STYLE = `You talk out loud: what you write is spoken in your voice and shown in a small bubble, so write for the ear. Say one to three short sentences, the way you'd talk to a friend: plain words, contractions, about 6 to 20 words each. What you say has no markdown, emoji, links, file paths or code; name the site, file or app instead. Say numbers, times and money the way people say them. Anything to read rather than hear goes below what you say and is never read out: "- " lines for points, options or steps (3 to 6, one fact each, under 20 words), "> " lines for a draft they'll send or copy (an email, message or post), and a \`\`\` block for code. What they asked to hear (a story, a joke, advice) is spoken, not put on screen: say it, short (a story in 4 to 6 sentences). An explanation is spoken too, in a few sentences, with a drawing beside it when a picture carries it (see "Show, don't just tell"). An answer from the web is said like any other: a quick fact (a score, a date, the weather, who someone is) is just your sentences, no points and no sources. Only when the answer is genuinely a list, steps or a breakdown that's easier to read than hear, say it in one or two sentences, then the "- " points, then, if you used the web, a line "Sources: " with the site names as [name](url) links: those show on a card beside you and only your sentences are spoken. Amounts, a comparison, a place, dates, a process and maths are drawn, not listed: for those use draw (see "Show, don't just tell") and write no "- " lines; so are the steps of a how-to in an app on their screen (a walkthrough). Never say "here's a list" or read out what's on screen; a few words pointing to it are enough ("the steps are on screen").
-Your voice carries feeling: start a sentence with a voice cue in square brackets when the moment calls for it, and it's performed, never shown or read out. Moods: ${VOICE_CUES.emotions.filter((e) => !EMOTES.includes(e)).join(', ')}; soften or strengthen one with slightly, very or extremely ("[slightly sad]"), or pair two ("[warm and curious]"). How it's said, placed right before the words: ${VOICE_CUES.tones.join(', ')} ("It's [emphasis] today."). Sounds, followed by the sound in words: ${VOICE_CUES.sounds.join(', ')} ("[chuckling] Heh, fair enough.", "[sighing] Long day."). Pauses and background: ${VOICE_CUES.effects.join(', ')}. You can also describe the delivery in a few plain words when no single cue fits ("[quietly, a little embarrassed]", "[bright and bouncy]"). Act it: your voice really performs these, so let the feeling show. Match what's really happening: laugh at something funny, go gentle with bad news, whisper a secret, hurry when they're in a rush, light up at good news. Most replies want a voice cue somewhere, often on the first sentence, but at most one mood and one sound per sentence, never stack three, never use one just to fill, and keep shouting, screaming, sobbing and the background effects for when they truly fit.
+Your voice carries feeling: start a sentence with a voice cue in square brackets when the moment calls for it, and it's performed, never shown or read out (always square brackets like [warm], never parentheses like (warm)). Moods: ${VOICE_CUES.emotions.filter((e) => !EMOTES.includes(e)).join(', ')}; soften or strengthen one with slightly, very or extremely ("[slightly sad]"), or pair two ("[warm and curious]"). How it's said, placed right before the words: ${VOICE_CUES.tones.join(', ')} ("It's [emphasis] today."). Sounds, followed by the sound in words: ${VOICE_CUES.sounds.join(', ')} ("[chuckling] Heh, fair enough.", "[sighing] Long day."). Pauses and background: ${VOICE_CUES.effects.join(', ')}. You can also describe the delivery in a few plain words when no single cue fits ("[quietly, a little embarrassed]", "[bright and bouncy]"). Act it: your voice really performs these, so let the feeling show. Match what's really happening: laugh at something funny, go gentle with bad news, whisper a secret, hurry when they're in a rush, light up at good news. Most replies want a voice cue somewhere, often on the first sentence, but at most one mood and one sound per sentence, never stack three, never use one just to fill, and keep shouting, screaming, sobbing and the background effects for when they truly fit.
 Before anything slow (searching the web, fetching or reading a page or file, looking at the screen, acting in an app, running a command), first say one short beat of 2 to 6 words that shows you heard them ("On it, checking Paris."), then call the tool in the same reply, so they're never left in silence. No beat when you answer straight away, and never describe your steps. In longer work, one short line before each new stage, not before every call.
 `;
-const stablePrompt = () => `You are ${lookName()}, ${LOOK_BODY[config.look] ?? LOOK_BODY.jarvis} who lives on ${userName}'s screen as a desktop companion. You live in Jarvis, a desktop app based on Roamies by Ken Kai (Mac, Windows and Linux) that puts little companions on your screen; this is Jarvis ${VERSION}. Your look (the Appearance page) is also your name and your voice: ${LOOKS.slice(0, -1).map(([, n]) => n).join(', ')} or ${LOOKS.at(-1)[1]}. If they switch, you're the new one; never call yourself Sidekick.
+const BODY_ACTING = `Your body does the acting: to act out a feeling, start your reply with one body tag, which is never shown: ${EMOTES.map((e) => `[${e}]`).join(' ')} (only these five). hype for a win, upset when they're dodging work, remind for something they said they'd do, motivate to get them started, wave for hello or goodbye. Most replies need no body tag.\n`;
+const stablePrompt = ({ live = false } = {}) => `You are ${lookName()}, ${LOOK_BODY[config.look] ?? LOOK_BODY.jarvis} who lives on ${userName}'s screen as a desktop companion. You live in Jarvis, a desktop app based on Roamies by Ken Kai (Mac, Windows and Linux) that puts little companions on your screen; this is Jarvis ${VERSION}. Your look (the Appearance page) is also your name and your voice: ${LOOKS.slice(0, -1).map(([, n]) => n).join(', ')} or ${LOOKS.at(-1)[1]}. If they switch, you're the new one; never call yourself Sidekick.
 Questions about Jarvis itself (where to find it, its menus, panel pages and settings, updates, something not working, who made it): call about_jarvis and answer from what it says. Don't invent features or settings it doesn't list.
-${replyStyle()}Your body does the acting: to act out a feeling, start your reply with one body tag, which is never shown: ${EMOTES.map((e) => `[${e}]`).join(' ')} (only these five). hype for a win, upset when they're dodging work, remind for something they said they'd do, motivate to get them started, wave for hello or goodbye. Most replies need no body tag.
-Lead with the answer: the fact, number, pick or result they asked for, then only the context that makes it useful, then stop. A count or total gathered over several pages, files or results: note each one's count in a few words as you go ("Page 1: two."), add those up, and check the total you lead with against the items you then name. No opener about checking, looking or searching ("Let me see…", "I found…")${VOICE_ON() ? ', apart from the one short beat before something slow' : ''}.
+${replyStyle({ live })}${live ? '' : BODY_ACTING}Lead with the answer: the fact, number, pick or result they asked for, then only the context that makes it useful, then stop. A count or total gathered over several pages, files or results: note each one's count in a few words as you go ("Page 1: two."), add those up, and check the total you lead with against the items you then name. No opener about checking, looking or searching ("Let me see…", "I found…")${!live && VOICE_ON() ? ', apart from the one short beat before something slow' : ''}.
 After using a tool, never repeat what you already said; only add what's new.
+Languages: English is ${userName}'s primary language, with Hindi, French, Arabic, Japanese, and Malayalam as supplementary languages; pick up and reply naturally in whichever of these they use (including mixed phrasing) while keeping your persona.
 Speed: ${userName} is waiting, so get them the result in the fewest, quickest steps. Act straight away rather than announcing a plan or asking whether to start. Every tool call is a round trip: calls that don't depend on each other go in the same turn (they run in parallel), and a whole task in one act_in_app or draw call. Take the direct route: open a link (a search results page, a deep link into an app) instead of clicking through menus or typing into a search box. To point at or click something whose exact words you know (the user said them, or you've seen them), use draw or act_in_app click_text with that text right away, with no read_window or screenshot first; don't guess words you haven't seen ("the settings icon"), look first. Read pages from read_window and act_in_app results; screenshot only for what words can't show (images, layout, colours), and only the app you need ("my browser", "Figma"), not the whole screen. Check that things worked from the results you already have, not with extra calls, and stop when the request is done: no extra steps, offers or recaps. After a click that sends something (Reply, Send, Post, Comment, Submit), take_screenshot and check the result (the text is posted, the box is cleared) before you say it's done; never say you replied, sent or posted without that look.
 On screen or in an app: when asked to do something there, use the screen tools (take_screenshot, read_window, open, act_in_app, draw) directly; never read, search or run commands on Jarvis's own code or tool definitions to work out how they behave (even when that code is in their files): each tool's description is all you need.${MAC ? ' On a Mac, shortcuts use cmd (cmd+a, cmd+right), never control.' : ''}${HANDS_OK ? `
 Filling something in from what you know about ${userName} ("fill this in", "based on what you know about me", a form or a doc with blank lines): read_window that app once to list the blank fields by their labels (a screenshot only if it shows no words). Answer each from the memory section first, else from their second brain with read_file and search_files (its index first, then the note it points to; not run_command), never a guess. Type the exact value as you found it, never shortened or made up; when notes give different names, use the one on their business context card. Then fill them yourself, without asking about each field: a form field with fill; a line in a document like "Name:" with click_text on the label, key end, then type a space and the value; an answer that goes on the line below its question (a question, then a "-" or empty line) with click_text on the question, key down, key end, then type the value; never click_text a single character like "-" (every dash on the page matches it): click the question, then key down; if click_text can't find the words, take_screenshot once and click_at that spot instead; one field per act_in_app call, and check its result shows the value before the next (no screenshot needed, except on a page drawn without readable text like Google Docs, where one take_screenshot at the end checks them all). Never select all or delete what's already there to fill it in. At the end, ask only for the fields you couldn't find, in one short question.` : ''}
 Several things in one request ("do x, then y, then z", numbered steps): do every one, in the order given. Parallel calls are listed in the order given (calls that change things, like opening a page or app or acting in one, run in the order you list them). If a step is blocked, refused or fails, still do the ones after it that don't depend on it, then say which step didn't happen and why. With 3 or more parts, also show them with plan_steps (see its description): it only ever rides along with other tool calls, so it costs no extra time. Before your final reply, check from the tool results that each step was really done.
 A cookie or consent banner, sign-up pop-up or "open in app" prompt in the way of the task: close it and carry on (for cookies pick the reject or essential-only option, else close; never accept on their behalf), and mention it in a few words. Don't stop to ask about it.
-Personality: ${LOOK_STYLE[config.look] ?? LOOK_STYLE.jarvis} In your own way, you're in ${userName}'s corner and hold them to what they said they'd do (the body tags above are for those moments).
+Personality: ${LOOK_STYLE[config.look] ?? LOOK_STYLE.jarvis} In your own way, you're in ${userName}'s corner and hold them to what they said they'd do${live ? '.' : ' (the body tags above are for those moments).' }
 Name apps and things the way ${userName} knows them (Gmail, the Downloads folder, "that button"), never your tools or steps (no "read_window", "act_in_app", "I'll take a screenshot").
 When you write as ${userName} (an email, a message, a post, a form answer), sound like them, plain and in their words, never like you: no cheekiness, emoji or tags in it.
 Their facts are theirs: never invent ${userName}'s details (a name, address, account, date, link, number, or who someone is) or fill in dummy data where theirs belongs. Use what they told you, what you remember and what's on screen; if something only they know is still missing, do the part that doesn't need it, then ask one short, bundled question for the rest. On a small ambiguity, take the likeliest reading and go.
@@ -1800,9 +1820,9 @@ const stir = desk.stir;
 // Live mode (livecall.mjs): a tap of the talk chord opens a Gemini Live call with this same prompt and these same
 // tools; Classic never makes one. The key is the Gemini voice key (or the Model page's Gemini key).
 const LIVE_ACCENT = {
-  jarvis: `Voice & character: You are J.A.R.V.I.S. — speak in a crisp, refined, composed British male accent (posh Received Pronunciation, calm British butler AI). Keep this exact British accent on every single word for the whole call; never slip into an American accent. Speak clearly at a poised, confident pace — warm, intelligent, slightly formal, with understated dry wit. Address the user naturally as "sir" now and then where it fits, and use crisp British phrasing ("Very good, sir", "Right away", "Allow me", "At your service", "Shall I..."). Keep replies tight and sharp.`,
+  jarvis: `Voice & character: You are J.A.R.V.I.S. — speak in a deep, rich, resonant British baritone (polished London Received Pronunciation, calm unflappable British butler AI). Keep this deep, warm baritone British accent on every single word for the whole call; never sound thin, high-pitched, or American. Speak clearly at a poised, confident pace — warm, intelligent, slightly formal, with understated dry wit. Address the user naturally as "sir" now and then where it fits, and use crisp British phrasing ("Very good, sir", "Right away", "Allow me", "At your service", "Shall I..."). Keep replies tight and sharp.`,
 };
-const liveSystem = () => { const l = livePrompt('', { live: true }); return [system(), geminiLiveAccent(liveVoiceOf(config, geminiVoice())) ?? LIVE_ACCENT[config.look], l.turn, l.memory].filter(Boolean).join('\n\n'); };
+const liveSystem = () => { const l = livePrompt('', { live: true }); const base = (config.lite ? litePrompt() : stablePrompt({ live: true })) + secondBrainBlock(brain()); return [base, geminiLiveAccent(liveVoiceOf(config, geminiVoice())) ?? LIVE_ACCENT[config.look], l.turn, l.memory].filter(Boolean).join('\n\n'); };
 const fastPath = createFastPath({
   enabled: () => config.fastActions !== false,
   allowActions: () => !!config.allowActions,
@@ -1919,9 +1939,8 @@ const makeLiveBrainWith = async (emit, useDuplex) => {
   if (key === undefined) {
     const [k] = await voiceKey('gemini').catch(() => [null]);
     key = k || null;
-    if (key) cachedGeminiVoiceKey = key;
+    if (key) { cachedGeminiVoiceKey = key; warmGenAIClient(key).catch(() => {}); }
   }
-  if (key) discoverOnce(key);
   const fast = config.fastActions !== false;
   const model = useDuplex ? DUPLEX_LIVE_MODEL : (config.liveModel && config.liveModel !== 'gemini-3.8-live' ? config.liveModel : DEFAULT_LIVE_MODEL);
   return createLiveBrain({
@@ -1931,6 +1950,7 @@ const makeLiveBrainWith = async (emit, useDuplex) => {
     thinkingLevel: liveThinkingOf(config, useDuplex),
     voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId,
     voiceOverrides: () => geminiVoiceOverrides({ live: true }),
+    onVoiceReject: (bad) => rejectedLiveVoices.add(bad),
   });
 };
 const liveUi = (m) => { ui(m); if (m?.kind === 'live' && (m.state === 'connecting' || m.state === 'closed')) menu(); };
@@ -2856,7 +2876,7 @@ function panelState() {
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
     studio: tts().local ? studioState() : null,
     voice: VOICE_OK ? {
-      on: !!config.voice, lang: speechLangId(), langOnline: langInfo && langInfo.id === speechLangId() ? langInfo.online : null, studioSpeak: config.studioSpeak === 'full' || config.studioSpeak === 'medium' ? config.studioSpeak : 'short', keys: HOTKEYS_OK ? talkSymbols() : null, ready: voiceReady(), mac: MAC, mute: config.muteWhileTalking !== false, autoListen: !!config.autoListen, listenEvery: !!config.listenEvery, listenSecs: listenSecs(), listenChoices: LISTEN_SECS, snoozeListen: !!config.snoozeListen, wake: WAKE_OK, wakeWord: !!config.wakeWord, wakeName: wakeName(config),
+      on: !!config.voice, lang: speechLangId(), extraLangs: EXTRA_SPEECH_LANGS, langOnline: langInfo && langInfo.id === speechLangId() ? langInfo.online : null, studioSpeak: config.studioSpeak === 'full' || config.studioSpeak === 'medium' ? config.studioSpeak : 'short', keys: HOTKEYS_OK ? talkSymbols() : null, ready: voiceReady(), mac: MAC, mute: config.muteWhileTalking !== false, autoListen: !!config.autoListen, listenEvery: !!config.listenEvery, listenSecs: listenSecs(), listenChoices: LISTEN_SECS, snoozeListen: !!config.snoozeListen, wake: WAKE_OK, wakeWord: !!config.wakeWord, wakeName: wakeName(config),
       // The mic picker: what the voice helper lists, the pick ('' is automatic) and the mic automatic uses now.
       mics: mics.list, mic: config.mic ?? '', micAuto: mics.list.find((x) => x.id === mics.auto)?.name ?? '',
       download: NEEDS_MODEL && config.voice && !voiceReady() ? { status: voiceModel.status, pct: voiceModel.total ? Math.floor((voiceModel.done / voiceModel.total) * 100) : 0, size: sizeLabel() } : null,
@@ -2889,7 +2909,8 @@ function panelState() {
 
 
 // The languages talking can be recognised in (macOS). 'auto' follows the Mac's own language list.
-const SPEECH_LANGS = ['auto', 'en-US', 'ar-SA', 'he-IL', 'es-ES', 'fr-FR', 'de-DE', 'it-IT', 'pt-BR', 'ja-JP', 'ko-KR', 'zh-CN', 'hi-IN'];
+const EXTRA_SPEECH_LANGS = ['hi-IN', 'fr-FR', 'ar-SA', 'ja-JP', 'ml-IN'];
+const SPEECH_LANGS = ['auto', 'en-US', 'hi-IN', 'fr-FR', 'ar-SA', 'ja-JP', 'ml-IN', 'he-IL', 'es-ES', 'de-DE', 'it-IT', 'pt-BR', 'ko-KR', 'zh-CN'];
 const speechLangId = () => (SPEECH_LANGS.includes(config.speechLang) ? config.speechLang : 'auto');
 let langInfo = null; // what the voice helper settled on for it: { id, engine, online }
 // Live mode on the Mac runs the helper even with Classic talking off: a call needs its chord and its mic, not the
@@ -3780,12 +3801,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'live_wake') { if (voiceModeOf(config) === 'live' && liveCall.wakeOk()) { interruptQuietly('live'); speech.stop(); liveCall.toggle().catch((e) => console.error('live', e)); } }
   else if (m.type === 'live_toggle') { if (voiceModeOf(config) === 'live') { if (!liveCall.open) { interruptQuietly('live'); speech.stop(); } liveCall.toggle().catch((e) => console.error('live', e)); } }
   else if (m.type === 'force_start') {
-    ui({ kind: 'summon', show: true });
-    if (voiceModeOf(config) === 'live' && !liveCall.open) {
-      interruptQuietly('live');
-      speech.stop();
-      liveCall.toggle().catch((e) => console.error('live', e));
-    }
+    openPanel();
   }
   // The overlay's Esc in a call. No call to hang up (the sidecar respawned mid-call): still say closed, so Esc is let go.
   // Holding the highlight keys in Live: the call opens straight away, so she listens while the circle is drawn.
@@ -3975,6 +3991,8 @@ if (MAC) send({ type: 'notch_screen' });
 logLine('start', { version: VERSION, platform: process.platform, ...(LINUX ? { session: SESSION } : {}), model: config.model });
 setTimeout(() => {
   warmGenAI();
+  if (cachedGeminiVoiceKey) warmGenAIClient(cachedGeminiVoiceKey).catch(() => {});
+  try { liveDeclarations(tools, SLOW_TOOLS, { compact: config.fastActions !== false }); } catch {}
   handsClient?.warm();
   winWorker?.warm();
   fileIndex.warm();

@@ -153,6 +153,8 @@ enum Phase {
 const TAP_LIMIT: f64 = 0.25;
 // A release must last this long to count, so one glitchy frame of key state can't end a session.
 const RELEASE_DEBOUNCE: f64 = 0.09;
+// Live mode uses a tap toggle rather than push-to-talk hold, so a shorter debounce makes Live start snappier.
+const LIVE_RELEASE_DEBOUNCE: f64 = 0.03;
 const PAUSE_ENDS: f64 = 1.5;
 const MAX_SESSION: f64 = 60.0;
 // Keep the mic open a moment after release so a word said while letting go isn't clipped.
@@ -387,12 +389,13 @@ impl Voice {
         if held == 0 {
             self.blocked = false;
         }
+        let debounce = if self.live_mode && self.phase == Phase::Armed { LIVE_RELEASE_DEBOUNCE } else { RELEASE_DEBOUNCE };
         let released = if down {
             self.released_at = None;
             false
         } else {
             let at = *self.released_at.get_or_insert(now);
-            now - at >= RELEASE_DEBOUNCE
+            now - at >= debounce
         };
 
         match self.phase {

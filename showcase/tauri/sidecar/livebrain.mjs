@@ -13,10 +13,12 @@ import { unknownToolMessage } from '@kenkaiiii/gg-agent';
 import { createLive, val } from './live.mjs';
 import { createLiveDuplex, liveInteractionTools } from './liveduplex.mjs';
 import { liveThinkingOf } from './voicemode.mjs';
-import { geminiVoiceLang } from './gemini.mjs';
 import { SLOW_TOOLS } from './tools.mjs';
 
-export const LIVE_GUIDANCE = `You're in a live voice call: everything you say is heard out loud, the moment you say it, and they can cut in any time. Talk like on the phone: one to three short sentences, plain words, contractions. No markdown, lists, emoji, links, code, file paths, bracketed cues or tags like [happy]: they'd be read aloud. Name the site, file or app instead. Before anything slow (the web, a page, the screen, an app, a command), say a short beat like "On it, one sec." and keep talking with them while it runs. When a result comes back, tell them briefly. Never say you don't know something about them before looking it up with your tools (their second brain, if they have one). Reply in the language they're speaking and keep that one language for the whole call: never switch because a bit of audio was unclear or sounded foreign, only when they clearly switch themselves. If you're not sure, use English.`;
+export const PRIMARY_LANGUAGE = 'English';
+export const EXTRA_LANGUAGES = ['Hindi', 'French', 'Arabic', 'Japanese', 'Malayalam'];
+
+export const LIVE_GUIDANCE = `You're in a live voice call: everything you say is heard out loud, the moment you say it, and they can cut in any time. Talk like on the phone: one to three short sentences, plain words, contractions. No markdown, lists, emoji, links, code, file paths, or any spoken or written stage directions, bracketed cues, or parenthesized tags like [happy], [warm], (warm), (calm), or *chuckles*: convey emotion purely through your vocal tone, never say or output cue words. Name the site, file or app instead. Before anything slow (the web, a page, the screen, an app, a command), say a short beat like "On it, one sec." and keep talking with them while it runs. When a result comes back, tell them briefly. Never say you don't know something about them before looking it up with your tools (their second brain, if they have one). Languages: ${PRIMARY_LANGUAGE} is the primary language, with ${EXTRA_LANGUAGES.slice(0, -1).join(', ')}, and ${EXTRA_LANGUAGES.at(-1)} as supplementary languages — recognize and pick up speech or code-switching in any of these languages immediately. Reply in the language they're speaking and keep that one language for the whole call unless they switch: never switch because a bit of audio was unclear or sounded foreign, only when they clearly switch themselves. If you're not sure, use English.`;
 
 const VISION_GUIDANCE = `\nLive screen vision is active: you receive a continuous 1 FPS view of their desktop. Act directly with act_in_app or answer what you see without calling take_screenshot first unless tiny text requires a higher-resolution crop.`;
 const DUPLEX_GUIDANCE = `\nFull-duplex mode is active: start clear actions right away even before the user finishes speaking, keep spoken acknowledgements ultra-brief (a few words), and adapt instantly if they redirect you mid-task.`;
@@ -29,8 +31,13 @@ const compactDesc = (desc) => {
   return m && m[0].length <= 320 ? m[0] : `${s.slice(0, 317).trimEnd()}…`;
 };
 
-/** The tools as Live function declarations: [{functionDeclarations}] for the session's config.tools. */
+const declCache = new WeakMap();
+/** The tools as Live function declarations: [{functionDeclarations}] for the session's config.tools (memoized per tools array). */
 export function liveDeclarations(tools, slow = SLOW_TOOLS, { compact = false } = {}) {
+  if (!Array.isArray(tools)) return [{ functionDeclarations: [] }];
+  const sig = `${compact ? 1 : 0}:${slow?.size ?? 0}:${tools.length}:${tools[0]?.name ?? ''}:${tools.at(-1)?.name ?? ''}`;
+  const hit = declCache.get(tools);
+  if (hit && hit.sig === sig && hit.slow === slow) return hit.out;
   const functionDeclarations = [];
   for (const t of tools) {
     let schema;
@@ -38,7 +45,9 @@ export function liveDeclarations(tools, slow = SLOW_TOOLS, { compact = false } =
     const description = compact ? compactDesc(t.description) : t.description;
     functionDeclarations.push({ name: t.name, description, parametersJsonSchema: schema, ...(slow.has(t.name) ? { behavior: 'NON_BLOCKING' } : {}) });
   }
-  return [{ functionDeclarations }];
+  const out = [{ functionDeclarations }];
+  declCache.set(tools, { sig, slow, out });
+  return out;
 }
 
 const stripNulls = (v) => (Array.isArray(v) ? v.map(stripNulls)
@@ -83,6 +92,10 @@ export function createLiveBrain({
   const live = duplex
     ? createLiveDuplex({
         ...liveOpts,
+        language: () => {
+          const sl = val(speechLang);
+          return (!sl || sl === 'auto') ? null : sl;
+        },
         transport: duplexTransport,
         thinkingLevel: liveThinkingOf({ liveThinking: thinkingLevel }, true),
         systemInstruction: buildSystem,
@@ -91,10 +104,8 @@ export function createLiveBrain({
       })
     : createLive({
         ...liveOpts,
-        voiceLang: () => {
-          const sl = val(speechLang);
-          return (!sl || sl === 'auto' || /^en\b/i.test(sl)) ? geminiVoiceLang(liveOpts.voice) : null;
-        },
+        // Keep speechConfig.languageCode unset so native-audio Live recognizes English + Hindi/French/Arabic/Japanese/Malayalam cleanly.
+        voiceLang: null,
         thinkingLevel: liveThinkingOf({ liveThinking: thinkingLevel }, false),
         systemInstruction: buildSystem,
         tools: () => liveDeclarations(val(tools), liveSlow, { compact: !!fastActions }),

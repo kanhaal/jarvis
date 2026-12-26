@@ -439,18 +439,25 @@ const audio = (data) => ({ serverContent: { modelTurn: { parts: [{ inlineData: {
 
   const t2 = fakeTransport();
   const out2 = [];
+  const rejected = [];
   let m = 0;
   const connect2 = async (p) => {
     if (m++ === 0) throw new Error('INVALID_ARGUMENT: unsupported prebuilt voice');
     return t2.connect(p);
   };
-  const live2 = createLive({ connect: connect2, emit: (e) => out2.push(e), key: 'k', model: 'gemini-3.8-live', voice: 'ultron', voiceOverrides: { ultron: 'Neno' }, systemInstruction: '' });
+  const live2 = createLive({ connect: connect2, emit: (e) => out2.push(e), key: 'k', model: 'gemini-3.8-live', voice: 'ultron', voiceOverrides: { ultron: 'Neno' }, onVoiceReject: (v) => rejected.push(v), systemInstruction: '' });
   await live2.start();
   await tick();
   assert.equal(t2.calls.length, 1);
   assert.equal(t2.calls[0].params.config.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Algenib');
+  assert.deepEqual(rejected, ['Neno'], 'reports rejected override once');
   assert.equal(live2.state, 'listening');
   assert.ok(!out2.some((e) => e.type === 'error'));
+  live2.stop();
+  // Subsequent start() skips the previously rejected override immediately (no second handshake penalty).
+  await live2.start();
+  assert.equal(t2.calls.length, 2);
+  assert.equal(t2.calls[1].params.config.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Algenib');
   live2.stop();
 }
 

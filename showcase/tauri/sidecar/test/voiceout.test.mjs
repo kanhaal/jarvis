@@ -123,6 +123,8 @@ const bursty = (p, id, t0) => { for (let i = 0; i < 40; i++) p.at(t0 + i * 0.1 +
   w.Jarvis.voiceOut.warm();
   assert.equal(w.Jarvis.voiceOut.preset(), 'jarvis');
   assert.equal(created.bq.length, 3);
+  assert.ok(created.bq.some((n) => n.type === 'lowshelf' && n.gain.value >= 2), 'jarvis restores deep lowshelf baritone warmth');
+  assert.ok(!created.bq.some((n) => n.type === 'highshelf'), 'jarvis avoids thinning highshelf boost');
   assert.equal(created.comp.length, 0);
   assert.equal(created.delay.length, 0);
   created.bq.length = 0; created.comp.length = 0; created.delay.length = 0;

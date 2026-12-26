@@ -113,6 +113,23 @@ console.log('speech text tests: passed');
   assert.equal(f.push('[quietly, a little embarrassed] Oops, I missed that. ') + f.push('[bright and bouncy] You did it!'), 'Oops, I missed that. You did it!');
   assert.equal(speakable('[bright and bouncy] You did it!'), '[bright and bouncy] You did it!');
 }
+{ // Parenthesized cues like (warm) or (chuckling) are filtered from screen and normalized for TTS without touching prose parens.
+  const { stripVoiceCues, cueFeel } = await import('../speech.mjs');
+  const run = (chunks) => { const g = new CueFilter(); return chunks.map((c) => g.push(c)).join('') + g.flush(); };
+  assert.equal(run(['(warm) At your service, sir.']), 'At your service, sir.');
+  assert.equal(run(['(wa', 'rm) At your service, sir.']), 'At your service, sir.');
+  assert.equal(run(['Done, sir. (warm) Anything else?']), 'Done, sir. Anything else?');
+  assert.equal(run(['(chuckling) Quite right.']), 'Quite right.');
+  assert.equal(run(['Check section 2 (see page 5) and [docs](https://x.y).']), 'Check section 2 (see page 5) and [docs](https://x.y).');
+  assert.equal(speakable('(warm) At your service, sir.'), '[warm] At your service, sir.');
+  assert.equal(speakable('(warmly) Good evening, sir.'), '[warm] Good evening, sir.');
+  assert.equal(speakable('(warm)'), '');
+  assert.equal(speakable('Check section 2 (see page 5).'), 'Check section 2 (see page 5).');
+  assert.equal(cueFeel('(warm) Hello, sir.'), 'warm');
+  assert.equal(endsWithQuestion('Shall I open it? (warm)'), true);
+  assert.equal(stripVoiceCues('(wa', { complete: false }), '', 'holds unfinished paren cue while streaming');
+  assert.equal(stripVoiceCues('(warm) At your service, sir.'), 'At your service, sir.');
+}
 
 // A line that ends the text before a tool call is held until flush; the request loop flushes when the call starts
 // streaming, not when it's done (a slow drawing kept "On it." silent for 15 s).

@@ -8,6 +8,7 @@
 //   {kind:'live', turn:true}    she's answering: the listening bubble makes way for her reply
 // The helper hears {type:'live_capture', on} (through send) to start and stop the call's mic.
 import { toolLog } from './safety.mjs';
+import { stripVoiceCues } from './speech.mjs';
 
 const ERRORS = {
   key: 'Live mode needs a Gemini key. Add one on the Speaking page in Settings, or switch to Classic.',
@@ -203,22 +204,26 @@ export function createLiveCall({
         loudFrames = [];
         endTurn();
         return;
-      case 'caption':
-        words[e.who === 'user' ? 'user' : 'jarvis'].text = e.text;
-        if (e.done) turnDone(e.who === 'user' ? 'user' : 'jarvis');
-        if (e.who === 'user') stats.heard = Math.max(stats.heard, e.text.length);
-        if (e.who === 'user') {
-          if (!e.done && e.text) { try { onPartial(e.text); } catch {} }
-          if (!e.done && !turn) ui({ kind: 'live', heard: e.text });
+      case 'caption': {
+        const who = e.who === 'user' ? 'user' : 'jarvis';
+        const text = who === 'jarvis' ? stripVoiceCues(e.text, { complete: !!e.done }) : e.text;
+        words[who].text = text;
+        if (e.done) turnDone(who);
+        if (who === 'user') stats.heard = Math.max(stats.heard, text.length);
+        if (who === 'user') {
+          if (!e.done && text) { try { onPartial(text); } catch {} }
+          if (!e.done && !turn) ui({ kind: 'live', heard: text });
           return;
         }
+        if (!text && !e.done) return;
         startTurn();
-        if (e.text.length > turn.shown.length && e.text.startsWith(turn.shown)) {
-          ui({ kind: 'agent', e: { type: 'text', text: e.text.slice(turn.shown.length) } });
-          turn.shown = e.text;
+        if (text.length > turn.shown.length && text.startsWith(turn.shown)) {
+          ui({ kind: 'agent', e: { type: 'text', text: text.slice(turn.shown.length) } });
+          turn.shown = text;
         }
         if (e.done) endTurn();
         return;
+      }
       case 'tool':
         clearCheckpoint();
         log('tool', toolLog({ turn: request, id: e.id, name: e.name, args: e.args }));

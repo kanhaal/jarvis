@@ -22,16 +22,37 @@ const RETRIES = 3; // reconnects in a row with nothing heard back before giving 
 
 const defaultLoadGenAI = () => import('@google/genai');
 let genAIPromise = null;
+const genAIClients = new Map();
 export const loadGenAI = (load = defaultLoadGenAI) => {
   if (load !== defaultLoadGenAI) return load();
   return (genAIPromise ??= defaultLoadGenAI());
 };
 export const warmGenAI = () => loadGenAI().catch(() => { genAIPromise = null; return null; });
+export const warmGenAIClient = async (key) => {
+  if (!key) return null;
+  if (genAIClients.has(key)) return genAIClients.get(key);
+  const mod = await warmGenAI();
+  if (!mod?.GoogleGenAI) return null;
+  const client = new mod.GoogleGenAI({ apiKey: key, httpOptions: { apiVersion: 'v1alpha' } });
+  if (genAIClients.size > 4) genAIClients.clear();
+  genAIClients.set(key, client);
+  return client;
+};
 
 // The real socket, loaded only when a call is made (or pre-warmed in background).
 export const geminiConnect = (key, load = defaultLoadGenAI) => async (params) => {
+  if (load === defaultLoadGenAI) {
+    let client = genAIClients.get(key);
+    if (!client) {
+      const { GoogleGenAI } = await loadGenAI(load);
+      // v1alpha on purpose: @google/genai 3.0.0 defaults to v1, which has no Live endpoint (websocket handshake 404s).
+      client = new GoogleGenAI({ apiKey: key, httpOptions: { apiVersion: 'v1alpha' } });
+      if (genAIClients.size > 4) genAIClients.clear();
+      genAIClients.set(key, client);
+    }
+    return client.live.connect(params);
+  }
   const { GoogleGenAI } = await loadGenAI(load);
-  // v1alpha on purpose: @google/genai 3.0.0 defaults to v1, which has no Live endpoint (websocket handshake 404s).
   return new GoogleGenAI({ apiKey: key, httpOptions: { apiVersion: 'v1alpha' } }).live.connect(params);
 };
 
@@ -51,7 +72,7 @@ export const val = (x) => (typeof x === 'function' ? x() : x);
  * fresh context). connect defaults to the real Gemini socket for the key.
  */
 export function createLive({
-  emit, key, model = DEFAULT_LIVE_MODEL, voice, voiceLang = null, voiceOverrides = null, thinkingLevel = 'minimal', systemInstruction = '', tools, connect,
+  emit, key, model = DEFAULT_LIVE_MODEL, voice, voiceLang = null, voiceOverrides = null, onVoiceReject = null, thinkingLevel = 'minimal', systemInstruction = '', tools, connect,
   prefixPaddingMs = 80, silenceDurationMs = 280,
   connectTimeoutMs = 15000,
   retryDelayMs = (attempt) => (attempt <= 1 ? 0 : Math.min(3000, 500 * 2 ** (attempt - 2))),
@@ -60,9 +81,25 @@ export function createLive({
   let turn = 0, audioOut = false, heard = '', said = '';
   let userTurn = true; // the next words heard start a new turn of theirs
   let allowOverride = true;
+  const rejectedVoices = new Set();
   const live = { state: 'closed' };
   const isVoiceReject = (msg) => /voice|prebuilt|invalid_argument|unsupported/i.test(String(msg ?? ''));
-  const usingOverride = () => !!(allowOverride && voice && resolveGeminiVoice(voice, val(voiceOverrides)) !== resolveGeminiVoice(voice, null));
+  const resolvedOverride = () => {
+    if (!allowOverride || !voice) return null;
+    const candidate = resolveGeminiVoice(voice, val(voiceOverrides));
+    const base = resolveGeminiVoice(voice, null);
+    if (!candidate || candidate === base || rejectedVoices.has(candidate)) return null;
+    return candidate;
+  };
+  const usingOverride = () => !!resolvedOverride();
+  const markOverrideRejected = () => {
+    const bad = resolvedOverride();
+    if (bad) {
+      rejectedVoices.add(bad);
+      try { onVoiceReject?.(bad); } catch {}
+    }
+    allowOverride = false;
+  };
   const setState = (s) => { if (live.state !== s) { live.state = s; emit({ type: 'state', state: s }); } };
   const clearRetry = () => { if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; } };
   // Hangs up: the session is closed and anything still arriving from it is ignored.
@@ -89,7 +126,7 @@ export function createLive({
   };
 
   const config = () => {
-    const wireVoice = voice ? resolveGeminiVoice(voice, allowOverride ? val(voiceOverrides) : null) : null;
+    const wireVoice = voice ? (resolvedOverride() ?? resolveGeminiVoice(voice, null)) : null;
     const resolvedLang = val(voiceLang);
     return {
       responseModalities: ['AUDIO'],
@@ -157,7 +194,7 @@ export function createLive({
     const why = reasonFor(e?.reason);
     if (why) return fail(why, e.reason);
     if (!handle && usingOverride() && (e?.code === 1007 || isVoiceReject(e?.reason))) {
-      allowOverride = false;
+      markOverrideRejected();
       open(false, true);
       return;
     }
@@ -202,7 +239,7 @@ export function createLive({
       if (g !== gen || stopped) return;
       const why = reasonFor(err?.message);
       if (!resuming && !why && usingOverride() && isVoiceReject(err?.message)) {
-        allowOverride = false;
+        markOverrideRejected();
         open(false, true);
         return;
       }

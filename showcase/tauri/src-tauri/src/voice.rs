@@ -167,8 +167,7 @@ pub(crate) fn init_hotkeys(app: &AppHandle) {
             if summon {
                 to_overlays(&app2, &json!({ "kind": "summon" }));
             } else if start {
-                to_overlays(&app2, &json!({ "kind": "summon", "show": true }));
-                to_sidecar(&app2, &json!({ "type": "force_start" }));
+                crate::show_panel(&app2, None, false);
             } else if list {
                 to_sidecar(&app2, &json!({ "type": "show_list" }));
             } else {

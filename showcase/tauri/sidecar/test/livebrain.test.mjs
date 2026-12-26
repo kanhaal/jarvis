@@ -69,9 +69,10 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'livebrain-'));
   brain.stop();
 }
 
-{ // Her reply follows the language they speak (English when unsure), so an English call never gets a Spanish or Chinese reply.
+{ // Her reply follows the language they speak (English main + Hindi, French, Arabic, Japanese, Malayalam extra),
+  // and auto mode never locks speechConfig.languageCode (even with voice: 'jarvis') so extra languages pick up fast.
   const { tools } = createTools({ ...base, ask: async () => null });
-  const { t, brain } = setup({ tools, voice: 'Charon' });
+  const { t, brain } = setup({ tools, voice: 'jarvis' });
   await brain.start();
   const { config } = t.calls[0].params;
   assert.match(config.systemInstruction, /reply in the language they're speaking/i);
@@ -79,8 +80,14 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'livebrain-'));
   assert.match(config.systemInstruction, /keep that one language for the whole call/i);
   assert.match(config.systemInstruction, /never switch because a bit of audio was unclear/i);
   assert.match(config.systemInstruction, /only when they clearly switch themselves/i);
+  for (const extra of ['Hindi', 'French', 'Arabic', 'Japanese', 'Malayalam']) {
+    assert.ok(config.systemInstruction.includes(extra), `LIVE_GUIDANCE primes supplementary language ${extra}`);
+  }
+  assert.match(config.systemInstruction, /\(warm\)/, 'LIVE_GUIDANCE explicitly forbids parenthesized cues like (warm)');
   assert.doesNotMatch(config.systemInstruction, /set their language/i, "'auto' (the default) pins no language");
-  assert.equal(config.speechConfig.languageCode, undefined, "'auto': no language code");
+  assert.equal(config.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Charon', 'jarvis resolves to deep Charon');
+  assert.equal(config.speechConfig.languageCode, undefined, "'auto': no en-GB languageCode lock");
+  assert.strictEqual(liveDeclarations(tools), liveDeclarations(tools), 'liveDeclarations memoizes schema conversion per tools array');
   brain.stop();
 }
 
@@ -96,9 +103,14 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'livebrain-'));
   assert.equal(config.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Charon');
   assert.equal(config.speechConfig.languageCode, undefined);
   brain.stop();
-  lang = 'auto';
+  lang = 'ml-IN';
   await brain.start();
   ({ config } = t.calls[1].params);
+  assert.match(config.systemInstruction, /set their language to Malayalam/, 'supports Malayalam (ml-IN)');
+  brain.stop();
+  lang = 'auto';
+  await brain.start();
+  ({ config } = t.calls[2].params);
   assert.doesNotMatch(config.systemInstruction, /set their language/i, 'back to auto: read again on the next connect');
   brain.stop();
 }

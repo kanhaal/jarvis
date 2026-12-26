@@ -46,14 +46,14 @@
     };
     if (preset === 'jarvis') {
       chain(
-        bq('highpass', 65, 0.7),
-        bq('peaking', 3100, 1.0, 1.1),
-        bq('highshelf', 7500, null, 0.6),
+        bq('highpass', 48, 0.7),
+        bq('lowshelf', 165, null, 2.8),
+        bq('peaking', 2800, 1.1, 0.8),
       );
     } else if (preset === 'ultron') {
       chain(
         bq('highpass', 45, 0.7),
-        bq('lowshelf', 135, null, 1.8),
+        bq('lowshelf', 135, null, 2.2),
         bq('peaking', 2400, 1.1, 0.9),
       );
     } else if (preset === 'edith') {

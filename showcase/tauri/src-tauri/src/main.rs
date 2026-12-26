@@ -732,9 +732,9 @@ pub(crate) fn hide_panel(app: &AppHandle, why: &'static str) {
     });
 }
 
-/// Opens the panel by the icon (or closes it if it's open). `toggle`: false from the menu's Open Panel, which
-/// only opens. The icon's rect comes with a click; from the menu, it's asked for.
-fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
+/// Opens the panel by the icon (or closes it if it's open). `toggle`: false from the menu's Open Panel or launch
+/// shortcut, which always opens and focuses the interface. The icon's rect comes with a click; from the menu, it's asked for.
+pub(crate) fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
     let existing = app.get_webview_window(PANEL_LABEL);
     if let Some(w) = &existing {
         if w.is_visible().unwrap_or(false) {
@@ -743,6 +743,9 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
             if toggle || !closing {
                 if toggle && !closing {
                     hide_panel(app, "icon");
+                } else if !toggle {
+                    let _ = w.set_focus();
+                    activate_window(app, PANEL_LABEL);
                 }
                 return;
             }
@@ -750,6 +753,7 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
             PANEL_CLOSING.store(false, Ordering::SeqCst);
             let _ = w.eval(panel_open_js());
             let _ = w.set_focus();
+            activate_window(app, PANEL_LABEL);
             return;
         }
     }
@@ -1799,12 +1803,7 @@ fn cli_action(args: &[String]) -> Option<&'static str> {
 fn second_launch(app: &AppHandle, args: &[String]) {
     match cli_action(args) {
         Some("summon") => to_overlays(app, &json!({ "kind": "summon" })),
-        Some("panel") => show_panel(app, None, false),
-        Some("start") => {
-            to_overlays(app, &json!({ "kind": "summon", "show": true }));
-            to_sidecar(app, &json!({ "type": "force_start" }));
-            show_panel(app, None, false);
-        }
+        Some("panel") | Some("start") => show_panel(app, None, false),
         Some("quit") => app.exit(0),
         // The sidecar's to do: it knows whether voice is on and ready, and owns the ask bubble and the list.
         Some(action) => to_sidecar(app, &json!({ "type": "cli", "action": action })),
@@ -1844,10 +1843,12 @@ fn main() {
         })
         .setup(|app| {
             let launch_args: Vec<String> = std::env::args().collect();
-            if cli_action(&launch_args) == Some("quit") {
+            let initial_action = cli_action(&launch_args);
+            if initial_action == Some("quit") {
                 app.handle().exit(0);
                 return Ok(());
             }
+            let open_interface = matches!(initial_action, Some("start" | "panel"));
             #[cfg(target_os = "macos")]
             {
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -1886,7 +1887,7 @@ fn main() {
                 eprintln!("could not register the area shortcut: {e}");
             }
             if let Err(e) = set_hotkey(3, "Control+Alt+KeyJ") {
-                eprintln!("could not register the force-start shortcut: {e}");
+                eprintln!("could not register the launch-interface shortcut: {e}");
             }
             updater::sync_start_shortcut("Control+Alt+KeyJ");
             #[cfg(target_os = "macos")]
@@ -1899,6 +1900,14 @@ fn main() {
             #[cfg(target_os = "macos")]
             fullscreen::watch(app.handle().clone());
             spawn_sidecar(app.handle());
+            if open_interface {
+                let app2 = app.handle().clone();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(350));
+                    let app3 = app2.clone();
+                    let _ = app2.run_on_main_thread(move || show_panel(&app3, None, false));
+                });
+            }
             Ok(())
         })
         .build(tauri::generate_context!())

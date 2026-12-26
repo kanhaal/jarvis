@@ -3,7 +3,7 @@
 // in ~0.8-1.1 s, measured Nov 2026), a few at a time. Audio is handed on strictly in the order the sentences were
 // said: the first one plays as it streams, the ones behind it are held until it's their turn. Raw 16-bit mono
 // PCM at 24 kHz comes back as base64 in server-sent events. Same shape as FishVoice, so the speaker can use either.
-import { CUE, VOICE_CUES } from './speech.mjs';
+import { CUE, PAREN_CUE, VOICE_CUES, normalizeCueInner } from './speech.mjs';
 
 export const GEMINI_API = 'https://generativelanguage.googleapis.com/v1beta';
 // Priciest first, like Fish's: a reply that fails on Flash before any audio is tried again on Flash Lite.
@@ -30,17 +30,17 @@ export const GEMINI_VOICES = [
   {
     id: 'jarvis',
     name: 'J.A.R.V.I.S.',
-    style: 'British butler AI',
+    style: 'Deep British butler AI',
     prebuilt: 'Charon',
     lang: 'en-GB',
     region: 'GB',
     accentName: 'British',
     gender: 'male',
-    pitch: 'medium',
-    designPrompt: 'A composed British man in his early 40s with a smooth, resonant mid-baritone voice and polished modern London Received Pronunciation. Crisp, studio-clean articulation, poised unhurried butler cadence, and subtle warm intelligence with understated dry wit.',
-    accent: 'polished British RP, calm, poised, dry wit',
-    delivery: 'composed, poised, understated dry wit',
-    liveAccent: 'Voice & delivery: Speak in polished modern London Received Pronunciation (non-rhotic vowels, crisp t-releases, smooth resonant mid-baritone like an unflappable British AI chief of staff). Poised, unhurried, warm yet dryly understated on every word — never American, never bubbly, never robotic. Natural phrasing ("Very good, sir", "Right away", "Allow me", "Might I suggest"). Keep replies tight and sharp.',
+    pitch: 'low',
+    designPrompt: 'A composed British man in his mid-40s with a deep, rich, resonant baritone voice and polished modern London Received Pronunciation. Warm low chest resonance, crisp studio-clean articulation, poised unhurried butler cadence, and subtle calm intelligence with understated dry wit.',
+    accent: 'deep resonant British baritone, polished RP, calm, poised, dry wit',
+    delivery: 'deep resonant baritone, composed, poised, understated dry wit',
+    liveAccent: 'Voice & delivery: Speak in a deep, rich, resonant British baritone with polished modern London Received Pronunciation (warm low chest resonance, non-rhotic vowels, crisp t-releases — like an unflappable British AI chief of staff). Poised, unhurried, deep and warm yet dryly understated on every word — never high-pitched, never thin, never American, never bubbly, never robotic. Natural phrasing ("Very good, sir", "Right away", "Allow me", "Might I suggest"). Keep replies tight and sharp.',
     preview: 'At your service, sir. All systems are online and calibrated.',
   },
   {
@@ -134,10 +134,10 @@ const DISCOVERY_SPECS = {
     langPrefix: 'en-gb',
     gender: 'male',
     named: {},
-    strong: /\b(?:rp|received pronunciation|southern english|london|winchester|oxford|cambridge|british|butler|concierge|advisor|narrator|assistant|professional)\b/gi,
+    strong: /\b(?:deep|baritone|resonant|rich|velvety|bass|rp|received pronunciation|southern english|london|winchester|oxford|cambridge|british|butler|concierge|advisor|narrator|assistant|professional)\b/gi,
     mild: /\b(?:refined|polished|calm|composed|articulate|formal|poised|warm|smooth|clear)\b/gi,
-    penalty: /\b(?:scottish|scotland|glasgow|edinburgh|highland|welsh|wales|cardiff|irish|dublin|belfast|cockney|brixton|yorkshire|liverpool|scouse|manchester|geordie|brummie|birmingham|northern|west country|cornish|australian|elderly|senior|old|teen|child|youthful|energetic|excitable|upbeat|casual|gravelly|raspy|shouting)\b/gi,
-    pitchBonus: { medium: 1.5, low: 1 },
+    penalty: /\b(?:scottish|scotland|glasgow|edinburgh|highland|welsh|wales|cardiff|irish|dublin|belfast|cockney|brixton|yorkshire|liverpool|scouse|manchester|geordie|brummie|birmingham|northern|west country|cornish|australian|elderly|senior|old|teen|child|youthful|energetic|excitable|upbeat|casual|gravelly|raspy|shouting|high|thin|light|bright|airy|tenor|squeaky)\b/gi,
+    pitchBonus: { low: 4, medium: 0.5 },
   },
   ultron: {
     query: 'type=prebuilt&language_code=en-US&gender=male&pitch=low&page_size=250',
@@ -319,11 +319,14 @@ export async function remixGeminiVoice(key, preset, tweak, { baseVoice = null, f
 // Sentences being made at once. Eight at a time went through fine, but the free tier's limits aren't published.
 const MAX_IN_FLIGHT = 3;
 
-// Gemini reads its text word for word, so the Fish voice cues ("[warm] Hello") must not be in it. They're taken
+// Gemini reads its text word for word, so voice cues ("[warm] Hello" or "(warm) Hello") must not be in it. They're taken
 // out: the first one that's a mood or a tone becomes the sentence's style, and a sound or a pause that Gemini has an
 // inline tag for becomes that tag ("[laughing] Ha" → "<laugh> Ha"; tags from Google's speech generation docs, Nov 2026).
-const LEAD = /^\s*\[([a-z]+(?:[ ,-]+[a-z]+){0,3})\]\s*/; // a free description at the start ("[quietly proud]")
+const SENTENCE_CUE = /(^|[.!?…:\n]["'”’)\]]*)\s*(?:(<[^>]+>\s*))?\[([a-z]+(?:[ ,-]+[a-z]+){0,3})\]\s*/g; // a free description at a sentence start ("[quietly proud]")
+const SENTENCE_PAREN_CUE = /(^|[.!?…:\n]["'”’)\]]*)\s*(?:(<[^>]+>\s*))?\(([^)\n]{1,40})\)\s*/g;
 const NOT_STYLE = new Set([...VOICE_CUES.sounds, ...VOICE_CUES.effects, 'emphasis']);
+const IS_PAREN_ANY = new RegExp(`^${PAREN_CUE.source}$`, 'i');
+const IS_PAREN_SOUND = new RegExp(`^\\((?:${[...VOICE_CUES.tones, ...VOICE_CUES.sounds, ...VOICE_CUES.effects, 'chuckles', 'laughs', 'sighs', 'clears throat', 'pauses'].map((x) => x.replace(/[-]/g, '\\-')).join('|')})\\)$`, 'i');
 export const GEMINI_TAGS = {
   laughing: 'laugh', chuckling: 'chuckle', sobbing: 'sob', 'crying loudly': 'cry', sighing: 'sigh', groaning: 'groan',
   panting: 'pant', gasping: 'gasp', yawning: 'yawn', 'clear throat': 'throat-clearing', break: 'short pause', 'long-break': 'long pause',
@@ -331,14 +334,21 @@ export const GEMINI_TAGS = {
 export function plain(text) {
   let s = String(text ?? ''), style = null;
   const cue = (c) => {
-    const tag = GEMINI_TAGS[c.toLowerCase()];
+    const norm = normalizeCueInner(c);
+    const tag = GEMINI_TAGS[norm];
     if (tag) return `<${tag}> `;
-    if (!style && !NOT_STYLE.has(c.toLowerCase())) style = c;
+    if (!style && !NOT_STYLE.has(norm)) style = norm;
     return '';
   };
-  const lead = s.match(LEAD);
-  if (lead) s = cue(lead[1]) + s.slice(lead[0].length);
-  s = s.replace(CUE, (m) => cue(m.slice(1, -1))).replace(/\s{2,}/g, ' ').trim();
+  for (let pass = 0; pass < 3; pass++) {
+    const prev = s;
+    s = s.replace(SENTENCE_CUE, (_m, pre, tag = '', inner) => `${pre ? `${pre} ` : ''}${tag}${cue(inner)}`);
+    s = s.replace(SENTENCE_PAREN_CUE, (m, pre, tag = '', inner) => (IS_PAREN_ANY.test(`(${inner})`) ? `${pre ? `${pre} ` : ''}${tag}${cue(inner)}` : m));
+    if (s === prev) break;
+  }
+  s = s.replace(CUE, (m) => cue(m.slice(1, -1)));
+  s = s.replace(PAREN_CUE, (m) => (IS_PAREN_SOUND.test(m) ? cue(m.slice(1, -1)) : m));
+  s = s.replace(/\s{2,}/g, ' ').trim();
   return { text: s, style };
 }
 

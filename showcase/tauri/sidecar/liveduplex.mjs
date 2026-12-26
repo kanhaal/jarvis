@@ -25,10 +25,15 @@ function reasonFor(text) {
   return null;
 }
 
-/** Converts Jarvis tools into Live Interactions API function tool definitions. */
+const duplexToolCache = new WeakMap();
+/** Converts Jarvis tools into Live Interactions API function tool definitions (memoized per tools array). */
 export function liveInteractionTools(tools, { compact = false } = {}) {
+  if (!Array.isArray(tools)) return [];
+  const sig = `${compact ? 1 : 0}:${tools.length}:${tools[0]?.name ?? ''}:${tools.at(-1)?.name ?? ''}`;
+  const hit = duplexToolCache.get(tools);
+  if (hit && hit.sig === sig) return hit.out;
   const out = [];
-  for (const t of Array.isArray(tools) ? tools : []) {
+  for (const t of tools) {
     let parameters;
     try { parameters = resolveToolSchema(t); } catch { continue; }
     let description = t.description;
@@ -38,6 +43,7 @@ export function liveInteractionTools(tools, { compact = false } = {}) {
     }
     out.push({ type: 'function', name: t.name, description, parameters });
   }
+  duplexToolCache.set(tools, { sig, out });
   return out;
 }
 
@@ -72,6 +78,7 @@ export function createLiveDuplex({
   model = DUPLEX_LIVE_MODEL,
   voice,
   voiceOverrides = null,
+  onVoiceReject = null,
   language = 'en-US',
   thinkingLevel = 'low',
   systemInstruction = '',
@@ -101,9 +108,25 @@ export function createLiveDuplex({
   let modelText = '';
   const transcripts = new Map(); // transcript_id -> { source, text }
   let allowOverride = true;
+  const rejectedVoices = new Set();
   const live = { state: 'closed' };
   const isVoiceReject = (msg) => /voice|prebuilt|invalid_argument|unsupported/i.test(String(msg ?? ''));
-  const usingOverride = () => !!(allowOverride && voice && resolveGeminiVoice(voice, val(voiceOverrides)) !== resolveGeminiVoice(voice, null));
+  const resolvedOverride = () => {
+    if (!allowOverride || !voice) return null;
+    const candidate = resolveGeminiVoice(voice, val(voiceOverrides));
+    const base = resolveGeminiVoice(voice, null);
+    if (!candidate || candidate === base || rejectedVoices.has(candidate)) return null;
+    return candidate;
+  };
+  const usingOverride = () => !!resolvedOverride();
+  const markOverrideRejected = () => {
+    const bad = resolvedOverride();
+    if (bad) {
+      rejectedVoices.add(bad);
+      try { onVoiceReject?.(bad); } catch {}
+    }
+    allowOverride = false;
+  };
 
   const setState = (s) => { if (live.state !== s) { live.state = s; emit({ type: 'state', state: s }); } };
   const clearRetry = () => { if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; } };
@@ -298,6 +321,9 @@ export function createLiveDuplex({
       if (!resuming || !interactionId) {
         const declared = val(tools);
         const level = thinkingLevel === 'minimal' ? 'low' : (thinkingLevel || 'low');
+        const resolvedLang = val(language);
+        const wireVoice = voice ? (resolvedOverride() ?? resolveGeminiVoice(voice, null)) : null;
+        const speechLang = resolvedLang === null ? null : (geminiVoiceLang(voice) || resolvedLang);
         const created = await withTimeout(tr.create({
           model,
           system_instruction: val(systemInstruction),
@@ -305,7 +331,7 @@ export function createLiveDuplex({
           generation_config: {
             thinking_level: level,
             audio_config: { input_stream: `audio/pcm;rate=${LIVE_IN_RATE}` },
-            ...(voice ? { speech_config: [{ voice: resolveGeminiVoice(voice, allowOverride ? val(voiceOverrides) : null), language: geminiVoiceLang(voice) || language }] } : {}),
+            ...(wireVoice ? { speech_config: [{ voice: wireVoice, ...(speechLang ? { language: speechLang } : {}) }] } : {}),
           },
         }), 'creating Gemini Live Duplex session');
         if (g !== gen || stopped) return;
@@ -325,7 +351,7 @@ export function createLiveDuplex({
       if (g !== gen || stopped) return;
       const why = reasonFor(err?.message);
       if (!resuming && !interactionId && why !== 'key' && why !== 'quota' && usingOverride() && isVoiceReject(err?.message)) {
-        allowOverride = false;
+        markOverrideRejected();
         return connectNow(g, false);
       }
       if (resuming && interactionId && !why) { open(true); return; }

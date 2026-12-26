@@ -886,9 +886,9 @@
           }) : null;
           const quickRefines = tts === 'gemini' ? ({
             jarvis: [
+              ['Deeper & richer', 'Deeper, richer low baritone chest resonance with calm, poised London RP.'],
               ['More British RP', 'Stronger modern London Received Pronunciation with crisper t-releases and polished RP vowels.'],
               ['Calmer & drier', 'Calmer, slightly slower butler cadence with drier understated wit.'],
-              ['Warmer', 'Slightly warmer, smoother resonant mid-baritone tone while staying poised.'],
             ],
             ultron: [
               ['Deeper & velvety', 'Deeper, darker velvety baritone resonance with silky low-end weight.'],
@@ -924,7 +924,7 @@
           const hint = tts === 'fish'
             ? `Pre-wired with the top community ${VOICE_LABELS[activePreset]} voice model. Paste a different Fish reference ID to override it.`
             : tts === 'gemini'
-              ? `Classic TTS uses Gemini 3.8 Voice Design & Remixing (stored in your project; Remixing needs Paid Tier 1+, Free Tier designs a fresh take). Live mode automatically matches the closest Extended Voice Library speaker.`
+              ? `Classic TTS uses Gemini 3.8 Voice Design & Remixing (stored in your project; Remixing needs Paid Tier 1+, Free Tier designs a fresh take). Live mode uses the native deep character voice directly for instant startup.`
               : `Optionally bind your own ${T} voice model directly to ${VOICE_LABELS[activePreset]} in Classic mode.`;
           return el('div', { className: 'reveal', 'data-anim': 'preset-voice' },
             el('p', { className: 'sub', textContent: `Custom 1:1 voice ID · ${VOICE_LABELS[activePreset]}` }),
@@ -934,7 +934,7 @@
               tts === 'gemini' ? btn(savedId ? 'New take' : 'Design', () => send({ type: 'panel_design_voice', preset: activePreset }), { kind: 'ghost mini', k: 'preset-voice-design', title: `Generate a custom ${VOICE_LABELS[activePreset]} voice with Gemini 3.8 Voice Design` }) : null,
               tts === 'gemini' ? btn('Design all 3', () => send({ type: 'panel_design_all_voices' }), { kind: 'ghost mini', k: 'preset-voice-design-all', title: 'Generate custom J.A.R.V.I.S., Ultron, and E.D.I.T.H. voices in parallel' }) : null,
               savedId ? btn('Reset', () => send({ type: 'panel_preset_voice', provider: tts, preset: activePreset, voiceId: '' }), { kind: 'ghost mini', k: 'preset-voice-reset' }) : null),
-            libId ? el('p', { className: 'why', textContent: `Live library voice: ${libId}` }) : null,
+            libId ? el('p', { className: 'why', textContent: `Classic library voice: ${libId}` }) : null,
             remixRow,
             chipRow,
             el('p', { className: 'why wrap', textContent: hint }));
@@ -960,19 +960,19 @@
           v.mics.map((m) => el('option', { value: m.id, textContent: m.name, selected: m.id === v.mic })),
           gone ? el('option', { value: v.mic, textContent: 'Picked mic (unplugged, using automatic)', selected: true }) : null)));
   }
-  // The language I listen for (macOS). 'auto' follows the Mac's own languages; a locale id names one. langOnline: true when
-  // Apple's servers recognise it (the audio leaves this Mac); null when unknown, which is what Arabic and Hebrew do today.
-  const SPEAK_LANGS = [['auto', 'Automatic (my Mac\'s languages)'], ['en-US', 'English'], ['ar-SA', 'العربية · Arabic'], ['he-IL', 'עברית · Hebrew'],
-    ['es-ES', 'Español · Spanish'], ['fr-FR', 'Français · French'], ['de-DE', 'Deutsch · German'], ['it-IT', 'Italiano · Italian'],
-    ['pt-BR', 'Português · Portuguese'], ['ja-JP', '日本語 · Japanese'], ['ko-KR', '한국어 · Korean'], ['zh-CN', '中文 · Chinese'], ['hi-IN', 'हिन्दी · Hindi']];
+  // The language I listen for: 'auto' uses English primary + Hindi, French, Arabic, Japanese, and Malayalam extra; a locale pins one.
+  const SPEAK_LANGS = [['auto', 'Automatic (English + 5 extra)'], ['en-US', 'English'], ['hi-IN', 'हिन्दी · Hindi'],
+    ['fr-FR', 'Français · French'], ['ar-SA', 'العربية · Arabic'], ['ja-JP', '日本語 · Japanese'], ['ml-IN', 'മലയാളം · Malayalam'],
+    ['he-IL', 'עברית · Hebrew'], ['es-ES', 'Español · Spanish'], ['de-DE', 'Deutsch · German'], ['it-IT', 'Italiano · Italian'],
+    ['pt-BR', 'Português · Portuguese'], ['ko-KR', '한국어 · Korean'], ['zh-CN', '中文 · Chinese']];
   const SPEAK_ONLINE = 'This language goes to Apple\'s servers. Add it under Dictation in System Settings to keep it on this Mac.';
-  // The Speak in select, shown on a Mac while voice control is on, with the online hint under it when it applies.
+  // The Speak in select, with supplementary multilingual pickup note (and macOS Dictation hint when applicable).
   function speakPicker(v) {
     const lang = v.lang ?? 'auto';
-    const online = v.langOnline === true || (['ar-SA', 'he-IL'].includes(lang) && v.langOnline == null);
+    const online = v.mac && (v.langOnline === true || (['ar-SA', 'he-IL'].includes(lang) && v.langOnline == null));
     return el('div', { className: 'reveal', 'data-anim': 'speakin' },
       el('p', { className: 'sub', textContent: 'Speak in' }),
-      el('p', { className: 'why wrap', textContent: 'The language you talk to me in.' }),
+      el('p', { className: 'why wrap', textContent: 'Main: English · Extra: Hindi, French, Arabic, Japanese, Malayalam.' }),
       el('span', { className: 'px field select' },
         el('select', { 'aria-label': 'Language I speak', 'data-k': 'speechlang', on: { change: (e) => act(`speechlang:${e.target.value}`) } },
           SPEAK_LANGS.map(([code, label]) => el('option', { value: code, textContent: label, dir: 'auto', selected: code === lang })))),
@@ -980,7 +980,7 @@
   }
   // Wayland: the commands to bind to keys in the desktop's settings (no app may hold its own shortcuts there).
   // A command shows only after copying it failed, so it can be copied by hand.
-  const BIND_ROWS = [['talk', 'Talk to me'], ['start', 'Force start / wake me'], ['summon', 'Show or hide me'], ['ask', 'Ask me'], ['list', 'Your list'], ['panel', 'This panel']];
+  const BIND_ROWS = [['talk', 'Talk to me'], ['start', 'Launch / open Jarvis interface'], ['summon', 'Show or hide me'], ['ask', 'Ask me'], ['list', 'Your list'], ['panel', 'This panel']];
   // Talking to me, and when the mic opens without a key.
   function listeningPage() {
     const v = state.voice;
@@ -996,7 +996,7 @@
         v.download && v.download.status !== 'downloading' ? el('div', { className: 'links' }, link(v.download.status === 'error' ? 'Retry the download' : `Download (${v.download.size})`, () => act('voicedl'), { k: 'voicedl' })) : null,
         micPicker(v),
         v.mac ? toggle('Mute Mac while talking', 'Other sounds go quiet while you talk', v.mute, () => act('mutetalk'), 'mutetalk') : null,
-        v.mac && v.on ? speakPicker(v) : null)
+        v.on ? speakPicker(v) : null)
       : group(null, 'When the mic opens without a key.', null,
         toggle('Auto-listen', needs(v.listenEvery ? 'Mic opens after every spoken reply.' : 'Mic opens when I ask you something.'), v.autoListen, () => act('autolisten'), 'autolisten'),
         v.autoListen && v.listenChoices ? el('div', { className: 'reveal', 'data-anim': 'listen-more' },
@@ -1009,7 +1009,7 @@
           link('Change', () => act('wakename'), { k: 'wakename', aria: 'Change the wake word name' })) : null))];
   }
   // The keys that work from anywhere. On Wayland no app may hold its own, so it lists the commands to bind instead.
-  const SHORTCUT_LABELS = { forceStart: 'Force start / wake Jarvis', summon: 'Show or hide me', snap: 'Ask about an area', list: 'Your list' };
+  const SHORTCUT_LABELS = { forceStart: 'Launch / open Jarvis interface', summon: 'Show or hide me', snap: 'Ask about an area', list: 'Your list' };
   function shortcutsPage() {
     const b = state.bind, sc = state.shortcuts, w = state.writeKeys;
     if (b) {
