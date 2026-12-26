@@ -298,12 +298,12 @@ console.log('speaker beat variety: passed');
   assert.equal(r.beat(), true);
   assert.deepEqual(out.at(-1), { kind: 'speech', id: r.id, rate: 24000, pcm: clip.pcm });
 }
-{ // Every look's voice has every beat recorded, in both paid models (re-run beats/make.mjs after changing BEATS).
-  const side = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
+{ // Every bundled voice set in beats/index.json (including DEFAULT_VOICE) has every beat recorded in both paid models.
   const { DEFAULT_VOICE } = await import('../fish.mjs');
-  const voices = [DEFAULT_VOICE, ...[...side.matchAll(/\['\w+', '[^']+', '([0-9a-f]{32})'\]/g)].map((m) => m[1])];
+  const index = JSON.parse(readFileSync(new URL('../beats/index.json', import.meta.url), 'utf8'));
+  const bundledVoices = new Set([DEFAULT_VOICE, ...Object.keys(index.sets).map((k) => k.split(':')[0])]);
   const get = bundledBeats();
-  for (const v of voices) for (const m of FISH_MODELS) {
+  for (const v of bundledVoices) for (const m of FISH_MODELS) {
     const set = get(v, m);
     assert.ok(set, `beats for ${v} on ${m}`);
     for (const b of BEATS) assert.ok(set.get(b)?.pcm.length > 1000, `"${b}" in ${v} on ${m}`);

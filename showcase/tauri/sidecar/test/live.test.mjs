@@ -398,8 +398,24 @@ const audio = (data) => ({ serverContent: { modelTurn: { parts: [{ inlineData: {
     const { t, live } = setup({ live: { voice: preset } });
     await live.start();
     assert.equal(t.calls[0].params.config.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, wire);
+    assert.equal(t.calls[0].params.config.speechConfig.languageCode, undefined, 'omits languageCode when voiceLang is null');
     live.stop();
   }
+}
+
+{ // inputTranscription emits partialHeard immediately; voiceLang and voiceOverrides populate speechConfig.
+  const { t, out, live } = setup({ live: { voice: 'jarvis', voiceLang: 'en-GB', voiceOverrides: { jarvis: 'en-GB-Arthur' } } });
+  await live.start();
+  assert.equal(t.calls[0].params.config.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'en-GB-Arthur');
+  assert.equal(t.calls[0].params.config.speechConfig.languageCode, 'en-GB');
+  t.calls[0].server({ serverContent: { inputTranscription: { text: 'open brave ' } } });
+  t.calls[0].server({ serverContent: { inputTranscription: { text: 'browser' } } });
+  assert.deepEqual(
+    out.filter((e) => e.type === 'partialHeard').map((e) => e.text),
+    ['open brave', 'open brave browser'],
+    'emits cumulative trimmed partialHeard on inputTranscription'
+  );
+  live.stop();
 }
 
 console.log('live ok');

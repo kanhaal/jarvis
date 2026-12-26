@@ -180,4 +180,12 @@ const writeFake = (name, body) => {
   w.dispose();
 }
 
+// WIN_WORKER_INIT ships DDC/CI monitor brightness, Registry App Paths lookup, warm_apps op, and WebView2 PID caching.
+{
+  const src = fs.readFileSync(new URL('../winworker.mjs', import.meta.url), 'utf8');
+  for (const token of ['JarvisBright', 'App Paths', 'warm_apps', '$script:wvPids']) {
+    assert.ok(src.includes(token), `winworker.mjs should contain ${token}`);
+  }
+}
+
 console.log('winworker tests: passed');

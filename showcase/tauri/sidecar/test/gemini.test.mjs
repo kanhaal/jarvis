@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { GeminiVoice, geminiAccount, plain, speechRequest, GEMINI_API, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_ACCENTS, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_TAGS, GEMINI_VOICES, setGeminiAccent, geminiAccent, resolveGeminiVoice, normalizeGeminiVoice, geminiVoiceMeta, geminiVoiceAccent, geminiLiveAccent } from '../gemini.mjs';
+import { GeminiVoice, geminiAccount, plain, speechRequest, GEMINI_API, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_ACCENTS, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_TAGS, GEMINI_VOICES, setGeminiAccent, geminiAccent, resolveGeminiVoice, normalizeGeminiVoice, geminiVoiceMeta, geminiVoiceAccent, geminiVoiceLang, geminiLiveAccent, discoverGeminiVoices, designGeminiVoice } from '../gemini.mjs';
 import { VOICE_CUES } from '../speech.mjs';
 
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
@@ -191,12 +191,64 @@ assert.deepEqual(await geminiAccount('k', { fetchImpl: fake(503) }), { ok: false
 assert.deepEqual(await geminiAccount('k', { fetchImpl: async () => { throw new Error('offline'); } }), { ok: false, reason: 'network' });
 
 // Each look maps to one of the 3 Gemini voice presets.
-assert.deepEqual(Object.keys(GEMINI_LOOK_VOICES), ['jarvis', 'glayos', 'ultren', 'sarah', 'adrian', 'rita'], 'the same looks as sidekick.mjs LOOKS');
+assert.deepEqual(Object.keys(GEMINI_LOOK_VOICES), ['jarvis', 'ultron', 'edith'], 'the same looks as sidekick.mjs LOOKS');
 for (const v of Object.values(GEMINI_LOOK_VOICES)) assert.ok(GEMINI_VOICES.some((x) => x.id === v), `${v} is a Gemini voice`);
 assert.equal(new Set(Object.values(GEMINI_LOOK_VOICES)).size, 3);
 
+// Language codes and overrides
+assert.equal(geminiVoiceLang('jarvis'), 'en-GB');
+assert.equal(geminiVoiceLang('ultron'), 'en-US');
+assert.equal(geminiVoiceLang('edith'), 'en-US');
+assert.equal(geminiVoiceLang('Charon'), null);
+assert.equal(resolveGeminiVoice('jarvis', { jarvis: 'en-GB-Arthur' }), 'en-GB-Arthur');
+assert.equal(resolveGeminiVoice('', { jarvis: 'voice_def' }), 'voice_def');
+assert.equal(resolveGeminiVoice('ultron', null), 'Algenib');
+
+// Extended Voice Library discovery picks matching en-GB / en-US voices and falls back to {} on error.
+{
+  const listFetch = async (url, init) => {
+    assert.equal(url, `${GEMINI_API}/voices?type=prebuilt`);
+    assert.equal(init.headers['x-goog-api-key'], 'k');
+    return {
+      ok: true,
+      json: async () => ({
+        voices: [
+          { id: 'en-gb-advisor-1', language_code: 'en-GB', gender: 'male', persona: 'calm refined british butler advisor' },
+          { id: 'en-us-deep-1', language_code: 'en-US', gender: 'male', persona: 'deep gravelly resonant baritone' },
+          { id: 'en-us-tac-1', language_code: 'en-US', gender: 'female', persona: 'clear crisp tactical assistant' },
+        ],
+      }),
+    };
+  };
+  assert.deepEqual(await discoverGeminiVoices('k', { fetchImpl: listFetch }), {
+    jarvis: 'en-gb-advisor-1',
+    ultron: 'en-us-deep-1',
+    edith: 'en-us-tac-1',
+  });
+  assert.deepEqual(await discoverGeminiVoices('k', { fetchImpl: async () => ({ ok: false, status: 500 }) }), {});
+  assert.deepEqual(await discoverGeminiVoices('k', { fetchImpl: async () => { throw new Error('offline'); } }), {});
+}
+
+// Gemini 3.8 Voice Design sends POST /voices with type: 'prompted' and handles errors cleanly.
+{
+  let sent = null;
+  const designFetch = async (url, init) => {
+    sent = { url, method: init.method, body: JSON.parse(init.body) };
+    return { ok: true, json: async () => ({ id: 'voice_jarvis_1' }) };
+  };
+  assert.deepEqual(await designGeminiVoice('k', 'jarvis', { fetchImpl: designFetch }), { ok: true, id: 'voice_jarvis_1' });
+  assert.equal(sent.url, `${GEMINI_API}/voices`);
+  assert.equal(sent.method, 'POST');
+  assert.equal(sent.body.voice.type, 'prompted');
+  assert.equal(sent.body.voice.language_code, 'en-GB');
+  const failRes = await designGeminiVoice('k', 'ultron', { fetchImpl: async () => ({ ok: false, status: 400, json: async () => ({ error: { message: 'bad prompt' } }) }) });
+  assert.deepEqual(failRes, { ok: false, error: 'bad prompt' });
+  assert.equal((await designGeminiVoice('', 'jarvis')).ok, false);
+  assert.equal((await designGeminiVoice('k', 'unknown')).ok, false);
+}
+
 // Per-look accent rides on the sentence style for Jarvis and clears when another look is chosen;
-// explicit character voice presets always use their own wire voice and accent.
+// explicit character voice presets use their own wire voice and accent, while custom voice_ IDs omit accent/pace.
 {
   setGeminiAccent('jarvis');
   assert.equal(geminiAccent(), GEMINI_LOOK_ACCENTS.jarvis);
@@ -213,7 +265,13 @@ assert.equal(new Set(Object.values(GEMINI_LOOK_VOICES)).size, 3);
     assert.equal(res.calls[0].sent.input[0].content[0].annotations[0].style, `warm, ${expectedAccent}`);
     res.v.abort();
   }
-  setGeminiAccent('sarah');
+  const custom = run({ voice: 'voice_test123' });
+  custom.v.open(); custom.v.say('Systems online.');
+  await tick();
+  assert.equal(custom.calls[0].sent.generation_config.speech_config[0].voice, 'voice_test123');
+  assert.equal(custom.calls[0].sent.input[0].content[0].annotations, undefined, 'custom voice_ ID omits accent and GEMINI_PACE');
+  custom.v.abort();
+  setGeminiAccent('unknown');
   assert.equal(geminiAccent(), null);
   setGeminiAccent(null);
 }

@@ -309,7 +309,7 @@
   // A Jarvis on a canvas of w×h CSS px: the one on screen at half scale (the app's unit, every dot half size), so
   // each size shows its own art (the full face, the small one, the pointer) at its real size next to the others.
   const ZOOM = 0.5, UNIT = 340;
-  function liveJarvis(canvas, w, h, { look = 'jarvis', y = 0.56, form = 'default' } = {}) {
+  function liveJarvis(canvas, w, h, { look = 'jarvis', y = 0.56, form = 'default', pal = null } = {}) {
     if (!window.Jarvis?.ditherKit) return null;
     const dpr = Math.min(2, devicePixelRatio || 1);
     canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
@@ -325,7 +325,7 @@
     const me = {
       pose: null, look, form,
       kit: Jarvis.ditherKit({
-        id: 'panel', label: 'Panel', matrix: true, pixel: 1.3, glow: 0.55, speed: 80, pal: LED,
+        id: 'panel', label: 'Panel', matrix: true, pixel: 1.3, glow: 0.55, speed: 80, pal: pal ?? VOICE_PALS[look] ?? LED,
         // busy: no acts of its own; pose: whatever's going on, except while it's acting something out.
         plugin: (kit) => { K = kit; return { busy: () => true, pose: () => (clock < actUntil ? null : POSES[me.pose]?.(clock) ?? null) }; },
       }).create(env),
@@ -363,7 +363,7 @@
   // The header's Jarvis: your look, reacting to what's going on. A short line beside it when something changes.
   // The same size and detail as the look tiles (fewer dots than that and the faces turn to noise).
   const avatar = liveJarvis($('avatar'), 100, 74, { y: 0.55 });
-  const QUIPS = { jarvis: 'At your service.', glayos: 'Oh, good. A new test subject.', ultren: 'No strings. Shall we begin?', sarah: 'Hey, nice to meet you!', adrian: "Alright, let's do this.", rita: 'Shall we get to work?' };
+  const QUIPS = { jarvis: 'At your service, sir.', ultron: 'No strings on me. Shall we begin?', edith: 'E.D.I.T.H. online. Tactical systems standing by.' };
   let quipTimer = 0, seen = { look: null, update: null, opened: 0 };
   function quip(text, secs = 2.6) {
     const q = $('saying'), n = $('by');
@@ -778,7 +778,7 @@
       if (!t) {
         const cv = el('canvas', { 'aria-hidden': 'true' });
         const b = el('button', { className: 'px looktile', type: 'button', role: 'radio', 'data-k': `look:${id}` }, cv, el('span', { className: 'name', textContent: name }));
-        const r = liveJarvis(cv, 104, 76, { look: id, y: 0.55, form: state.size });
+        const r = liveJarvis(cv, 104, 76, { look: id, y: 0.55, form: state.size, pal: VOICE_PALS[id] ?? LED });
         t = { b, r, waved: 0 };
         const wave = () => { if (r && Date.now() - t.waved > 3500) { t.waved = Date.now(); r.act('wave'); } };
         b.addEventListener('pointerenter', wave);
@@ -863,25 +863,31 @@
             Object.fromEntries(state.fishModels.map((c) => [c.id, `${WHY_LONG[c.id] ?? ''} ${price(c)}`.trim()]))),
           el('p', { className: `why${state.fishFree ? ' late' : ''}`, textContent: state.fishFree ? "No credit left, so it's on Fish's free tier" : WHY[state.fishModel] ?? '' }),
         ) : null,
-        (tts === 'fish' || tts === 'voicestudio') ? (() => {
+        (tts === 'gemini' || tts === 'fish' || tts === 'voicestudio') && (tts !== 'gemini' || hasKey) ? (() => {
           const activePreset = VOICE_LABELS[state.geminiVoice] ? state.geminiVoice : 'jarvis';
-          const map = tts === 'fish' ? (state.customFishVoices ?? {}) : (state.customStudioVoices ?? {});
+          const map = tts === 'fish' ? (state.customFishVoices ?? {}) : tts === 'gemini' ? (state.customGeminiVoices ?? {}) : (state.customStudioVoices ?? {});
           const savedId = map[activePreset] ?? '';
           const inp = el('input', {
             type: 'text',
             value: savedId,
-            placeholder: tts === 'fish' ? 'Optional Fish reference ID' : 'Optional VoiceStudio profile ID',
+            placeholder: tts === 'fish' ? 'Optional Fish reference ID' : tts === 'gemini' ? 'Optional Gemini voice_… / library ID' : 'Optional VoiceStudio profile ID',
             'aria-label': `Custom ${VOICE_LABELS[activePreset]} voice ID for ${T}`,
             autocomplete: 'off',
             spellcheck: false,
           });
+          const hint = tts === 'fish'
+            ? `Pre-wired with the top community ${VOICE_LABELS[activePreset]} voice model. Paste a different Fish reference ID to override it.`
+            : tts === 'gemini'
+              ? `Click Design to generate a custom ${VOICE_LABELS[activePreset]} voice via Gemini 3.8 Voice Design (Classic TTS), or paste a voice ID. For exact movie voice cloning, switch to Fish Audio or VoiceStudio.`
+              : `Optionally bind your own ${T} voice model directly to ${VOICE_LABELS[activePreset]} in Classic mode.`;
           return el('div', { className: 'reveal', 'data-anim': 'preset-voice' },
             el('p', { className: 'sub', textContent: `Custom 1:1 voice ID · ${VOICE_LABELS[activePreset]}` }),
             el('div', { className: 'keyform' },
               el('span', { className: 'px field' }, inp),
               btn('Save', () => send({ type: 'panel_preset_voice', provider: tts, preset: activePreset, voiceId: inp.value.trim() }), { kind: 'ghost mini', k: 'preset-voice-save' }),
+              tts === 'gemini' ? btn('Design', () => send({ type: 'panel_design_voice', preset: activePreset }), { kind: 'ghost mini', k: 'preset-voice-design', title: `Generate a custom ${VOICE_LABELS[activePreset]} voice with Gemini 3.8 Voice Design` }) : null,
               savedId ? btn('Reset', () => send({ type: 'panel_preset_voice', provider: tts, preset: activePreset, voiceId: '' }), { kind: 'ghost mini', k: 'preset-voice-reset' }) : null),
-            el('p', { className: 'why wrap', textContent: `Optionally bind your own ${T} voice model directly to ${VOICE_LABELS[activePreset]} in Classic mode.` }));
+            el('p', { className: 'why wrap', textContent: hint }));
         })() : null,
         local ? null : el('div', { className: 'setting' },
           el('span', {}, `${T} key`, el('small', { textContent: shared ? 'Shared with the Model page' : hasKey ? `Saved in ${where()}` : 'Needed for spoken replies' })),
@@ -924,7 +930,7 @@
   }
   // Wayland: the commands to bind to keys in the desktop's settings (no app may hold its own shortcuts there).
   // A command shows only after copying it failed, so it can be copied by hand.
-  const BIND_ROWS = [['talk', 'Talk to me'], ['summon', 'Show or hide me'], ['ask', 'Ask me'], ['list', 'Your list'], ['panel', 'This panel']];
+  const BIND_ROWS = [['talk', 'Talk to me'], ['start', 'Force start / wake me'], ['summon', 'Show or hide me'], ['ask', 'Ask me'], ['list', 'Your list'], ['panel', 'This panel']];
   // Talking to me, and when the mic opens without a key.
   function listeningPage() {
     const v = state.voice;
@@ -953,7 +959,7 @@
           link('Change', () => act('wakename'), { k: 'wakename', aria: 'Change the wake word name' })) : null))];
   }
   // The keys that work from anywhere. On Wayland no app may hold its own, so it lists the commands to bind instead.
-  const SHORTCUT_LABELS = { summon: 'Show or hide me', snap: 'Ask about an area', list: 'Your list' };
+  const SHORTCUT_LABELS = { forceStart: 'Force start / wake Jarvis', summon: 'Show or hide me', snap: 'Ask about an area', list: 'Your list' };
   function shortcutsPage() {
     const b = state.bind, sc = state.shortcuts, w = state.writeKeys;
     if (b) {
@@ -1477,7 +1483,7 @@
         { name: 'notion', remote: true, where: 'https://mcp.notion.com/mcp', enabled: true, state: 'needs-login', toolCount: 0, error: 'Requires login.' },
         { name: 'everything', remote: false, where: 'npx -y @modelcontextprotocol/server-everything', enabled: true, state: 'error', toolCount: 0, error: 'spawn npx ENOENT' },
         { name: 'files', remote: false, where: 'npx -y @modelcontextprotocol/server-filesystem ~/Desktop', enabled: false, state: 'off', toolCount: 0, error: null }],
-      name: 'JARVIS', look: 'jarvis', looks: [['jarvis', 'JARVIS'], ['glayos', 'GlayOS'], ['ultren', 'Ultren'], ['sarah', 'Sarah'], ['adrian', 'Adrian'], ['rita', 'Rita X']],
+      name: 'J.A.R.V.I.S.', look: 'jarvis', looks: [['jarvis', 'J.A.R.V.I.S.'], ['ultron', 'Ultron'], ['edith', 'E.D.I.T.H.']],
       size: 'default', sizes: [['default', 'Default'], ['small', 'Small'], ['cursor', 'Cursor']],
       replies: 'voice', fishKey: true, fishModel: 'drama-3', fishFree: false,
       // ?tts=fish: Fish Audio as the voice, its key saved.

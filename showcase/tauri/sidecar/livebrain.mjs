@@ -13,13 +13,14 @@ import { unknownToolMessage } from '@kenkaiiii/gg-agent';
 import { createLive, val } from './live.mjs';
 import { createLiveDuplex, liveInteractionTools } from './liveduplex.mjs';
 import { liveThinkingOf } from './voicemode.mjs';
+import { geminiVoiceLang } from './gemini.mjs';
 import { SLOW_TOOLS } from './tools.mjs';
 
 export const LIVE_GUIDANCE = `You're in a live voice call: everything you say is heard out loud, the moment you say it, and they can cut in any time. Talk like on the phone: one to three short sentences, plain words, contractions. No markdown, lists, emoji, links, code, file paths, bracketed cues or tags like [happy]: they'd be read aloud. Name the site, file or app instead. Before anything slow (the web, a page, the screen, an app, a command), say a short beat like "On it, one sec." and keep talking with them while it runs. When a result comes back, tell them briefly. Never say you don't know something about them before looking it up with your tools (their second brain, if they have one). Reply in the language they're speaking and keep that one language for the whole call: never switch because a bit of audio was unclear or sounded foreign, only when they clearly switch themselves. If you're not sure, use English.`;
 
 const VISION_GUIDANCE = `\nLive screen vision is active: you receive a continuous 1 FPS view of their desktop. Act directly with act_in_app or answer what you see without calling take_screenshot first unless tiny text requires a higher-resolution crop.`;
 const DUPLEX_GUIDANCE = `\nFull-duplex mode is active: start clear actions right away even before the user finishes speaking, keep spoken acknowledgements ultra-brief (a few words), and adapt instantly if they redirect you mid-task.`;
-const SKYDIVE_GUIDANCE = `\nSpeed mode is active: for desktop, system, media, scroll, shortcut, or open commands, call the tool IMMEDIATELY with ZERO pre-tool spoken filler (do NOT say "On it" or "One sec" first), then confirm in 1 to 4 words. Only speak a short beat before genuinely slow web searches, shell commands, or background agents.`;
+const SKYDIVE_GUIDANCE = `\nSpeed mode is active: for desktop, system, media, scroll, shortcut, or open commands, call the tool IMMEDIATELY with ZERO pre-tool spoken filler (do NOT say "On it" or "One sec" first), then confirm in 1 to 4 words. Never call open or start_app twice for the same app, and never take a screenshot just to confirm an app opened. Only speak a short beat before genuinely slow web searches, shell commands, or background agents.`;
 
 const compactDesc = (desc) => {
   const s = String(desc ?? '');
@@ -90,6 +91,10 @@ export function createLiveBrain({
       })
     : createLive({
         ...liveOpts,
+        voiceLang: () => {
+          const sl = val(speechLang);
+          return (!sl || sl === 'auto' || /^en\b/i.test(sl)) ? geminiVoiceLang(liveOpts.voice) : null;
+        },
         thinkingLevel: liveThinkingOf({ liveThinking: thinkingLevel }, false),
         systemInstruction: buildSystem,
         tools: () => liveDeclarations(val(tools), liveSlow, { compact: !!fastActions }),

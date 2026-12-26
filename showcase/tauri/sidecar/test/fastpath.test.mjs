@@ -169,12 +169,41 @@ for (const bad of [
   assert.equal(matchFastIntent('start application spotify', { platform: 'win32' })?.target, 'Spotify');
   assert.equal(matchFastIntent('launch app cursor', { platform: 'win32' })?.target, 'Cursor');
   assert.equal(matchFastIntent('run vs code', { platform: 'win32' })?.target, 'code');
-  const fp = createFastPath({ platform: 'win32', allowActions: () => true, execute: async () => true });
+  let t = 5000;
+  const fp = createFastPath({ platform: 'win32', allowActions: () => true, now: () => t, execute: async () => true });
   fp.newTurn();
   assert.equal(fp.feedPartial('start spotify'), true);
   await new Promise((r) => setTimeout(r, 5));
   assert.equal(fp.consumeToolCall('system_control', { action: 'start_app', app: 'Spotify' })?.key, 'open:spotify');
+
+  // "open brave browser" canonicalizes to open:brave, dedupes both open and start_app across newTurn() within 15 s, then expires.
+  fp.newTurn();
+  const braveIntent = matchFastIntent('open brave browser', { platform: 'win32' });
+  assert.equal(braveIntent?.key, 'open:brave');
+  assert.equal(fp.feedPartial('open brave browser'), true);
+  await new Promise((r) => setTimeout(r, 5));
+  fp.newTurn();
+  assert.equal(fp.consumeToolCall('open', { target: 'Brave Browser' })?.key, 'open:brave');
+  fp.newTurn();
+  t += 14_000;
+  assert.equal(fp.consumeToolCall('system_control', { action: 'start_app', app: 'Brave Browser' })?.key, 'open:brave');
+  t += 2_000;
+  assert.equal(fp.consumeToolCall('open', { target: 'Brave Browser' }), null, 'expired after 15 s');
   fp.clear();
+}
+
+{ // Broadened brightness/volume phrasings and instant quit positives/negatives
+  assert.deepEqual(matchFastIntent('increase brightness', { platform: 'win32' })?.args, { action: 'brightness_up' });
+  assert.deepEqual(matchFastIntent('turn brightness down', { platform: 'win32' })?.args, { action: 'brightness_down' });
+  assert.deepEqual(matchFastIntent('brightness 80', { platform: 'win32' })?.args, { action: 'brightness_set', level: 80 });
+  assert.deepEqual(matchFastIntent('turn the volume up', { platform: 'win32' })?.args, { action: 'volume_up' });
+
+  for (const q of ['quit', 'quit jarvis', 'exit', 'shut down ultron', 'goodbye edith']) {
+    assert.equal(matchFastIntent(q, { platform: 'win32' })?.kind, 'quit_jarvis', `should quit: ${q}`);
+  }
+  for (const bad of ['quit chrome', 'shut down the computer', "don't quit", 'should I quit?']) {
+    assert.equal(matchFastIntent(bad, { platform: 'win32' }), null, `should not quit: ${bad}`);
+  }
 }
 
 console.log('fastpath tests: passed');

@@ -141,3 +141,113 @@ pub(crate) fn update(app: &AppHandle, install: bool) {
 async fn tokio_sleep(d: Duration) {
     let _ = tauri::async_runtime::spawn_blocking(move || thread::sleep(d)).await;
 }
+
+/// Converts a Tauri/global-hotkey accelerator ("Control+Alt+KeyJ") to a WScript.Shell Shortcut Hotkey ("CTRL+ALT+J").
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn win_shortcut_hotkey(accel: &str) -> Option<String> {
+    let mut mods: Vec<&'static str> = Vec::new();
+    let mut key: Option<String> = None;
+    for raw in accel.split('+') {
+        let part = raw.trim();
+        match part {
+            "Control" | "Ctrl" => {
+                if !mods.contains(&"CTRL") { mods.push("CTRL"); }
+            }
+            "Alt" => {
+                if !mods.contains(&"ALT") { mods.push("ALT"); }
+            }
+            "Shift" => {
+                if !mods.contains(&"SHIFT") { mods.push("SHIFT"); }
+            }
+            "Command" | "Super" => return None,
+            _ if key.is_none() => {
+                if let Some(ch) = part.strip_prefix("Key").filter(|s| s.len() == 1 && s.bytes().all(|b| b.is_ascii_alphabetic())) {
+                    key = Some(ch.to_ascii_uppercase());
+                } else if let Some(d) = part.strip_prefix("Digit").filter(|s| s.len() == 1 && s.bytes().all(|b| b.is_ascii_digit())) {
+                    key = Some(d.to_owned());
+                } else if part.len() == 1 && part.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                    key = Some(part.to_ascii_uppercase());
+                } else if let Some(n) = part.strip_prefix('F').and_then(|s| s.parse::<u8>().ok()).filter(|n| (1..=12).contains(n)) {
+                    key = Some(format!("F{n}"));
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    let key = key?;
+    if mods.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(4);
+    for m in ["CTRL", "ALT", "SHIFT"] {
+        if mods.contains(&m) { out.push(m); }
+    }
+    out.push(key.as_str());
+    Some(out.join("+"))
+}
+
+/// On Windows installed builds, keeps `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Jarvis.lnk`
+/// wired with `--start` and the force-start hotkey so Windows Explorer can launch Jarvis even when fully closed.
+pub(crate) fn sync_start_shortcut(accel: &str) {
+    #[cfg(windows)]
+    {
+        let exe = match std::env::current_exe() {
+            Ok(p) => p,
+            Err(_) => return,
+        };
+        let exe_s = exe.to_string_lossy().replace('\\', "/");
+        let installed = !exe_s.contains("/target/") && !exe_s.starts_with("/Volumes/") && !exe_s.contains("/AppTranslocation/") && !exe_s.starts_with("/tmp/");
+        if !installed {
+            return;
+        }
+        let hotkey = win_shortcut_hotkey(accel).unwrap_or_default();
+        let exe_win = exe.to_string_lossy().into_owned();
+        let work_dir = exe.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        thread::spawn(move || {
+            use std::os::windows::process::CommandExt;
+            let script = r#"
+$ErrorActionPreference = 'Stop'
+$lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Jarvis.lnk'
+$dir = Split-Path -Parent $lnk
+if (!(Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+$ws = New-Object -ComObject WScript.Shell
+$sc = $ws.CreateShortcut($lnk)
+$sc.TargetPath = $env:JARVIS_EXE
+$sc.Arguments = '--start'
+if ($env:JARVIS_WORKDIR) { $sc.WorkingDirectory = $env:JARVIS_WORKDIR }
+if ($env:JARVIS_HOTKEY) { $sc.Hotkey = $env:JARVIS_HOTKEY }
+$sc.Save()
+"#;
+            let _ = Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
+                .env("JARVIS_EXE", exe_win)
+                .env("JARVIS_WORKDIR", work_dir)
+                .env("JARVIS_HOTKEY", hotkey)
+                .creation_flags(0x0800_0000)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = accel;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::win_shortcut_hotkey;
+
+    #[test]
+    fn converts_accelerators_to_windows_shortcut_hotkeys() {
+        assert_eq!(win_shortcut_hotkey("Control+Alt+KeyJ").as_deref(), Some("CTRL+ALT+J"));
+        assert_eq!(win_shortcut_hotkey("Alt+Control+Shift+Digit5").as_deref(), Some("CTRL+ALT+SHIFT+5"));
+        assert_eq!(win_shortcut_hotkey("Control+Shift+F9").as_deref(), Some("CTRL+SHIFT+F9"));
+        assert_eq!(win_shortcut_hotkey("KeyJ"), None);
+        assert_eq!(win_shortcut_hotkey("Command+Alt+KeyJ"), None);
+        assert_eq!(win_shortcut_hotkey("Control+Alt+Space"), None);
+    }
+}

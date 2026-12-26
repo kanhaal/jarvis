@@ -3,52 +3,91 @@
 import { SAFE, checkFastPathAction } from './safety.mjs';
 
 export const FAST_OPEN_APPS = {
-  chrome: { darwin: 'Google Chrome', win32: 'chrome', linux: 'google-chrome', label: 'Chrome' },
-  edge: { darwin: 'Microsoft Edge', win32: 'msedge', linux: 'microsoft-edge', label: 'Edge' },
-  firefox: { darwin: 'Firefox', win32: 'firefox', linux: 'firefox', label: 'Firefox' },
-  brave: { darwin: 'Brave Browser', win32: 'brave', linux: 'brave-browser', label: 'Brave' },
-  browser: { darwin: 'Safari', win32: 'msedge', linux: 'xdg-open', label: 'Browser' },
-  spotify: { darwin: 'Spotify', win32: 'Spotify', linux: 'spotify', label: 'Spotify' },
-  calculator: { darwin: 'Calculator', win32: 'calc', linux: 'gnome-calculator', label: 'Calculator' },
-  calc: { darwin: 'Calculator', win32: 'calc', linux: 'gnome-calculator', label: 'Calculator' },
-  notepad: { darwin: 'Notes', win32: 'notepad', linux: 'gedit', label: 'Notepad' },
-  notes: { darwin: 'Notes', win32: 'notepad', linux: 'gnome-text-editor', label: 'Notes' },
-  vscode: { darwin: 'Visual Studio Code', win32: 'code', linux: 'code', label: 'VS Code' },
-  'vs code': { darwin: 'Visual Studio Code', win32: 'code', linux: 'code', label: 'VS Code' },
-  code: { darwin: 'Visual Studio Code', win32: 'code', linux: 'code', label: 'VS Code' },
-  files: { darwin: 'Finder', win32: 'explorer', linux: 'nautilus', label: 'Files' },
-  explorer: { darwin: 'Finder', win32: 'explorer', linux: 'nautilus', label: 'Explorer' },
-  finder: { darwin: 'Finder', win32: 'explorer', linux: 'nautilus', label: 'Finder' },
-  calendar: { darwin: 'Calendar', win32: 'outlookcal', linux: 'gnome-calendar', label: 'Calendar' },
-  mail: { darwin: 'Mail', win32: 'outlookmail', linux: 'thunderbird', label: 'Mail' },
-  slack: { darwin: 'Slack', win32: 'Slack', linux: 'slack', label: 'Slack' },
-  discord: { darwin: 'Discord', win32: 'Discord', linux: 'discord', label: 'Discord' },
-  whatsapp: { darwin: 'WhatsApp', win32: 'WhatsApp', linux: 'whatsapp', label: 'WhatsApp' },
-  telegram: { darwin: 'Telegram', win32: 'Telegram', linux: 'telegram-desktop', label: 'Telegram' },
-  teams: { darwin: 'Microsoft Teams', win32: 'Teams', linux: 'teams', label: 'Teams' },
-  zoom: { darwin: 'zoom.us', win32: 'Zoom', linux: 'zoom', label: 'Zoom' },
-  vlc: { darwin: 'VLC', win32: 'vlc', linux: 'vlc', label: 'VLC' },
-  notion: { darwin: 'Notion', win32: 'Notion', linux: 'notion', label: 'Notion' },
-  figma: { darwin: 'Figma', win32: 'Figma', linux: 'figma', label: 'Figma' },
-  obsidian: { darwin: 'Obsidian', win32: 'Obsidian', linux: 'obsidian', label: 'Obsidian' },
-  steam: { darwin: 'Steam', win32: 'steam', linux: 'steam', label: 'Steam' },
-  word: { darwin: 'Microsoft Word', win32: 'winword', linux: 'libreoffice-writer', label: 'Word' },
-  excel: { darwin: 'Microsoft Excel', win32: 'excel', linux: 'libreoffice-calc', label: 'Excel' },
-  powerpoint: { darwin: 'Microsoft PowerPoint', win32: 'powerpnt', linux: 'libreoffice-impress', label: 'PowerPoint' },
-  settings: { darwin: 'System Settings', win32: 'ms-settings:', linux: 'gnome-control-center', label: 'Settings' },
-  paint: { darwin: 'Preview', win32: 'mspaint', linux: 'gimp', label: 'Paint' },
-  postman: { darwin: 'Postman', win32: 'Postman', linux: 'postman', label: 'Postman' },
-  cursor: { darwin: 'Cursor', win32: 'Cursor', linux: 'cursor', label: 'Cursor' },
-  obs: { darwin: 'OBS', win32: 'obs64', linux: 'obs', label: 'OBS' },
-  blender: { darwin: 'Blender', win32: 'blender', linux: 'blender', label: 'Blender' },
-  photoshop: { darwin: 'Adobe Photoshop', win32: 'Photoshop', linux: 'gimp', label: 'Photoshop' },
-  outlook: { darwin: 'Microsoft Outlook', win32: 'outlook', linux: 'thunderbird', label: 'Outlook' },
-  docker: { darwin: 'Docker', win32: 'Docker Desktop', linux: 'docker-desktop', label: 'Docker Desktop' },
-  'github desktop': { darwin: 'GitHub Desktop', win32: 'GitHubDesktop', linux: 'github-desktop', label: 'GitHub Desktop' },
-  audacity: { darwin: 'Audacity', win32: 'audacity', linux: 'audacity', label: 'Audacity' },
-  gimp: { darwin: 'GIMP', win32: 'gimp', linux: 'gimp', label: 'GIMP' },
-  'epic games': { darwin: 'Epic Games Launcher', win32: 'EpicGamesLauncher', linux: 'heroic', label: 'Epic Games' },
+  chrome: { canon: 'chrome', darwin: 'Google Chrome', win32: 'chrome', linux: 'google-chrome', label: 'Chrome' },
+  'google chrome': { canon: 'chrome', darwin: 'Google Chrome', win32: 'chrome', linux: 'google-chrome', label: 'Chrome' },
+  edge: { canon: 'edge', darwin: 'Microsoft Edge', win32: 'msedge', linux: 'microsoft-edge', label: 'Edge' },
+  'microsoft edge': { canon: 'edge', darwin: 'Microsoft Edge', win32: 'msedge', linux: 'microsoft-edge', label: 'Edge' },
+  firefox: { canon: 'firefox', darwin: 'Firefox', win32: 'firefox', linux: 'firefox', label: 'Firefox' },
+  'mozilla firefox': { canon: 'firefox', darwin: 'Firefox', win32: 'firefox', linux: 'firefox', label: 'Firefox' },
+  brave: { canon: 'brave', darwin: 'Brave Browser', win32: 'brave', linux: 'brave-browser', label: 'Brave' },
+  'brave browser': { canon: 'brave', darwin: 'Brave Browser', win32: 'brave', linux: 'brave-browser', label: 'Brave' },
+  browser: { canon: 'browser', darwin: 'Safari', win32: 'msedge', linux: 'xdg-open', label: 'Browser' },
+  spotify: { canon: 'spotify', darwin: 'Spotify', win32: 'Spotify', linux: 'spotify', label: 'Spotify' },
+  calculator: { canon: 'calculator', darwin: 'Calculator', win32: 'calc', linux: 'gnome-calculator', label: 'Calculator' },
+  calc: { canon: 'calculator', darwin: 'Calculator', win32: 'calc', linux: 'gnome-calculator', label: 'Calculator' },
+  notepad: { canon: 'notepad', darwin: 'Notes', win32: 'notepad', linux: 'gedit', label: 'Notepad' },
+  notes: { canon: 'notes', darwin: 'Notes', win32: 'notepad', linux: 'gnome-text-editor', label: 'Notes' },
+  vscode: { canon: 'vscode', darwin: 'Visual Studio Code', win32: 'code', linux: 'code', label: 'VS Code' },
+  'vs code': { canon: 'vscode', darwin: 'Visual Studio Code', win32: 'code', linux: 'code', label: 'VS Code' },
+  'visual studio code': { canon: 'vscode', darwin: 'Visual Studio Code', win32: 'code', linux: 'code', label: 'VS Code' },
+  code: { canon: 'vscode', darwin: 'Visual Studio Code', win32: 'code', linux: 'code', label: 'VS Code' },
+  files: { canon: 'files', darwin: 'Finder', win32: 'explorer', linux: 'nautilus', label: 'Files' },
+  explorer: { canon: 'files', darwin: 'Finder', win32: 'explorer', linux: 'nautilus', label: 'Explorer' },
+  'file explorer': { canon: 'files', darwin: 'Finder', win32: 'explorer', linux: 'nautilus', label: 'File Explorer' },
+  'windows explorer': { canon: 'files', darwin: 'Finder', win32: 'explorer', linux: 'nautilus', label: 'File Explorer' },
+  finder: { canon: 'files', darwin: 'Finder', win32: 'explorer', linux: 'nautilus', label: 'Finder' },
+  calendar: { canon: 'calendar', darwin: 'Calendar', win32: 'outlookcal', linux: 'gnome-calendar', label: 'Calendar' },
+  mail: { canon: 'mail', darwin: 'Mail', win32: 'outlookmail', linux: 'thunderbird', label: 'Mail' },
+  slack: { canon: 'slack', darwin: 'Slack', win32: 'Slack', linux: 'slack', label: 'Slack' },
+  discord: { canon: 'discord', darwin: 'Discord', win32: 'Discord', linux: 'discord', label: 'Discord' },
+  whatsapp: { canon: 'whatsapp', darwin: 'WhatsApp', win32: 'WhatsApp', linux: 'whatsapp', label: 'WhatsApp' },
+  telegram: { canon: 'telegram', darwin: 'Telegram', win32: 'Telegram', linux: 'telegram-desktop', label: 'Telegram' },
+  teams: { canon: 'teams', darwin: 'Microsoft Teams', win32: 'Teams', linux: 'teams', label: 'Teams' },
+  'microsoft teams': { canon: 'teams', darwin: 'Microsoft Teams', win32: 'Teams', linux: 'teams', label: 'Teams' },
+  zoom: { canon: 'zoom', darwin: 'zoom.us', win32: 'Zoom', linux: 'zoom', label: 'Zoom' },
+  vlc: { canon: 'vlc', darwin: 'VLC', win32: 'vlc', linux: 'vlc', label: 'VLC' },
+  'vlc media player': { canon: 'vlc', darwin: 'VLC', win32: 'vlc', linux: 'vlc', label: 'VLC' },
+  notion: { canon: 'notion', darwin: 'Notion', win32: 'Notion', linux: 'notion', label: 'Notion' },
+  figma: { canon: 'figma', darwin: 'Figma', win32: 'Figma', linux: 'figma', label: 'Figma' },
+  obsidian: { canon: 'obsidian', darwin: 'Obsidian', win32: 'Obsidian', linux: 'obsidian', label: 'Obsidian' },
+  steam: { canon: 'steam', darwin: 'Steam', win32: 'steam', linux: 'steam', label: 'Steam' },
+  word: { canon: 'word', darwin: 'Microsoft Word', win32: 'winword', linux: 'libreoffice-writer', label: 'Word' },
+  'microsoft word': { canon: 'word', darwin: 'Microsoft Word', win32: 'winword', linux: 'libreoffice-writer', label: 'Word' },
+  excel: { canon: 'excel', darwin: 'Microsoft Excel', win32: 'excel', linux: 'libreoffice-calc', label: 'Excel' },
+  'microsoft excel': { canon: 'excel', darwin: 'Microsoft Excel', win32: 'excel', linux: 'libreoffice-calc', label: 'Excel' },
+  powerpoint: { canon: 'powerpoint', darwin: 'Microsoft PowerPoint', win32: 'powerpnt', linux: 'libreoffice-impress', label: 'PowerPoint' },
+  'microsoft powerpoint': { canon: 'powerpoint', darwin: 'Microsoft PowerPoint', win32: 'powerpnt', linux: 'libreoffice-impress', label: 'PowerPoint' },
+  settings: { canon: 'settings', darwin: 'System Settings', win32: 'ms-settings:', linux: 'gnome-control-center', label: 'Settings' },
+  paint: { canon: 'paint', darwin: 'Preview', win32: 'mspaint', linux: 'gimp', label: 'Paint' },
+  postman: { canon: 'postman', darwin: 'Postman', win32: 'Postman', linux: 'postman', label: 'Postman' },
+  cursor: { canon: 'cursor', darwin: 'Cursor', win32: 'Cursor', linux: 'cursor', label: 'Cursor' },
+  obs: { canon: 'obs', darwin: 'OBS', win32: 'obs64', linux: 'obs', label: 'OBS' },
+  blender: { canon: 'blender', darwin: 'Blender', win32: 'blender', linux: 'blender', label: 'Blender' },
+  photoshop: { canon: 'photoshop', darwin: 'Adobe Photoshop', win32: 'Photoshop', linux: 'gimp', label: 'Photoshop' },
+  'adobe photoshop': { canon: 'photoshop', darwin: 'Adobe Photoshop', win32: 'Photoshop', linux: 'gimp', label: 'Photoshop' },
+  outlook: { canon: 'outlook', darwin: 'Microsoft Outlook', win32: 'outlook', linux: 'thunderbird', label: 'Outlook' },
+  'microsoft outlook': { canon: 'outlook', darwin: 'Microsoft Outlook', win32: 'outlook', linux: 'thunderbird', label: 'Outlook' },
+  docker: { canon: 'docker', darwin: 'Docker', win32: 'Docker Desktop', linux: 'docker-desktop', label: 'Docker Desktop' },
+  'docker desktop': { canon: 'docker', darwin: 'Docker', win32: 'Docker Desktop', linux: 'docker-desktop', label: 'Docker Desktop' },
+  'github desktop': { canon: 'github desktop', darwin: 'GitHub Desktop', win32: 'GitHubDesktop', linux: 'github-desktop', label: 'GitHub Desktop' },
+  audacity: { canon: 'audacity', darwin: 'Audacity', win32: 'audacity', linux: 'audacity', label: 'Audacity' },
+  gimp: { canon: 'gimp', darwin: 'GIMP', win32: 'gimp', linux: 'gimp', label: 'GIMP' },
+  'epic games': { canon: 'epic games', darwin: 'Epic Games Launcher', win32: 'EpicGamesLauncher', linux: 'heroic', label: 'Epic Games' },
+  'epic games launcher': { canon: 'epic games', darwin: 'Epic Games Launcher', win32: 'EpicGamesLauncher', linux: 'heroic', label: 'Epic Games' },
+  'task manager': { canon: 'task manager', darwin: 'Activity Monitor', win32: 'taskmgr', linux: 'gnome-system-monitor', label: 'Task Manager' },
 };
+
+const APP_WIRE_TO_CANON = new Map();
+for (const [alias, spec] of Object.entries(FAST_OPEN_APPS)) {
+  const c = spec.canon ?? alias;
+  APP_WIRE_TO_CANON.set(alias, c);
+  for (const k of ['darwin', 'win32', 'linux', 'label']) {
+    const v = String(spec[k] ?? '').trim().toLowerCase();
+    if (v && v !== 'xdg-open') APP_WIRE_TO_CANON.set(v, c);
+  }
+}
+APP_WIRE_TO_CANON.set('msedge', 'edge');
+APP_WIRE_TO_CANON.set('winword', 'word');
+APP_WIRE_TO_CANON.set('powerpnt', 'powerpoint');
+APP_WIRE_TO_CANON.set('obs64', 'obs');
+APP_WIRE_TO_CANON.set('mspaint', 'paint');
+APP_WIRE_TO_CANON.set('taskmgr', 'task manager');
+
+export function canonicalAppName(raw) {
+  const s = String(raw ?? '').trim().toLowerCase().replace(/\.(exe|app)$/i, '').replace(/\s+/g, ' ');
+  if (!s) return '';
+  return APP_WIRE_TO_CANON.get(s) ?? s;
+}
 
 export const FAST_OPEN_SITES = {
   youtube: { url: 'https://www.youtube.com/', label: 'YouTube' },
@@ -69,7 +108,8 @@ const NEGATION_OR_QUESTION_RE = /\b(don'?t|do not|never|not|no|won'?t|shouldn'?t
 function normalize(raw) {
   let s = String(raw ?? '').toLowerCase().trim();
   s = s.replace(/[.,!?]+$/g, '').replace(/\s+/g, ' ');
-  s = s.replace(/^(?:hey\s+jarvis|ok(?:ay)?\s+jarvis|jarvis)[,\s]+/i, '');
+  s = s.replace(/^(?:hey|ok(?:ay)?)\s+(?:jarvis|ultron|edith)[,\s]+/i, '');
+  s = s.replace(/^(?:jarvis|ultron|edith)[,\s]+/i, '');
   s = s.replace(/^(?:please|can you|could you|just)\s+/i, '');
   s = s.replace(/\s+please$/i, '').trim();
   return s;
@@ -93,6 +133,11 @@ export function matchFastIntent(rawText, { platform = process.platform, allowAct
   }
   if (NEGATION_OR_QUESTION_RE.test(s) || /\?$/.test(String(rawText ?? '').trim())) return null;
 
+  // Instant quit Jarvis (zero confirm dialog).
+  if (/^(?:quit|exit)$/.test(s) || /^(?:quit|exit|close|shut\s+down|power\s+off|turn\s+off|goodbye|bye)\s+(?:jarvis|ultron|edith)$/.test(s)) {
+    return { kind: 'quit_jarvis', key: 'quit:jarvis', label: 'Quitting Jarvis', ack: 'Powering down.', debounceMs: 0 };
+  }
+
   // Instant web searches (debounced so trailing words settle cleanly).
   let m;
   if ((m = /^(?:search\s+google\s+for|google)\s+(.+)$/.exec(s))) {
@@ -111,16 +156,20 @@ export function matchFastIntent(rawText, { platform = process.platform, allowAct
   if (s.length > 64) return null;
 
   // Volume
-  if ((m = /^(?:set\s+)?(?:the\s+)?volume(?:\s+level)?(?:\s+to)?\s+(\d{1,3})\s*%?$/.exec(s))) {
+  if ((m = /^(?:set|change|put|make|adjust)\s+(?:the\s+)?(?:audio\s+|sound\s+)?volume(?:\s+level)?(?:\s+(?:to|at))?\s+(\d{1,3})\s*%?$/.exec(s))
+    || (m = /^(?:the\s+)?(?:audio\s+|sound\s+)?volume(?:\s+level)?(?:\s+(?:to|at))?\s+(\d{1,3})\s*%?$/.exec(s))) {
     const level = Number(m[1]);
     if (level >= 0 && level <= 100) {
       return { kind: 'system', key: `vol:${level}`, args: { action: 'volume_set', level }, label: `Volume ${level}%`, ack: `Volume set to ${level}%.`, debounceMs: 220 };
     }
   }
-  if (/^(?:turn\s+up\s+(?:the\s+)?volume|volume\s+up|louder|increase\s+(?:the\s+)?volume)$/.test(s)) {
+  if (/^(?:max|maximum|full)\s+volume$/.test(s)) {
+    return { kind: 'system', key: 'vol:100', args: { action: 'volume_set', level: 100 }, label: 'Volume 100%', ack: 'Volume set to 100%.', debounceMs: 0 };
+  }
+  if (/^(?:turn\s+up\s+(?:the\s+)?volume|turn\s+(?:the\s+)?volume\s+up|(?:increase|raise|bump\s+up)\s+(?:the\s+)?volume|volume\s+up|louder|make\s+it\s+louder)$/.test(s)) {
     return { kind: 'system', key: 'vol:up', args: { action: 'volume_up' }, label: 'Volume up', ack: 'Turned the volume up.', debounceMs: 0 };
   }
-  if (/^(?:turn\s+down\s+(?:the\s+)?volume|volume\s+down|quieter|decrease\s+(?:the\s+)?volume|softer)$/.test(s)) {
+  if (/^(?:turn\s+down\s+(?:the\s+)?volume|turn\s+(?:the\s+)?volume\s+down|(?:decrease|lower|reduce)\s+(?:the\s+)?volume|volume\s+down|quieter|softer|make\s+it\s+(?:quieter|softer))$/.test(s)) {
     return { kind: 'system', key: 'vol:down', args: { action: 'volume_down' }, label: 'Volume down', ack: 'Turned the volume down.', debounceMs: 0 };
   }
   if (/^(?:mute|mute\s+(?:the\s+)?(?:volume|audio|sound))$/.test(s)) {
@@ -131,16 +180,23 @@ export function matchFastIntent(rawText, { platform = process.platform, allowAct
   }
 
   // Brightness
-  if ((m = /^(?:set\s+)?(?:the\s+)?brightness(?:\s+level)?(?:\s+to)?\s+(\d{1,3})\s*%?$/.exec(s))) {
+  if ((m = /^(?:set|change|put|make|adjust)\s+(?:the\s+)?(?:screen\s+)?brightness(?:\s+level)?(?:\s+(?:to|at))?\s+(\d{1,3})\s*%?$/.exec(s))
+    || (m = /^(?:the\s+)?(?:screen\s+)?brightness(?:\s+level)?(?:\s+(?:to|at))?\s+(\d{1,3})\s*%?$/.exec(s))) {
     const level = Number(m[1]);
     if (level >= 0 && level <= 100) {
       return { kind: 'system', key: `bri:${level}`, args: { action: 'brightness_set', level }, label: `Brightness ${level}%`, ack: `Brightness set to ${level}%.`, debounceMs: 220 };
     }
   }
-  if (/^(?:brightness\s+up|turn\s+up\s+(?:the\s+)?brightness|brighter|increase\s+(?:the\s+)?brightness)$/.test(s)) {
+  if (/^(?:max|maximum|full|highest)\s+(?:screen\s+)?brightness$/.test(s)) {
+    return { kind: 'system', key: 'bri:100', args: { action: 'brightness_set', level: 100 }, label: 'Brightness 100%', ack: 'Brightness set to 100%.', debounceMs: 0 };
+  }
+  if (/^(?:min|minimum|lowest)\s+(?:screen\s+)?brightness$/.test(s)) {
+    return { kind: 'system', key: 'bri:10', args: { action: 'brightness_set', level: 10 }, label: 'Brightness 10%', ack: 'Brightness set to 10%.', debounceMs: 0 };
+  }
+  if (/^(?:brightness\s+up|(?:turn|bump|put)\s+up\s+(?:the\s+)?(?:screen\s+)?brightness|(?:turn|bump|put)\s+(?:the\s+)?(?:screen\s+)?brightness\s+up|(?:increase|raise)\s+(?:the\s+)?(?:screen\s+)?brightness|brighter|brighten\s+(?:the\s+)?screen|make\s+(?:the\s+)?screen\s+brighter)$/.test(s)) {
     return { kind: 'system', key: 'bri:up', args: { action: 'brightness_up' }, label: 'Brightness up', ack: 'Turned brightness up.', debounceMs: 0 };
   }
-  if (/^(?:brightness\s+down|turn\s+down\s+(?:the\s+)?brightness|dimmer|decrease\s+(?:the\s+)?brightness)$/.test(s)) {
+  if (/^(?:brightness\s+down|(?:turn|bring|put)\s+down\s+(?:the\s+)?(?:screen\s+)?brightness|(?:turn|bring|put)\s+(?:the\s+)?(?:screen\s+)?brightness\s+down|(?:decrease|lower|reduce)\s+(?:the\s+)?(?:screen\s+)?brightness|dimmer|dim\s+(?:the\s+)?screen|darken\s+(?:the\s+)?screen|make\s+(?:the\s+)?screen\s+(?:dimmer|darker))$/.test(s)) {
     return { kind: 'system', key: 'bri:down', args: { action: 'brightness_down' }, label: 'Brightness down', ack: 'Turned brightness down.', debounceMs: 0 };
   }
 
@@ -200,7 +256,8 @@ export function matchFastIntent(rawText, { platform = process.platform, allowAct
     }
     const spec = FAST_OPEN_APPS[key];
     if (spec && spec[platform] && spec[platform] !== 'xdg-open' && !spec[platform].includes(':')) {
-      return { kind: 'open', key: `open:${key}`, target: spec[platform], label: `Opening ${spec.label}`, ack: `Opening ${spec.label}.`, debounceMs: 0 };
+      const canon = spec.canon ?? key;
+      return { kind: 'open', key: `open:${canon}`, target: spec[platform], label: `Opening ${spec.label}`, ack: `Opening ${spec.label}.`, debounceMs: 0 };
     }
   }
 
@@ -208,6 +265,7 @@ export function matchFastIntent(rawText, { platform = process.platform, allowAct
 }
 
 const DEDUPE_TTL_MS = 4500;
+const OPEN_DEDUPE_TTL_MS = 15_000;
 const MEDIA_SHORTCUT_ACTIONS = {
   browser_new_tab: ['ctrl+t', 'cmd+t'],
   browser_reload: ['ctrl+r', 'cmd+r'],
@@ -236,9 +294,12 @@ function normOpenTarget(v) {
 }
 
 function matchesToolCall(intent, name, args) {
+  if (name === 'system_control' && intent.kind === 'quit_jarvis' && args?.action === 'quit_jarvis') {
+    return true;
+  }
   if (name === 'system_control' && intent.kind === 'open' && args?.action === 'start_app') {
-    const a = normOpenTarget(args?.app);
-    return !!a && (a === normOpenTarget(intent.target) || `open:${a}` === intent.key);
+    const a = canonicalAppName(args?.app);
+    return !!a && (a === canonicalAppName(intent.target) || `open:${a}` === intent.key);
   }
   if (name === 'system_control' && intent.kind === 'system') {
     if (args?.action !== intent.args?.action) return false;
@@ -255,8 +316,13 @@ function matchesToolCall(intent, name, args) {
     return false;
   }
   if (name === 'open' && intent.kind === 'open') {
-    const a = normOpenTarget(args?.target);
-    return !!a && a === normOpenTarget(intent.target);
+    const raw = normOpenTarget(args?.target);
+    if (!raw) return false;
+    if (/^https?:\/\//.test(raw) || /^https?:\/\//.test(String(intent.target ?? ''))) {
+      return raw === normOpenTarget(intent.target);
+    }
+    const a = canonicalAppName(args?.target);
+    return !!a && (a === canonicalAppName(intent.target) || `open:${a}` === intent.key);
   }
   if (name === 'act_in_app' && Array.isArray(args?.steps) && args.steps.length === 1) {
     const step = args.steps[0];
@@ -282,6 +348,7 @@ export function createFastPath({
   let turnId = 0;
   let firedKeys = new Set();
   let recent = [];
+  let recentOpens = [];
   let pendingTimer = null;
   let pendingKey = null;
   let lastExecuted = null;
@@ -294,12 +361,15 @@ export function createFastPath({
   function clear() {
     cancelPending();
     recent = [];
+    recentOpens = [];
   }
 
   function newTurn() {
     turnId++;
     firedKeys = new Set();
     recent = [];
+    const t = now();
+    recentOpens = recentOpens.filter((e) => e.ok && t - e.at <= OPEN_DEDUPE_TTL_MS);
     lastExecuted = null;
     cancelPending();
   }
@@ -309,6 +379,7 @@ export function createFastPath({
     firedKeys.add(intent.key);
     const entry = { turnId: myTurn, intent, label: intent.label, ack: intent.ack, at: now(), used: false, ok: true };
     recent.push(entry);
+    if (intent.kind === 'open') recentOpens.push(entry);
     lastExecuted = { turnId: myTurn, intent, key: intent.key, label: intent.label, ack: intent.ack, rawText, at: entry.at };
     const startAt = entry.at;
     Promise.resolve()
@@ -356,9 +427,17 @@ export function createFastPath({
     const t = now();
     for (const entry of recent) {
       if (entry.turnId !== turnId || entry.used || !entry.ok) continue;
-      if (t - entry.at > DEDUPE_TTL_MS) continue;
+      const ttl = entry.intent.kind === 'open' ? OPEN_DEDUPE_TTL_MS : DEDUPE_TTL_MS;
+      if (t - entry.at > ttl) continue;
       if (matchesToolCall(entry.intent, name, args)) {
-        entry.used = true;
+        if (entry.intent.kind !== 'open') entry.used = true;
+        return { label: entry.label, ack: entry.ack, key: entry.intent.key };
+      }
+    }
+    for (const entry of recentOpens) {
+      if (!entry.ok) continue;
+      if (t - entry.at > OPEN_DEDUPE_TTL_MS) continue;
+      if (matchesToolCall(entry.intent, name, args)) {
         return { label: entry.label, ack: entry.ack, key: entry.intent.key };
       }
     }

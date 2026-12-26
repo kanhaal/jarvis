@@ -51,7 +51,7 @@ export const val = (x) => (typeof x === 'function' ? x() : x);
  * fresh context). connect defaults to the real Gemini socket for the key.
  */
 export function createLive({
-  emit, key, model = DEFAULT_LIVE_MODEL, voice, thinkingLevel = 'minimal', systemInstruction = '', tools, connect,
+  emit, key, model = DEFAULT_LIVE_MODEL, voice, voiceLang = null, voiceOverrides = null, thinkingLevel = 'minimal', systemInstruction = '', tools, connect,
   prefixPaddingMs = 80, silenceDurationMs = 280,
   connectTimeoutMs = 15000,
   retryDelayMs = (attempt) => (attempt <= 1 ? 0 : Math.min(3000, 500 * 2 ** (attempt - 2))),
@@ -85,26 +85,30 @@ export function createLive({
     heard = said = ''; audioOut = false; turn++; userTurn = true;
   };
 
-  const config = () => ({
-    responseModalities: ['AUDIO'],
-    ...(voice ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: resolveGeminiVoice(voice) } } } } : {}),
-    ...(thinkingLevel && thinkingLevel !== 'minimal' ? { thinkingConfig: { thinkingLevel } } : {}),
-    systemInstruction: val(systemInstruction),
-    ...(val(tools) ? { tools: val(tools) } : {}),
-    inputAudioTranscription: {},
-    outputAudioTranscription: {},
-    contextWindowCompression: { slidingWindow: {} },
-    sessionResumption: handle ? { handle } : {},
-    realtimeInputConfig: {
-      automaticActivityDetection: {
-        disabled: false,
-        startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
-        endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH',
-        prefixPaddingMs,
-        silenceDurationMs,
+  const config = () => {
+    const wireVoice = voice ? resolveGeminiVoice(voice, val(voiceOverrides)) : null;
+    const resolvedLang = val(voiceLang);
+    return {
+      responseModalities: ['AUDIO'],
+      ...(wireVoice ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: wireVoice } }, ...(resolvedLang ? { languageCode: resolvedLang } : {}) } } : {}),
+      ...(thinkingLevel && thinkingLevel !== 'minimal' ? { thinkingConfig: { thinkingLevel } } : {}),
+      systemInstruction: val(systemInstruction),
+      ...(val(tools) ? { tools: val(tools) } : {}),
+      inputAudioTranscription: {},
+      outputAudioTranscription: {},
+      contextWindowCompression: { slidingWindow: {} },
+      sessionResumption: handle ? { handle } : {},
+      realtimeInputConfig: {
+        automaticActivityDetection: {
+          disabled: false,
+          startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
+          endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH',
+          prefixPaddingMs,
+          silenceDurationMs,
+        },
       },
-    },
-  });
+    };
+  };
 
   function onMessage(m) {
     tries = 0;
@@ -126,6 +130,8 @@ export function createLive({
     }
     if (c.inputTranscription?.text) {
       heard += c.inputTranscription.text;
+      const trimmed = heard.trim();
+      if (trimmed) emit({ type: 'partialHeard', text: trimmed });
       emit({ type: 'caption', who: 'user', text: heard, done: false });
     }
     for (const p of c.modelTurn?.parts ?? []) {

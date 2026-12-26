@@ -1,6 +1,7 @@
 // System and laptop controls (battery, system info, volume, brightness, Wi-Fi, Bluetooth, power, closing apps)
 // plus non-blocking Windows adaptive audio ducking while Jarvis speaks. Every action goes through safety.mjs first,
 // and dynamic inputs are passed via environment variables or execFile argument arrays (never interpolated into scripts).
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -118,20 +119,31 @@ const WIN_BT_SET_SCRIPT = [
 
 export const APP_LAUNCH_ALIASES = {
   chrome: { win32: 'chrome', darwin: 'Google Chrome', linux: 'google-chrome', label: 'Chrome', procs: { win32: ['chrome'], darwin: ['Google Chrome'] } },
+  'google chrome': { win32: 'chrome', darwin: 'Google Chrome', linux: 'google-chrome', label: 'Chrome', procs: { win32: ['chrome'], darwin: ['Google Chrome'] } },
   edge: { win32: 'msedge', darwin: 'Microsoft Edge', linux: 'microsoft-edge', label: 'Edge', procs: { win32: ['msedge'] } },
+  'microsoft edge': { win32: 'msedge', darwin: 'Microsoft Edge', linux: 'microsoft-edge', label: 'Edge', procs: { win32: ['msedge'] } },
   firefox: { win32: 'firefox', darwin: 'Firefox', linux: 'firefox', label: 'Firefox', procs: { win32: ['firefox'] } },
+  'mozilla firefox': { win32: 'firefox', darwin: 'Firefox', linux: 'firefox', label: 'Firefox', procs: { win32: ['firefox'] } },
   brave: { win32: 'brave', darwin: 'Brave Browser', linux: 'brave-browser', label: 'Brave', procs: { win32: ['brave'] } },
+  'brave browser': { win32: 'brave', darwin: 'Brave Browser', linux: 'brave-browser', label: 'Brave', procs: { win32: ['brave'] } },
   vscode: { win32: 'code', darwin: 'Visual Studio Code', linux: 'code', label: 'VS Code', procs: { win32: ['Code'], darwin: ['Visual Studio Code'] } },
   'vs code': { win32: 'code', darwin: 'Visual Studio Code', linux: 'code', label: 'VS Code', procs: { win32: ['Code'], darwin: ['Visual Studio Code'] } },
+  'visual studio code': { win32: 'code', darwin: 'Visual Studio Code', linux: 'code', label: 'VS Code', procs: { win32: ['Code'], darwin: ['Visual Studio Code'] } },
   code: { win32: 'code', darwin: 'Visual Studio Code', linux: 'code', label: 'VS Code', procs: { win32: ['Code'], darwin: ['Visual Studio Code'] } },
   cursor: { win32: 'Cursor', darwin: 'Cursor', linux: 'cursor', label: 'Cursor', procs: { win32: ['Cursor'] } },
   word: { win32: 'winword', darwin: 'Microsoft Word', linux: 'libreoffice-writer', label: 'Word', procs: { win32: ['WINWORD'] } },
+  'microsoft word': { win32: 'winword', darwin: 'Microsoft Word', linux: 'libreoffice-writer', label: 'Word', procs: { win32: ['WINWORD'] } },
   excel: { win32: 'excel', darwin: 'Microsoft Excel', linux: 'libreoffice-calc', label: 'Excel', procs: { win32: ['EXCEL'] } },
+  'microsoft excel': { win32: 'excel', darwin: 'Microsoft Excel', linux: 'libreoffice-calc', label: 'Excel', procs: { win32: ['EXCEL'] } },
   powerpoint: { win32: 'powerpnt', darwin: 'Microsoft PowerPoint', linux: 'libreoffice-impress', label: 'PowerPoint', procs: { win32: ['POWERPNT'] } },
+  'microsoft powerpoint': { win32: 'powerpnt', darwin: 'Microsoft PowerPoint', linux: 'libreoffice-impress', label: 'PowerPoint', procs: { win32: ['POWERPNT'] } },
   outlook: { win32: 'outlook', darwin: 'Microsoft Outlook', linux: 'thunderbird', label: 'Outlook', procs: { win32: ['OUTLOOK', 'olk'] } },
+  'microsoft outlook': { win32: 'outlook', darwin: 'Microsoft Outlook', linux: 'thunderbird', label: 'Outlook', procs: { win32: ['OUTLOOK', 'olk'] } },
   calculator: { win32: 'calc', darwin: 'Calculator', linux: 'gnome-calculator', label: 'Calculator', procs: { win32: ['CalculatorApp', 'Calculator', 'calc'] } },
   calc: { win32: 'calc', darwin: 'Calculator', linux: 'gnome-calculator', label: 'Calculator', procs: { win32: ['CalculatorApp', 'Calculator', 'calc'] } },
   notepad: { win32: 'notepad', darwin: 'Notes', linux: 'gedit', label: 'Notepad', procs: { win32: ['Notepad'] } },
+  'file explorer': { win32: 'explorer', darwin: 'Finder', linux: 'nautilus', label: 'File Explorer', procs: { win32: ['explorer'] } },
+  'windows explorer': { win32: 'explorer', darwin: 'Finder', linux: 'nautilus', label: 'File Explorer', procs: { win32: ['explorer'] } },
   settings: { win32: 'ms-settings:', darwin: 'System Settings', linux: 'gnome-control-center', label: 'Settings', procs: { win32: ['SystemSettings'] } },
   spotify: { win32: 'Spotify', darwin: 'Spotify', linux: 'spotify', label: 'Spotify', procs: { win32: ['Spotify'] } },
   discord: { win32: 'Discord', darwin: 'Discord', linux: 'discord', label: 'Discord', procs: { win32: ['Discord'] } },
@@ -139,8 +151,10 @@ export const APP_LAUNCH_ALIASES = {
   whatsapp: { win32: 'WhatsApp', darwin: 'WhatsApp', linux: 'whatsapp', label: 'WhatsApp', procs: { win32: ['WhatsApp', 'WhatsApp.Root'] } },
   telegram: { win32: 'Telegram', darwin: 'Telegram', linux: 'telegram-desktop', label: 'Telegram', procs: { win32: ['Telegram'] } },
   teams: { win32: 'Teams', darwin: 'Microsoft Teams', linux: 'teams', label: 'Teams', procs: { win32: ['ms-teams', 'Teams'] } },
+  'microsoft teams': { win32: 'Teams', darwin: 'Microsoft Teams', linux: 'teams', label: 'Teams', procs: { win32: ['ms-teams', 'Teams'] } },
   zoom: { win32: 'Zoom', darwin: 'zoom.us', linux: 'zoom', label: 'Zoom', procs: { win32: ['Zoom'] } },
   vlc: { win32: 'vlc', darwin: 'VLC', linux: 'vlc', label: 'VLC', procs: { win32: ['vlc'] } },
+  'vlc media player': { win32: 'vlc', darwin: 'VLC', linux: 'vlc', label: 'VLC', procs: { win32: ['vlc'] } },
   notion: { win32: 'Notion', darwin: 'Notion', linux: 'notion', label: 'Notion', procs: { win32: ['Notion'] } },
   figma: { win32: 'Figma', darwin: 'Figma', linux: 'figma', label: 'Figma', procs: { win32: ['Figma'] } },
   obsidian: { win32: 'Obsidian', darwin: 'Obsidian', linux: 'obsidian', label: 'Obsidian', procs: { win32: ['Obsidian'] } },
@@ -148,10 +162,159 @@ export const APP_LAUNCH_ALIASES = {
   obs: { win32: 'obs64', darwin: 'OBS', linux: 'obs', label: 'OBS', procs: { win32: ['obs64', 'obs32', 'obs'] } },
   blender: { win32: 'blender', darwin: 'Blender', linux: 'blender', label: 'Blender', procs: { win32: ['blender'] } },
   photoshop: { win32: 'Photoshop', darwin: 'Adobe Photoshop', linux: 'gimp', label: 'Photoshop', procs: { win32: ['Photoshop'] } },
+  'adobe photoshop': { win32: 'Photoshop', darwin: 'Adobe Photoshop', linux: 'gimp', label: 'Photoshop', procs: { win32: ['Photoshop'] } },
   docker: { win32: 'Docker Desktop', darwin: 'Docker', linux: 'docker-desktop', label: 'Docker Desktop', procs: { win32: ['Docker Desktop', 'com.docker.backend'] } },
+  'docker desktop': { win32: 'Docker Desktop', darwin: 'Docker', linux: 'docker-desktop', label: 'Docker Desktop', procs: { win32: ['Docker Desktop', 'com.docker.backend'] } },
   'task manager': { win32: 'taskmgr', darwin: 'Activity Monitor', linux: 'gnome-system-monitor', label: 'Task Manager', procs: { win32: ['Taskmgr'] } },
   terminal: { win32: 'wt', darwin: 'Terminal', linux: 'gnome-terminal', label: 'Terminal', procs: { win32: ['WindowsTerminal', 'wt'] } },
 };
+
+const winExeCache = new Map();
+const winJoin = (...parts) => path.win32.join(...parts.filter(Boolean));
+const WIN_APP_PATHS = {
+  brave: (e) => [
+    winJoin(e.ProgramFiles, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+    winJoin(e['ProgramFiles(x86)'], 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+    winJoin(e.LOCALAPPDATA, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+  ],
+  chrome: (e) => [
+    winJoin(e.ProgramFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    winJoin(e['ProgramFiles(x86)'], 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    winJoin(e.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+  ],
+  edge: (e) => [
+    winJoin(e['ProgramFiles(x86)'], 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    winJoin(e.ProgramFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+  ],
+  firefox: (e) => [
+    winJoin(e.ProgramFiles, 'Mozilla Firefox', 'firefox.exe'),
+    winJoin(e['ProgramFiles(x86)'], 'Mozilla Firefox', 'firefox.exe'),
+  ],
+  vscode: (e) => [
+    winJoin(e.LOCALAPPDATA, 'Programs', 'Microsoft VS Code', 'Code.exe'),
+    winJoin(e.ProgramFiles, 'Microsoft VS Code', 'Code.exe'),
+  ],
+  cursor: (e) => [
+    winJoin(e.LOCALAPPDATA, 'Programs', 'cursor', 'Cursor.exe'),
+    winJoin(e.ProgramFiles, 'Cursor', 'Cursor.exe'),
+  ],
+  spotify: (e) => [
+    winJoin(e.APPDATA, 'Spotify', 'Spotify.exe'),
+  ],
+  discord: (e) => [
+    winJoin(e.LOCALAPPDATA, 'Discord', 'Update.exe'),
+  ],
+  slack: (e) => [
+    winJoin(e.LOCALAPPDATA, 'slack', 'slack.exe'),
+    winJoin(e.ProgramFiles, 'Slack', 'slack.exe'),
+  ],
+  vlc: (e) => [
+    winJoin(e.ProgramFiles, 'VideoLAN', 'VLC', 'vlc.exe'),
+    winJoin(e['ProgramFiles(x86)'], 'VideoLAN', 'VLC', 'vlc.exe'),
+  ],
+  obsidian: (e) => [
+    winJoin(e.LOCALAPPDATA, 'Obsidian', 'Obsidian.exe'),
+    winJoin(e.LOCALAPPDATA, 'Programs', 'obsidian', 'Obsidian.exe'),
+  ],
+  notion: (e) => [
+    winJoin(e.LOCALAPPDATA, 'Programs', 'Notion', 'Notion.exe'),
+  ],
+  steam: (e) => [
+    winJoin(e['ProgramFiles(x86)'], 'Steam', 'steam.exe'),
+    winJoin(e.ProgramFiles, 'Steam', 'steam.exe'),
+  ],
+  obs: (e) => [
+    winJoin(e.ProgramFiles, 'obs-studio', 'bin', '64bit', 'obs64.exe'),
+  ],
+  postman: (e) => [
+    winJoin(e.LOCALAPPDATA, 'Postman', 'Postman.exe'),
+  ],
+  blender: (e) => [
+    winJoin(e.ProgramFiles, 'Blender Foundation', 'Blender', 'blender.exe'),
+  ],
+  notepad: (e) => [winJoin(e.SystemRoot || 'C:\\Windows', 'System32', 'notepad.exe')],
+  calculator: (e) => [winJoin(e.SystemRoot || 'C:\\Windows', 'System32', 'calc.exe')],
+  files: (e) => [winJoin(e.SystemRoot || 'C:\\Windows', 'explorer.exe')],
+  paint: (e) => [winJoin(e.SystemRoot || 'C:\\Windows', 'System32', 'mspaint.exe')],
+  'task manager': (e) => [winJoin(e.SystemRoot || 'C:\\Windows', 'System32', 'Taskmgr.exe')],
+  word: (e) => [
+    winJoin(e.ProgramFiles, 'Microsoft Office', 'root', 'Office16', 'WINWORD.EXE'),
+    winJoin(e['ProgramFiles(x86)'], 'Microsoft Office', 'root', 'Office16', 'WINWORD.EXE'),
+  ],
+  excel: (e) => [
+    winJoin(e.ProgramFiles, 'Microsoft Office', 'root', 'Office16', 'EXCEL.EXE'),
+    winJoin(e['ProgramFiles(x86)'], 'Microsoft Office', 'root', 'Office16', 'EXCEL.EXE'),
+  ],
+  powerpoint: (e) => [
+    winJoin(e.ProgramFiles, 'Microsoft Office', 'root', 'Office16', 'POWERPNT.EXE'),
+    winJoin(e['ProgramFiles(x86)'], 'Microsoft Office', 'root', 'Office16', 'POWERPNT.EXE'),
+  ],
+  outlook: (e) => [
+    winJoin(e.ProgramFiles, 'Microsoft Office', 'root', 'Office16', 'OUTLOOK.EXE'),
+    winJoin(e['ProgramFiles(x86)'], 'Microsoft Office', 'root', 'Office16', 'OUTLOOK.EXE'),
+  ],
+};
+const WIN_KEY_MAP = {
+  chrome: 'chrome', 'google chrome': 'chrome',
+  edge: 'edge', 'microsoft edge': 'edge', msedge: 'edge',
+  firefox: 'firefox', 'mozilla firefox': 'firefox',
+  brave: 'brave', 'brave browser': 'brave',
+  vscode: 'vscode', 'vs code': 'vscode', 'visual studio code': 'vscode', code: 'vscode',
+  cursor: 'cursor',
+  spotify: 'spotify',
+  discord: 'discord',
+  slack: 'slack',
+  vlc: 'vlc', 'vlc media player': 'vlc',
+  obsidian: 'obsidian',
+  notion: 'notion',
+  steam: 'steam',
+  obs: 'obs', obs64: 'obs',
+  postman: 'postman',
+  blender: 'blender',
+  notepad: 'notepad',
+  calc: 'calculator', calculator: 'calculator',
+  files: 'files', explorer: 'files', 'file explorer': 'files', 'windows explorer': 'files',
+  paint: 'paint', mspaint: 'paint',
+  'task manager': 'task manager', taskmgr: 'task manager',
+  word: 'word', 'microsoft word': 'word', winword: 'word',
+  excel: 'excel', 'microsoft excel': 'excel',
+  powerpoint: 'powerpoint', 'microsoft powerpoint': 'powerpoint', powerpnt: 'powerpoint',
+  outlook: 'outlook', 'microsoft outlook': 'outlook',
+};
+
+/** Resolves a Windows desktop app name directly to its installed executable path (<1 ms, cached). */
+export function resolveWinAppExe(name, { env = process.env, exists = fs.existsSync } = {}) {
+  const raw = String(name ?? '').trim().toLowerCase().replace(/\.exe$/i, '').replace(/\s+/g, ' ');
+  const key = WIN_KEY_MAP[raw];
+  if (!key) return null;
+  const useCache = env === process.env && exists === fs.existsSync;
+  if (useCache && winExeCache.has(key)) return winExeCache.get(key);
+  const candidates = WIN_APP_PATHS[key]?.(env) ?? [];
+  for (const exe of candidates) {
+    if (!exe || !path.win32.isAbsolute(exe)) continue;
+    try {
+      if (exists(exe)) {
+        const res = key === 'discord' ? { exe, args: ['--processStart', 'Discord.exe'] } : { exe, args: [] };
+        if (useCache) winExeCache.set(key, res);
+        return res;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+/** Launches a known Windows desktop app directly via detached spawn (~2–5 ms, bypassing PowerShell). */
+export function launchWinExeDirect(name, { env = process.env, exists = fs.existsSync, spawnFn = spawn } = {}) {
+  const found = resolveWinAppExe(name, { env, exists });
+  if (!found) return false;
+  try {
+    const child = spawnFn(found.exe, found.args, { detached: true, stdio: 'ignore', windowsHide: true });
+    child?.unref?.();
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function resolveAppProcessNames(name, platform = process.platform) {
   const raw = String(name ?? '').trim();

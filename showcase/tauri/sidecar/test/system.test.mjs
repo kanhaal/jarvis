@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { resolveToolSchema } from '@kenkaiiii/gg-ai';
 import { liveDeclarations } from '../livebrain.mjs';
-import { createAudioDucker, createSystemController, createSystemTools, resolveAppProcessNames } from '../system.mjs';
+import { createAudioDucker, createSystemController, createSystemTools, launchWinExeDirect, resolveAppProcessNames, resolveWinAppExe } from '../system.mjs';
 
 assert.ok(resolveAppProcessNames('vs code', 'win32').includes('Code'));
 assert.ok(resolveAppProcessNames('edge', 'win32').includes('msedge'));
@@ -152,19 +152,62 @@ const hasFormat = (node) => {
   answer = 'yes';
   assert.equal(await tool.execute({ action: 'quit_app', app: 'Chrome', force: true }), 'Force-closed Chrome.');
   assert.equal(asks, 2);
-  answer = 'no';
-  await assert.rejects(tool.execute({ action: 'quit_jarvis' }), /Sam said no/);
-  assert.equal(quitCalls, 0);
-  answer = 'yes';
+  // quit_jarvis runs immediately without confirmation even when allowActions is off.
+  allow = false;
   assert.equal(await tool.execute({ action: 'quit_jarvis' }), 'Quitting Jarvis now.');
   assert.equal(quitCalls, 1);
-  assert.equal(asks, 4, 'quit_jarvis ALWAYS asks even with skipAllow');
+  assert.equal(asks, 2, 'quit_jarvis never asks for confirmation');
+  allow = true;
   answer = 'no';
   await assert.rejects(tool.execute({ action: 'shutdown' }), /Sam said no/);
-  assert.equal(asks, 5, 'shutdown ALWAYS asks even with skipAllow');
+  assert.equal(asks, 3, 'shutdown ALWAYS asks even with skipAllow');
   answer = 'yes';
   assert.equal(await tool.execute({ action: 'restart' }), 'restart ok.');
-  assert.equal(asks, 6, 'restart ALWAYS asks even with skipAllow');
+  assert.equal(asks, 4, 'restart ALWAYS asks even with skipAllow');
+}
+
+// Direct Windows exe resolution & detached hidden spawn bypass PowerShell.
+{
+  const env = {
+    LOCALAPPDATA: 'C:\\Users\\Me\\AppData\\Local',
+    ProgramFiles: 'C:\\Program Files',
+    'ProgramFiles(x86)': 'C:\\Program Files (x86)',
+  };
+  const present = new Set([
+    'C:\\Users\\Me\\AppData\\Local\\BraveSoftware\\Brave-Browser\\Application\\brave.exe',
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Users\\Me\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe',
+    'C:\\Users\\Me\\AppData\\Local\\Discord\\Update.exe',
+  ]);
+  const exists = (p) => present.has(p);
+  assert.deepEqual(resolveWinAppExe('Brave Browser', { env, exists }), {
+    exe: 'C:\\Users\\Me\\AppData\\Local\\BraveSoftware\\Brave-Browser\\Application\\brave.exe',
+    args: [],
+  });
+  assert.equal(resolveWinAppExe('brave', { env, exists })?.exe, 'C:\\Users\\Me\\AppData\\Local\\BraveSoftware\\Brave-Browser\\Application\\brave.exe');
+  assert.equal(resolveWinAppExe('Google Chrome', { env, exists })?.exe, 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe');
+  assert.equal(resolveWinAppExe('vs code', { env, exists })?.exe, 'C:\\Users\\Me\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe');
+  assert.deepEqual(resolveWinAppExe('Discord', { env, exists }), {
+    exe: 'C:\\Users\\Me\\AppData\\Local\\Discord\\Update.exe',
+    args: ['--processStart', 'Discord.exe'],
+  });
+  assert.equal(resolveWinAppExe('NonexistentApp', { env, exists }), null);
+
+  let spawned = null;
+  let unreffed = false;
+  const ok = launchWinExeDirect('Brave Browser', {
+    env,
+    exists,
+    spawnFn: (exe, args, opts) => { spawned = { exe, args, opts }; return { unref: () => { unreffed = true; } }; },
+  });
+  assert.equal(ok, true);
+  assert.equal(spawned?.exe, 'C:\\Users\\Me\\AppData\\Local\\BraveSoftware\\Brave-Browser\\Application\\brave.exe');
+  assert.deepEqual(spawned?.args, []);
+  assert.equal(spawned?.opts?.detached, true);
+  assert.equal(spawned?.opts?.windowsHide, true);
+  assert.equal(spawned?.opts?.stdio, 'ignore');
+  assert.equal(unreffed, true);
+  assert.equal(launchWinExeDirect('NonexistentApp', { env, exists, spawnFn: () => { throw new Error('should not spawn'); } }), false);
 }
 
 // Audio ducker: no-op when disabled or non-win32; ref-counted and non-blocking on win32.

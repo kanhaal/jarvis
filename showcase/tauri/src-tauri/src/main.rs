@@ -1681,11 +1681,13 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         }
         Some("onboarding") => open_onboarding(app, msg.get("mode").and_then(Value::as_str)),
         Some("keybinds") => {
-            for (slot, which) in [(0usize, "summon"), (1, "snap"), (2, "list")] {
+            for (slot, which) in [(0usize, "summon"), (1, "snap"), (2, "list"), (3, "forceStart")] {
                 if let Some(accel) = msg.get(which).and_then(Value::as_str) {
                     if let Err(e) = set_hotkey(slot, accel) {
                         eprintln!("{which} shortcut {accel}: {e}");
                         to_sidecar(app, &json!({ "type": "keybind_error", "which": which, "accel": accel, "error": e }));
+                    } else if which == "forceStart" {
+                        updater::sync_start_shortcut(accel);
                     }
                 }
             }
@@ -1799,7 +1801,8 @@ fn second_launch(app: &AppHandle, args: &[String]) {
         Some("summon") => to_overlays(app, &json!({ "kind": "summon" })),
         Some("panel") => show_panel(app, None, false),
         Some("start") => {
-            to_overlays(app, &json!({ "kind": "summon" }));
+            to_overlays(app, &json!({ "kind": "summon", "show": true }));
+            to_sidecar(app, &json!({ "type": "force_start" }));
             show_panel(app, None, false);
         }
         Some("quit") => app.exit(0),
@@ -1882,6 +1885,10 @@ fn main() {
             if let Err(e) = set_hotkey(1, "Control+Alt+KeyA") {
                 eprintln!("could not register the area shortcut: {e}");
             }
+            if let Err(e) = set_hotkey(3, "Control+Alt+KeyJ") {
+                eprintln!("could not register the force-start shortcut: {e}");
+            }
+            updater::sync_start_shortcut("Control+Alt+KeyJ");
             #[cfg(target_os = "macos")]
             refresh_screen_notches();
             build_overlays(app.handle())?;

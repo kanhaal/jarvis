@@ -46,39 +46,18 @@
     };
     if (preset === 'jarvis') {
       chain(
-        bq('highpass', 75, 0.7),
-        bq('peaking', 220, 1.0, 1.8),
-        bq('peaking', 3100, 1.1, 2.6),
-        bq('highshelf', 7500, null, 1.8),
-        comp(-16, 12, 2.5, 0.008, 0.14),
+        bq('highpass', 60, 0.7),
+        bq('peaking', 2800, 1.0, 0.9),
       );
     } else if (preset === 'ultron') {
-      const hp = bq('highpass', 50, 0.7);
-      const ls = bq('lowshelf', 155, null, 3.8);
-      const dip = bq('peaking', 480, 1.2, -2.0);
-      const pres = bq('peaking', 2100, 1.4, 2.4);
-      const c = comp(-18, 10, 3.0, 0.006, 0.18);
-      out.connect(hp); hp.connect(ls); ls.connect(dip); dip.connect(pres);
-      if (typeof ac.createDelay === 'function') {
-        const dry = ac.createGain(), wet = ac.createGain(), merge = ac.createGain();
-        const delay = ac.createDelay(0.05), bp = bq('bandpass', 1600, 1.8);
-        if (dry.gain) dry.gain.value = 0.92;
-        if (wet.gain) wet.gain.value = 0.18;
-        if (delay.delayTime) delay.delayTime.value = 0.0075;
-        fxNodes.push(dry, wet, merge, delay);
-        pres.connect(dry); dry.connect(merge);
-        pres.connect(delay); delay.connect(bp); bp.connect(wet); wet.connect(merge);
-        if (c) { merge.connect(c); c.connect(meter); } else merge.connect(meter);
-      } else {
-        if (c) { pres.connect(c); c.connect(meter); } else pres.connect(meter);
-      }
+      chain(
+        bq('highpass', 45, 0.7),
+        bq('lowshelf', 140, null, 1.4),
+      );
     } else if (preset === 'edith') {
       chain(
-        bq('highpass', 110, 0.8),
-        bq('peaking', 320, 1.1, -1.5),
-        bq('peaking', 2800, 1.2, 2.8),
-        bq('highshelf', 6800, null, 2.2),
-        comp(-15, 10, 2.4, 0.005, 0.12),
+        bq('highpass', 85, 0.7),
+        bq('peaking', 2600, 1.0, 1.0),
       );
     } else {
       out.connect(meter);

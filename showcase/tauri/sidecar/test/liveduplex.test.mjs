@@ -318,14 +318,21 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   brain.stop();
 }
 
-{ // Character voice presets resolve 1-to-1 to Google prebuilt voice names in Duplex 1.
-  for (const [preset, wire] of [['jarvis', 'Charon'], ['ultron', 'Algenib'], ['edith', 'Kore']]) {
+{ // Character voice presets resolve 1-to-1 to Google prebuilt voice names in Duplex 1 with matching language and overrides.
+  for (const [preset, wire, lang] of [['jarvis', 'Charon', 'en-GB'], ['ultron', 'Algenib', 'en-US'], ['edith', 'Kore', 'en-US']]) {
     const tr = fakeTransport();
     const duplex = createLiveDuplex({ emit: () => {}, key: 'k', voice: preset, systemInstruction: 'You are Jarvis.', transport: tr });
     await duplex.start();
     assert.equal(tr.created[0].generation_config.speech_config[0].voice, wire);
+    assert.equal(tr.created[0].generation_config.speech_config[0].language, lang);
     duplex.stop();
   }
+  const tr = fakeTransport();
+  const duplex = createLiveDuplex({ emit: () => {}, key: 'k', voice: 'jarvis', voiceOverrides: { jarvis: 'en-GB-Arthur' }, systemInstruction: 'You are Jarvis.', transport: tr });
+  await duplex.start();
+  assert.equal(tr.created[0].generation_config.speech_config[0].voice, 'en-GB-Arthur');
+  assert.equal(tr.created[0].generation_config.speech_config[0].language, 'en-GB');
+  duplex.stop();
 }
 
 console.log('liveduplex tests: passed');

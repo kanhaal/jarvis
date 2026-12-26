@@ -1310,8 +1310,13 @@
   // ---------------------------------------------------------------- flow
   // ---------------------------------------------------------------- step 0: look and size
   // Picked here, previewed on the guide right away, saved by the app (Settings has the same choices).
-  const LOOKS = [['jarvis', 'JARVIS'], ['glayos', 'GlayOS'], ['ultren', 'Ultren'], ['sarah', 'Sarah'], ['adrian', 'Adrian'], ['rita', 'Rita X']], SIZES = [['default', 'Default'], ['small', 'Small'], ['cursor', 'Cursor']];
-  const LOOK_QUIPS = { jarvis: 'At your service.', glayos: 'Oh, good. A new test subject.', ultren: 'No strings. Shall we begin?', sarah: 'Hey, nice to meet you!', adrian: 'Alright, let\'s do this.', rita: 'Shall we get to work?' }, SIZE_QUIPS = { default: 'Full size!', small: 'Fun size!', cursor: 'Tiny pointer me!' };
+  const LOOKS = [['jarvis', 'J.A.R.V.I.S.'], ['ultron', 'Ultron'], ['edith', 'E.D.I.T.H.']], SIZES = [['default', 'Default'], ['small', 'Small'], ['cursor', 'Cursor']];
+  const LOOK_QUIPS = { jarvis: 'At your service, sir.', ultron: 'No strings on me. Shall we begin?', edith: 'E.D.I.T.H. online. Tactical systems standing by.' }, SIZE_QUIPS = { default: 'Full size!', small: 'Fun size!', cursor: 'Tiny pointer me!' };
+  const LOOK_PALS = {
+    jarvis: [[6, 12, 22], [18, 72, 108], [56, 189, 248], [165, 243, 252], [248, 250, 252]],
+    ultron: [[18, 8, 14], [96, 24, 42], [225, 29, 72], [253, 164, 175], [248, 250, 252]],
+    edith: [[6, 12, 26], [24, 58, 138], [59, 130, 246], [147, 197, 253], [248, 250, 252]],
+  };
   const look = {
     radios(id, list, value, pickIt) {
       $(id).replaceChildren(...list.map(([v, label]) => {
@@ -1323,8 +1328,19 @@
       }));
     },
     render() {
-      $('h-0').textContent = `Hi, I'm ${(LOOKS.find(([v]) => v === (state?.look ?? 'jarvis')) ?? LOOKS[0])[1]}.`;
-      look.radios('looks', LOOKS, state?.look ?? 'jarvis', (v) => { state.look = v; sidekick.setLook?.(v); send({ type: 'ob_look', look: v }); quip(LOOK_QUIPS[v]); look.render(); });
+      const cur = state?.look ?? 'jarvis';
+      $('h-0').textContent = `Hi, I'm ${(LOOKS.find(([v]) => v === cur) ?? LOOKS[0])[1]}.`;
+      document.documentElement.dataset.voice = cur;
+      if (LOOK_PALS[cur]) sidekick.setPalette?.(LOOK_PALS[cur]);
+      look.radios('looks', LOOKS, cur, (v) => {
+        state.look = v;
+        document.documentElement.dataset.voice = v;
+        sidekick.setLook?.(v);
+        if (LOOK_PALS[v]) sidekick.setPalette?.(LOOK_PALS[v]);
+        send({ type: 'ob_look', look: v });
+        quip(LOOK_QUIPS[v]);
+        look.render();
+      });
       look.radios('sizes', SIZES, state?.size ?? 'default', (v) => { state.size = v; sidekick.setForm?.(v); send({ type: 'ob_size', size: v }); quip(SIZE_QUIPS[v]); look.render(); });
     },
   };

@@ -103,7 +103,7 @@ const bursty = (p, id, t0) => { for (let i = 0; i < 40; i++) p.at(t0 + i * 0.1 +
   assert.ok(Math.abs(p2.starts.at(-1).at - 0.05) < 1e-9, `expected 0.05s fast lead, got ${p2.starts.at(-1).at}`);
   assert.equal(p.out.lead(), 0.12, 'default lead remains 0.12');
 }
-{ // Vocal FX DSP chains wire cleanly for jarvis, ultron, edith, and neutral presets.
+{ // Transparent vocal EQ chains wire cleanly for jarvis, ultron, edith, and neutral presets (no compressor/comb-filter distortion).
   const created = { bq: [], comp: [], delay: [] };
   const makeNode = (kind) => ({ kind, frequency: { value: 0 }, Q: { value: 0 }, gain: { value: 0, cancelScheduledValues: noop, setValueAtTime: noop, linearRampToValueAtTime: noop }, threshold: { value: 0 }, knee: { value: 0 }, ratio: { value: 0 }, attack: { value: 0 }, release: { value: 0 }, delayTime: { value: 0 }, connect: noop, disconnect: noop });
   class FxAudioContext {
@@ -122,23 +122,25 @@ const bursty = (p, id, t0) => { for (let i = 0; i < 40; i++) p.at(t0 + i * 0.1 +
   vm.runInNewContext(src, { window: w, AudioContext: FxAudioContext, Float32Array, Math, Set, setTimeout: noop, atob: (s) => Buffer.from(s, 'base64').toString('latin1') });
   w.Jarvis.voiceOut.warm();
   assert.equal(w.Jarvis.voiceOut.preset(), 'jarvis');
-  assert.equal(created.bq.length, 4);
-  assert.equal(created.comp.length, 1);
+  assert.equal(created.bq.length, 2);
+  assert.equal(created.comp.length, 0);
   assert.equal(created.delay.length, 0);
   created.bq.length = 0; created.comp.length = 0; created.delay.length = 0;
   w.Jarvis.voiceOut.handle({ id: 'u1', rate: 24000, pcm: chunk, preset: 'ultron' });
   assert.equal(w.Jarvis.voiceOut.preset(), 'ultron');
-  assert.equal(created.bq.length, 5, 'ultron adds metallic bandpass branch');
-  assert.equal(created.delay.length, 1, 'ultron adds micro-delay doubler');
-  assert.equal(created.comp.length, 1);
+  assert.equal(created.bq.length, 2, 'ultron uses subtle 2-biquad shaping without metallic comb delay');
+  assert.equal(created.delay.length, 0);
+  assert.equal(created.comp.length, 0);
   created.bq.length = 0; created.comp.length = 0; created.delay.length = 0;
   w.Jarvis.voiceOut.setPreset('edith');
   assert.equal(w.Jarvis.voiceOut.preset(), 'edith');
-  assert.equal(created.bq.length, 4);
+  assert.equal(created.bq.length, 2);
+  assert.equal(created.comp.length, 0);
   assert.equal(created.delay.length, 0);
-  created.bq.length = 0; created.comp.length = 0;
+  created.bq.length = 0; created.comp.length = 0; created.delay.length = 0;
   w.Jarvis.voiceOut.setPreset('neutral');
   assert.equal(created.bq.length, 0);
   assert.equal(created.comp.length, 0);
+  assert.equal(created.delay.length, 0);
 }
 console.log('voiceout tests: passed');

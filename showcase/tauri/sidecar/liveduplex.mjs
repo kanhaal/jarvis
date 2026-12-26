@@ -4,7 +4,7 @@
 // (`state`, `turn`, `audio`, `audioEnd`, `caption`, `partialHeard`, `toolCall`, `error`).
 import { DUPLEX_LIVE_MODEL } from './voicemode.mjs';
 import { loadGenAI } from './live.mjs';
-import { resolveGeminiVoice } from './gemini.mjs';
+import { geminiVoiceLang, resolveGeminiVoice } from './gemini.mjs';
 import { resolveToolSchema } from '@kenkaiiii/gg-ai';
 
 export const LIVE_IN_RATE = 16000;
@@ -71,6 +71,7 @@ export function createLiveDuplex({
   key,
   model = DUPLEX_LIVE_MODEL,
   voice,
+  voiceOverrides = null,
   language = 'en-US',
   thinkingLevel = 'low',
   systemInstruction = '',
@@ -301,7 +302,7 @@ export function createLiveDuplex({
           generation_config: {
             thinking_level: level,
             audio_config: { input_stream: `audio/pcm;rate=${LIVE_IN_RATE}` },
-            ...(voice ? { speech_config: [{ voice: resolveGeminiVoice(voice), language }] } : {}),
+            ...(voice ? { speech_config: [{ voice: resolveGeminiVoice(voice, val(voiceOverrides)), language: geminiVoiceLang(voice) || language }] } : {}),
           },
         }), 'creating Gemini Live Duplex session');
         if (g !== gen || stopped) return;

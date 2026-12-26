@@ -23,7 +23,12 @@
   // ---------- look ----------
   const INK = '#dcfff6', ACCENT = '#78ffe2';
   // The LED levels JARVIS is drawn in (12-sidekick.js), level 0 never drawn here: the capsule is the dark.
-  const PAL = [null, 'rgb(14,92,96)', 'rgb(40,196,184)', 'rgb(120,255,226)', 'rgb(230,255,250)'];
+  const PAL = [null, 'rgb(18,72,108)', 'rgb(56,189,248)', 'rgb(165,243,252)', 'rgb(248,250,252)'];
+  const LOOK_PALS = {
+    jarvis: PAL,
+    ultron: [null, 'rgb(96,24,42)', 'rgb(225,29,72)', 'rgb(253,164,175)', 'rgb(248,250,252)'],
+    edith: [null, 'rgb(24,58,138)', 'rgb(59,130,246)', 'rgb(147,197,253)', 'rgb(248,250,252)'],
+  };
   const L = PAL.length - 1;
   // Fillet where the capsule meets the top edge, flowing into the screen like the notch's own corners.
   const FILLET = 9;
@@ -498,13 +503,16 @@
     jst.mouth = playing ? (jst.voice > 0.35 ? 'talk2' : jst.voice > 0.08 ? 'talk1' : null) : st.mode === 'error' ? 'frown' : null;
     jst.brow = st.mode === 'think' || st.mode === 'tool' ? 'raised' : null;
     const k = { put, L, th: () => 0 };
-    const person = R.people?.[st.look];
-    // The lens shows whoever was picked: a person (head and shoulders), else JARVIS's globe (the blob only without jarvis.js).
-    if (person) person.body(k, CELLS / 2 - 0.5, CELLS / 2 + 3, 10, jst);
+    const hud = st.look === 'ultron' ? R.ultron : st.look === 'edith' ? R.edith : st.look === 'jarvis' ? R.jarvis : null;
+    const person = hud ? null : R.people?.[st.look];
+    const pal = LOOK_PALS[st.look] ?? PAL;
+    // The lens shows the selected HUD avatar (J.A.R.V.I.S., Ultron, E.D.I.T.H.), else a person or blob fallback.
+    if (hud) hud.body(k, CELLS / 2 - 0.5, CELLS / 2 - 0.5, 10.5, jst);
+    else if (person) person.body(k, CELLS / 2 - 0.5, CELLS / 2 + 3, 10, jst);
     else if (R.jarvis) R.jarvis.body(k, CELLS / 2 - 0.5, CELLS / 2 - 0.5, 10.5, jst);
     else blob(put, jst);
     for (const [k, l] of buf) {
-      gctx.fillStyle = PAL[clamp(l, 1, L)];
+      gctx.fillStyle = pal[clamp(l, 1, L)];
       gctx.fillRect((k % CELLS) * px, Math.floor(k / CELLS) * px, px, px);
     }
   };

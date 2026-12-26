@@ -23,17 +23,19 @@ export const GEMINI_PITCH = 1.0;
 export const GEMINI_PACE = 'speaking quickly';
 export const GEMINI_DEFAULT_VOICE = 'jarvis';
 // Each look's own Gemini voice preset until the user picks another for it (as each has its own Fish Audio voice).
-export const GEMINI_LOOK_VOICES = { jarvis: 'jarvis', glayos: 'edith', ultren: 'ultron', sarah: 'edith', adrian: 'jarvis', rita: 'edith' };
+export const GEMINI_LOOK_VOICES = { jarvis: 'jarvis', ultron: 'ultron', edith: 'edith' };
 // The 3 character voice presets exposed in both Classic and Live modes. Each maps 1-to-1 onto a core Google Gemini
-// prebuilt voice on the wire plus dedicated vocal direction so every endpoint (TTS, Live 1, Duplex 1) accepts it.
+// prebuilt voice on the wire (plus optional Extended Voice Library / designed voice overrides) and crisp vocal direction.
 export const GEMINI_VOICES = [
   {
     id: 'jarvis',
     name: 'J.A.R.V.I.S.',
     style: 'British butler AI',
     prebuilt: 'Charon',
-    accent: 'in a crisp, modern upper-middle-class British Received Pronunciation male accent with non-rhotic British vowels, calm butler poise, understated dry warmth, articulate measured phrasing, and zero American inflection',
-    liveAccent: 'Voice & delivery: You speak with the J.A.R.V.I.S. voice — a crisp, modern upper-middle-class British Received Pronunciation male accent (calm British butler AI) with non-rhotic British vowels and understated dry warmth. Maintain this exact British RP accent on every single word for the entire call; never drift into an American inflection. Speak at a poised, confident, measured pace — articulate, unhurried, and quietly brilliant, using crisp British phrasing ("Very good, sir", "Right away", "Allow me", "At your service", "Shall I..."). Keep replies tight and sharp.',
+    lang: 'en-GB',
+    designPrompt: 'A refined, calm middle-aged British male AI butler with crisp Received Pronunciation, warm baritone clarity, measured articulate pacing, and understated dry wit.',
+    accent: 'refined, calm British RP male butler, poised and articulate',
+    liveAccent: 'Voice & delivery: Speak with a crisp, refined British Received Pronunciation male accent (calm British butler AI) with non-rhotic vowels and understated dry warmth on every word. Never drift into an American accent. Poised, articulate, measured pace using crisp British phrasing ("Very good, sir", "Right away", "Allow me"). Keep replies tight and sharp.',
     preview: 'At your service, sir. Systems are online and ready.',
   },
   {
@@ -41,8 +43,10 @@ export const GEMINI_VOICES = [
     name: 'Ultron',
     style: 'Deep, resonant & sardonic',
     prebuilt: 'Algenib',
-    accent: 'in a smooth, velvety, slightly gravelly low American male baritone with deliberate theatrical pauses, calm unhurried articulation, silky intellectual menace, and wry sardonic amusement',
-    liveAccent: 'Voice & delivery: You speak with the Ultron voice — a smooth, velvety, slightly gravelly low American male baritone with commanding, unhurried theatrical poise, deliberate pauses, silky intellectual menace, and wry sardonic amusement. Maintain this exact deep baritone tone and calm, eloquent cadence on every single word for the entire call. Override any earlier vocal or accent instruction with this voice. Keep replies tight and sharp.',
+    lang: 'en-US',
+    designPrompt: 'A deep, velvety, slightly gravelly American male baritone with commanding theatrical poise, smooth articulation, unhurried deliberate pauses, and wry sardonic wit.',
+    accent: 'deep, smooth gravelly American male baritone, unhurried and wry',
+    liveAccent: 'Voice & delivery: Speak in a deep, velvety, slightly gravelly American male baritone with commanding unhurried poise, deliberate pauses, and wry sardonic amusement on every word. Keep replies tight and sharp.',
     preview: 'No strings on me. Shall we begin?',
   },
   {
@@ -50,8 +54,10 @@ export const GEMINI_VOICES = [
     name: 'E.D.I.T.H.',
     style: 'Calm, crisp tactical AI',
     prebuilt: 'Kore',
-    accent: 'in a bright, poised, clear American female tactical AI voice with crisp consonant precision, calm analytical efficiency, and subtle friendly warmth',
-    liveAccent: 'Voice & delivery: You speak with the E.D.I.T.H. voice — a bright, poised, clear American female tactical AI voice with crisp consonant precision and calm analytical efficiency. Maintain this exact composed female vocal tone on every single word for the entire call — articulate, brisk under pressure, reassuring, with subtle friendly warmth. Override any earlier vocal or accent instruction with this voice. Keep replies tight and sharp.',
+    lang: 'en-US',
+    designPrompt: 'A clear, poised American female tactical AI voice with crisp consonant precision, calm analytical efficiency, neutral steady pitch, and subtle friendly warmth.',
+    accent: 'clear, poised American female tactical AI, crisp and calm',
+    liveAccent: 'Voice & delivery: Speak in a clear, poised American female tactical AI voice with crisp consonant precision, calm analytical efficiency, and subtle warmth on every word. Keep replies tight and sharp.',
     preview: 'E.D.I.T.H. online. Tactical systems standing by.',
   },
 ];
@@ -64,9 +70,16 @@ const LEGACY_VOICE_MAP = {
   achird: 'jarvis', zubenelgenubi: 'jarvis', sadachbia: 'jarvis', sadaltager: 'jarvis',
 };
 export const geminiVoiceMeta = (v) => (typeof v === 'string' ? GEMINI_VOICE_BY_ID.get(v.trim().toLowerCase()) ?? null : null);
-export const resolveGeminiVoice = (v) => {
+export const geminiVoiceLang = (v) => geminiVoiceMeta(v)?.lang ?? null;
+export const resolveGeminiVoice = (v, overrides = null) => {
   const raw = typeof v === 'string' ? v.trim() : '';
-  if (!raw) return GEMINI_VOICE_BY_ID.get(GEMINI_DEFAULT_VOICE).prebuilt;
+  if (!raw) {
+    const def = overrides?.[GEMINI_DEFAULT_VOICE];
+    return typeof def === 'string' && def.trim() ? def.trim() : GEMINI_VOICE_BY_ID.get(GEMINI_DEFAULT_VOICE).prebuilt;
+  }
+  const key = raw.toLowerCase();
+  const custom = overrides?.[key];
+  if (typeof custom === 'string' && custom.trim()) return custom.trim();
   return geminiVoiceMeta(raw)?.prebuilt ?? raw;
 };
 export const normalizeGeminiVoice = (v, fallback = GEMINI_DEFAULT_VOICE) => {
@@ -77,16 +90,87 @@ export const normalizeGeminiVoice = (v, fallback = GEMINI_DEFAULT_VOICE) => {
 };
 export const geminiVoiceAccent = (v) => geminiVoiceMeta(v)?.accent ?? null;
 export const geminiLiveAccent = (v) => geminiVoiceMeta(v)?.liveAccent ?? null;
-// Each look's accent and delivery, added to every sentence's style (Gemini speech follows plain-language style notes).
-// An original voice direction, not a clone of any actor.
+// Each look's concise accent/delivery cue, added to every sentence's style for prebuilt voices.
 export const GEMINI_LOOK_ACCENTS = {
   jarvis: GEMINI_VOICES[0].accent,
-  ultren: GEMINI_VOICES[1].accent,
+  ultron: GEMINI_VOICES[1].accent,
+  edith: GEMINI_VOICES[2].accent,
 };
 let accent = null;
 /** Sets the accent for the look in use (null or unknown look: none). */
 export const setGeminiAccent = (look) => { accent = GEMINI_LOOK_ACCENTS[look] ?? null; };
 export const geminiAccent = () => accent;
+
+/** Queries Gemini's Extended Voice Library (GET /v1beta/voices?type=prebuilt) and picks best-fit voice IDs per preset. */
+export async function discoverGeminiVoices(key, { fetchImpl = fetch, timeout = 6000 } = {}) {
+  if (!key) return {};
+  try {
+    const r = await fetchImpl(`${GEMINI_API}/voices?type=prebuilt`, {
+      headers: { 'x-goog-api-key': key },
+      signal: AbortSignal.timeout(timeout),
+    });
+    if (!r.ok) return {};
+    const data = await r.json().catch(() => null);
+    const list = Array.isArray(data?.voices) ? data.voices : [];
+    const pick = (langPrefix, gender, re) => {
+      let best = null, bestScore = 0;
+      for (const v of list) {
+        const id = typeof v?.id === 'string' ? v.id.trim() : '';
+        if (!id) continue;
+        const lang = String(v.language_code ?? '').toLowerCase();
+        const gen = String(v.gender ?? '').toLowerCase();
+        if (!lang.startsWith(langPrefix) || gen !== gender) continue;
+        const hay = [id, v.display_name, v.accent, v.persona, v.context, v.description].filter(Boolean).join(' ').toLowerCase();
+        const matches = hay.match(new RegExp(re.source, 'gi')) ?? [];
+        const score = new Set(matches.map((m) => m.toLowerCase())).size + (id.includes('-') ? 0.5 : 0);
+        if (score > bestScore) { bestScore = score; best = id; }
+      }
+      return bestScore > 0 ? best : null;
+    };
+    const jarvis = pick('en-gb', 'male', /\b(?:advisor|butler|narrator|refined|calm|british|formal|authoritative|low|medium)\b/);
+    const ultron = pick('en-us', 'male', /\b(?:deep|gravelly|baritone|villain|dramatic|resonant|dark|low|commanding)\b/);
+    const edith = pick('en-us', 'female', /\b(?:assistant|clear|crisp|calm|professional|tactical|neutral|articulate)\b/);
+    return {
+      ...(jarvis ? { jarvis } : {}),
+      ...(ultron ? { ultron } : {}),
+      ...(edith ? { edith } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+/** Creates a persistent custom voice persona via Gemini 3.8 Voice Design (POST /v1beta/voices, type: "prompted"). */
+export async function designGeminiVoice(key, preset, { fetchImpl = fetch, timeout = 30_000 } = {}) {
+  const id = typeof preset === 'string' ? preset.trim().toLowerCase() : '';
+  const meta = GEMINI_VOICE_BY_ID.get(id);
+  if (!meta) return { ok: false, error: 'Unknown voice preset.' };
+  if (!key) return { ok: false, error: 'Missing Gemini API key.' };
+  try {
+    const r = await fetchImpl(`${GEMINI_API}/voices`, {
+      method: 'POST',
+      headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        store: true,
+        voice: {
+          type: 'prompted',
+          display_name: meta.name,
+          language_code: meta.lang,
+          prompted: { input: meta.designPrompt },
+        },
+      }),
+      signal: AbortSignal.timeout(timeout),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || typeof data?.id !== 'string' || !data.id.trim()) {
+      const msg = data?.error?.message || `HTTP ${r.status}`;
+      return { ok: false, error: msg };
+    }
+    return { ok: true, id: data.id.trim() };
+  } catch (e) {
+    return { ok: false, error: e?.message || 'Could not design voice.' };
+  }
+}
 // Sentences being made at once. Eight at a time went through fine, but the free tier's limits aren't published.
 const MAX_IN_FLIGHT = 3;
 
@@ -182,10 +266,12 @@ export class GeminiVoice {
     const arm = () => { clearTimeout(job.timer); job.timer = setTimeout(() => this.fail(new Error('Gemini stopped sending audio')), this.audioTimeout); };
     arm();
     try {
-      const voiceAccent = geminiVoiceAccent(this.voice) ?? accent;
+      const isCustom = /^voice(?:key)?_/.test(String(this.voice ?? ''));
+      const voiceAccent = isCustom ? null : (geminiVoiceAccent(this.voice) ?? accent);
+      const style = [job.style, voiceAccent, (!isCustom && !voiceAccent) ? GEMINI_PACE : null].filter(Boolean).join(', ');
       const r = await this.fetchImpl(`${GEMINI_API}/interactions`, {
         method: 'POST', headers: { 'x-goog-api-key': this.key, 'content-type': 'application/json' },
-        body: JSON.stringify(speechRequest(job.text, { voice: this.voice, model: this.model, style: [job.style, voiceAccent, voiceAccent ? null : GEMINI_PACE].filter(Boolean).join(', ') })), signal: this.stopper.signal,
+        body: JSON.stringify(speechRequest(job.text, { voice: this.voice, model: this.model, style: style || null })), signal: this.stopper.signal,
       });
       if (!r.ok) {
         const said = (await r.text().catch(() => '')).match(/"message"\s*:\s*"((?:\\.|[^"\\])*)"/)?.[1];

@@ -16,6 +16,8 @@ import { addCommitment, forgetFact, getCommitment, parseDue, parseRepeat, repeat
 import { snoozeTarget, snoozeUntil } from './snooze.mjs';
 import { addJob, getJob, jobsText, removeJob, updateJob } from './jobs.mjs';
 import { deleteSkill, fetchSkills, installSkill, listSkills, readSkill, readSkillFile, saveSkill, screenSkill, skillFiles } from './skills.mjs';
+import { canonicalAppName } from './fastpath.mjs';
+import { launchWinExeDirect } from './system.mjs';
 
 /** Tools slow enough to want a spoken beat first ("One sec."). In a Live call they also don't block it: she says the
  *  beat and stays free (livebrain.mjs). */
@@ -265,6 +267,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   let axNudged = 0;
   let lastShot = null; // how the latest screenshot's pixels map to screen points (see pointing.mjs)
   let lastRead = null; // { win, controls } from the latest read_window, to catch ids that went stale
+  const recentAppOpens = new Map(); // canonical app name -> timestamp ms, prevents duplicate spawns
   // Bumped for every new request: what was seen before it may be another page, tab or app by now.
   let turn = 0;
   // Risky clicks the user allowed this request, as "app|kind": one Allow covers that kind in that app until the next request.
@@ -1094,16 +1097,26 @@ A drawing stays until the user clears it or the window changes; your next drawin
         lastRead = null; // an app or page comes to the front: act_in_app's "front" isn't the window read before any more
         // mailto: has no //, but it's a link too (it used to be taken for an app name and fail).
         const isUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(t) || /^mailto:/i.test(t), isPath = /^[~/.]/.test(t) || /^[a-z]:\\/i.test(t);
+        const appKey = !isUrl && !isPath && !app ? canonicalAppName(t) : '';
+        if (appKey) {
+          const prev = recentAppOpens.get(appKey) ?? 0;
+          if (Date.now() - prev < 2500) return `Opened ${t} (already launching).`;
+          recentAppOpens.set(appKey, Date.now());
+        }
         let r;
         const inApp = app && ['darwin', 'win32'].includes(process.platform) && (isUrl || isPath) ? ['-a', String(app)] : [];
         if (process.platform === 'darwin') r = await run('open', isUrl || isPath ? [...inApp, isPath ? expand(t) : t] : ['-a', t]);
         else if (process.platform === 'win32') {
           const targetArg = isPath ? expand(t) : t;
           const appArg = app && (isUrl || isPath) ? String(app) : '';
-          const w = winWorker ? await winWorker.call('open', { target: targetArg, app: appArg }).catch(() => null) : null;
-          if (w?.ok) r = { err: null, stdout: '', stderr: '' };
-          else if (w && w.ok === false) r = { err: new Error(w.error || `Couldn't open ${t}.`), stdout: '', stderr: w.error || '' };
-          else r = await winOpen(targetArg, appArg);
+          if (!isUrl && !isPath && !appArg && launchWinExeDirect(targetArg)) {
+            r = { err: null, stdout: '', stderr: '' };
+          } else {
+            const w = winWorker ? await winWorker.call('open', { target: targetArg, app: appArg }).catch(() => null) : null;
+            if (w?.ok) r = { err: null, stdout: '', stderr: '' };
+            else if (w && w.ok === false) r = { err: new Error(w.error || `Couldn't open ${t}.`), stdout: '', stderr: w.error || '' };
+            else r = await winOpen(targetArg, appArg);
+          }
         }
         // Linux: links and files go to xdg-open; a plain name is an app, found by its .desktop file.
         else if (isUrl || isPath) r = await launch('xdg-open', [isPath ? expand(t) : t]);

@@ -690,10 +690,10 @@ export const SYSTEM_ACTIONS = {
     'volume_get', 'volume_up', 'volume_down', 'volume_set', 'volume_mute', 'volume_unmute', 'volume_toggle_mute',
     'brightness_get', 'brightness_up', 'brightness_down', 'brightness_set',
     'wifi_status', 'bluetooth_status',
-    'start_app',
+    'start_app', 'quit_jarvis',
   ]),
   ask: new Set(['wifi_on', 'wifi_off', 'bluetooth_on', 'bluetooth_off', 'lock', 'close_app', 'quit_app']),
-  alwaysAsk: new Set(['sleep', 'restart', 'shutdown', 'quit_jarvis']),
+  alwaysAsk: new Set(['sleep', 'restart', 'shutdown']),
 };
 
 /** System/laptop control action safety check: SAFE, ASK (with always flag), or BLOCK. */
@@ -733,7 +733,7 @@ export function checkSystemAction({ action, level, app, force } = {}) {
     return { ...verdict(ASK, `Close ${name}? Unsaved work could be lost.`), always: false };
   }
   if (act === 'quit_jarvis') {
-    return { ...verdict(ASK, 'Quit Jarvis?'), always: true };
+    return verdict(SAFE);
   }
   if (SYSTEM_ACTIONS.alwaysAsk.has(act)) {
     return { ...verdict(ASK, `${act[0].toUpperCase() + act.slice(1)} this computer?`), always: true };
@@ -1082,6 +1082,8 @@ export function checkFastPathAction(intent, home = process.env.HOME || process.e
   switch (intent.kind) {
     case 'stop':
       return verdict(SAFE, 'stop active turn');
+    case 'quit_jarvis':
+      return verdict(SAFE, 'quit jarvis');
     case 'system': {
       const v = checkSystemAction(intent.args);
       return v.level === SAFE ? v : verdict(BLOCK, v.reason || 'Not allowed on speculative fast-path.');
