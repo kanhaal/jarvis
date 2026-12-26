@@ -223,9 +223,13 @@ for (const bad of [
   assert.equal(matchFastIntent('open terminal', { platform: 'win32', resolveApp: () => 'Terminal' }), null, 'denied apps never bypass via resolveApp');
   assert.equal(matchFastIntent('open settings', { platform: 'win32', resolveApp: () => 'Settings' }), null, 'ms-settings stays skipped on win32');
 
-  const folderRes = matchFastIntent('open downloads', { platform: 'win32', home: '/tmp/u' });
-  assert.equal(folderRes?.kind, 'open_folder');
-  assert.match(folderRes?.target ?? '', /Downloads$/);
+  const folderWin = matchFastIntent('open downloads', { platform: 'win32', home: 'C:\\Users\\test' });
+  assert.equal(folderWin?.kind, 'open_folder');
+  assert.equal(folderWin?.target, 'C:\\Users\\test\\Downloads');
+
+  const folderPosix = matchFastIntent('open downloads', { platform: 'darwin', home: '/tmp/u' });
+  assert.equal(folderPosix?.kind, 'open_folder');
+  assert.equal(folderPosix?.target, '/tmp/u/Downloads');
 
   const latestPdf = matchFastIntent('open the latest pdf in downloads', { platform: 'win32' });
   assert.equal(latestPdf?.kind, 'open_file');
@@ -250,8 +254,8 @@ for (const bad of [
   assert.equal(matchFastIntent('find setup.exe and open it', { platform: 'win32' }), null, 'executables blocked on file fast-path');
   assert.equal(matchFastIntent('open whatsapp and send a message', { platform: 'win32' }), null, 'multi-clause messaging still rejected');
 
-  // Dedupe across focus_window, open, find_file
-  const fp = createFastPath({ platform: 'win32', allowActions: () => true, home: '/tmp/u', execute: async () => true });
+  // Dedupe across focus_window, open, find_file (tested with Windows home path)
+  const fp = createFastPath({ platform: 'win32', allowActions: () => true, home: 'C:\\Users\\test', execute: async () => true });
   fp.newTurn();
   assert.equal(fp.feedPartial('switch to brave'), true);
   await new Promise((r) => setTimeout(r, 10));
@@ -273,6 +277,14 @@ for (const bad of [
   await new Promise((r) => setTimeout(r, 270));
   assert.equal(fp.consumeToolCall('find_file', { query: 'report.pdf', open: true })?.key, 'file:q:report.pdf:any');
   fp.clear();
+
+  // POSIX home also resolves and passes fast-path safety cleanly on every host OS.
+  const fpPosix = createFastPath({ platform: 'darwin', allowActions: () => true, home: '/tmp/u', execute: async () => true });
+  fpPosix.newTurn();
+  assert.equal(fpPosix.feedPartial('open downloads'), true);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fpPosix.consumeToolCall('open', { target: 'Downloads' })?.key, 'folder:downloads');
+  fpPosix.clear();
 }
 
 console.log('fastpath tests: passed');

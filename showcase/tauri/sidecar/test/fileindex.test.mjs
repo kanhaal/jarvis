@@ -33,6 +33,9 @@ process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
   assert.equal(resolveKnownFolder('Downloads/report.pdf', { home: fakeHome }), path.join(fakeHome, 'Downloads', 'report.pdf'));
   assert.equal(resolveKnownFolder('Second Brain', { home: fakeHome, secondBrainDir: brain }), brain);
   assert.equal(resolveKnownFolder('Spotify', { home: fakeHome }), null);
+  assert.equal(resolveKnownFolder('Downloads', { home: 'C:\\Users\\test', exists: () => false }), 'C:\\Users\\test\\Downloads', 'preserves Windows separators');
+  assert.equal(resolveKnownFolder('Downloads/report.pdf', { home: 'C:\\Users\\test', exists: () => false }), 'C:\\Users\\test\\Downloads\\report.pdf');
+  assert.equal(resolveKnownFolder('Downloads', { home: '/tmp/u', exists: () => false }), '/tmp/u/Downloads', 'preserves POSIX separators even on Windows');
 }
 
 // createFileIndex searches safely, ranks by relevance & recency, excludes secrets & executables from auto-open.

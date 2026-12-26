@@ -93,18 +93,20 @@ export function resolveKnownFolder(raw, {
   const headRaw = parts[0].toLowerCase().replace(/^my\s+/, '').replace(/\s+(folder|directory|dir)$/, '').trim();
   const rest = parts.slice(1).filter(Boolean);
 
+  const joinFor = (base, ...segs) => ((/^[a-z]:[\\/]/i.test(base) || base.includes('\\')) ? path.win32.join : path.posix.join)(base, ...segs);
+
   const candidatesFor = (key) => {
     switch (key) {
-      case 'downloads': case 'download': return [path.join(home, 'Downloads')];
-      case 'desktop': return [path.join(home, 'Desktop'), path.join(home, 'OneDrive', 'Desktop')];
-      case 'documents': case 'document': case 'docs': return [path.join(home, 'Documents'), path.join(home, 'OneDrive', 'Documents')];
-      case 'pictures': case 'picture': case 'photos': case 'images': return [path.join(home, 'Pictures'), path.join(home, 'OneDrive', 'Pictures')];
-      case 'screenshots': case 'screenshot': return [path.join(home, 'Pictures', 'Screenshots'), path.join(home, 'OneDrive', 'Pictures', 'Screenshots'), path.join(home, 'Desktop')];
-      case 'videos': case 'video': case 'movies': return [path.join(home, 'Videos'), path.join(home, 'Movies'), path.join(home, 'OneDrive', 'Videos')];
-      case 'music': case 'songs': return [path.join(home, 'Music'), path.join(home, 'OneDrive', 'Music')];
-      case 'onedrive': return [path.join(home, 'OneDrive')];
+      case 'downloads': case 'download': return [joinFor(home, 'Downloads')];
+      case 'desktop': return [joinFor(home, 'Desktop'), joinFor(home, 'OneDrive', 'Desktop')];
+      case 'documents': case 'document': case 'docs': return [joinFor(home, 'Documents'), joinFor(home, 'OneDrive', 'Documents')];
+      case 'pictures': case 'picture': case 'photos': case 'images': return [joinFor(home, 'Pictures'), joinFor(home, 'OneDrive', 'Pictures')];
+      case 'screenshots': case 'screenshot': return [joinFor(home, 'Pictures', 'Screenshots'), joinFor(home, 'OneDrive', 'Pictures', 'Screenshots'), joinFor(home, 'Desktop')];
+      case 'videos': case 'video': case 'movies': return [joinFor(home, 'Videos'), joinFor(home, 'Movies'), joinFor(home, 'OneDrive', 'Videos')];
+      case 'music': case 'songs': return [joinFor(home, 'Music'), joinFor(home, 'OneDrive', 'Music')];
+      case 'onedrive': return [joinFor(home, 'OneDrive')];
       case 'home': case 'user': case 'user folder': return [home];
-      case 'recent': case 'recent files': return [path.join(home, 'AppData', 'Roaming', 'Microsoft', 'Windows', 'Recent'), path.join(home, 'Downloads')];
+      case 'recent': case 'recent files': return [joinFor(home, 'AppData', 'Roaming', 'Microsoft', 'Windows', 'Recent'), joinFor(home, 'Downloads')];
       case 'second brain': case 'brain': return secondBrainDir ? [secondBrainDir] : [];
       default: return [];
     }
@@ -123,11 +125,11 @@ export function resolveKnownFolder(raw, {
   const cands = candidatesFor(headRaw);
   if (!cands.length) return null;
   for (const c of cands) {
-    const joined = path.join(c, ...rest);
+    const joined = joinFor(c, ...rest);
     try { if (exists(joined)) return joined; } catch {}
   }
   const base = cands.find((c) => { try { return exists(c); } catch { return false; } }) ?? cands[0];
-  return path.join(base, ...rest);
+  return joinFor(base, ...rest);
 }
 
 function normTokens(s) {
