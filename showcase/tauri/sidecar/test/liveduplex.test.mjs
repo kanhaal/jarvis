@@ -335,4 +335,25 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   duplex.stop();
 }
 
+{ // Rejected Extended Library override in Duplex falls back automatically to the core prebuilt voice.
+  const base = fakeTransport();
+  let calls = 0;
+  const tr = {
+    ...base,
+    create: async (params) => {
+      calls++;
+      if (calls === 1) throw new Error('INVALID_ARGUMENT: unsupported voice Neno');
+      return base.create(params);
+    },
+  };
+  const out = [];
+  const duplex = createLiveDuplex({ emit: (e) => out.push(e), key: 'k', voice: 'ultron', voiceOverrides: { ultron: 'Neno' }, systemInstruction: 'You are Ultron.', transport: tr });
+  await duplex.start();
+  assert.equal(calls, 2, 'retries create once without rejected override');
+  assert.equal(base.created[0].generation_config.speech_config[0].voice, 'Algenib');
+  assert.equal(duplex.state, 'listening');
+  assert.ok(!out.some((e) => e.type === 'error'));
+  duplex.stop();
+}
+
 console.log('liveduplex tests: passed');

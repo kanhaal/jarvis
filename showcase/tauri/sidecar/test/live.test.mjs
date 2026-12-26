@@ -418,4 +418,40 @@ const audio = (data) => ({ serverContent: { modelTurn: { parts: [{ inlineData: {
   live.stop();
 }
 
+{ // Rejected Extended Library override falls back automatically to the core prebuilt voice (on 1007 close and connect error).
+  const t = fakeTransport();
+  const out = [];
+  let n = 0;
+  const connect = async (p) => {
+    const s = await t.connect(p);
+    if (n++ === 0) s.drop(1007, 'Unsupported voice name');
+    return s;
+  };
+  const live = createLive({ connect, emit: (e) => out.push(e), key: 'k', model: 'gemini-3.8-live', voice: 'jarvis', voiceOverrides: { jarvis: 'en-gb-rp-99' }, systemInstruction: '' });
+  await live.start();
+  await tick();
+  assert.equal(t.calls.length, 2, 'retries once without override on 1007');
+  assert.equal(t.calls[0].params.config.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'en-gb-rp-99');
+  assert.equal(t.calls[1].params.config.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Charon');
+  assert.equal(live.state, 'listening');
+  assert.ok(!out.some((e) => e.type === 'error'));
+  live.stop();
+
+  const t2 = fakeTransport();
+  const out2 = [];
+  let m = 0;
+  const connect2 = async (p) => {
+    if (m++ === 0) throw new Error('INVALID_ARGUMENT: unsupported prebuilt voice');
+    return t2.connect(p);
+  };
+  const live2 = createLive({ connect: connect2, emit: (e) => out2.push(e), key: 'k', model: 'gemini-3.8-live', voice: 'ultron', voiceOverrides: { ultron: 'Neno' }, systemInstruction: '' });
+  await live2.start();
+  await tick();
+  assert.equal(t2.calls.length, 1);
+  assert.equal(t2.calls[0].params.config.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Algenib');
+  assert.equal(live2.state, 'listening');
+  assert.ok(!out2.some((e) => e.type === 'error'));
+  live2.stop();
+}
+
 console.log('live ok');

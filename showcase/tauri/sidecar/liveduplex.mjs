@@ -100,7 +100,10 @@ export function createLiveDuplex({
   let userText = '';
   let modelText = '';
   const transcripts = new Map(); // transcript_id -> { source, text }
+  let allowOverride = true;
   const live = { state: 'closed' };
+  const isVoiceReject = (msg) => /voice|prebuilt|invalid_argument|unsupported/i.test(String(msg ?? ''));
+  const usingOverride = () => !!(allowOverride && voice && resolveGeminiVoice(voice, val(voiceOverrides)) !== resolveGeminiVoice(voice, null));
 
   const setState = (s) => { if (live.state !== s) { live.state = s; emit({ type: 'state', state: s }); } };
   const clearRetry = () => { if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; } };
@@ -302,7 +305,7 @@ export function createLiveDuplex({
           generation_config: {
             thinking_level: level,
             audio_config: { input_stream: `audio/pcm;rate=${LIVE_IN_RATE}` },
-            ...(voice ? { speech_config: [{ voice: resolveGeminiVoice(voice, val(voiceOverrides)), language: geminiVoiceLang(voice) || language }] } : {}),
+            ...(voice ? { speech_config: [{ voice: resolveGeminiVoice(voice, allowOverride ? val(voiceOverrides) : null), language: geminiVoiceLang(voice) || language }] } : {}),
           },
         }), 'creating Gemini Live Duplex session');
         if (g !== gen || stopped) return;
@@ -321,6 +324,10 @@ export function createLiveDuplex({
     } catch (err) {
       if (g !== gen || stopped) return;
       const why = reasonFor(err?.message);
+      if (!resuming && !interactionId && why !== 'key' && why !== 'quota' && usingOverride() && isVoiceReject(err?.message)) {
+        allowOverride = false;
+        return connectNow(g, false);
+      }
       if (resuming && interactionId && !why) { open(true); return; }
       fail(why ?? 'network', err?.message);
     }
@@ -355,6 +362,7 @@ export function createLiveDuplex({
       interactionId = null;
       tries = 0;
       userTurn = true;
+      allowOverride = true;
       transcripts.clear();
       await open(false);
     },

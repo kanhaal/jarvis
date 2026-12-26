@@ -867,6 +867,7 @@
           const activePreset = VOICE_LABELS[state.geminiVoice] ? state.geminiVoice : 'jarvis';
           const map = tts === 'fish' ? (state.customFishVoices ?? {}) : tts === 'gemini' ? (state.customGeminiVoices ?? {}) : (state.customStudioVoices ?? {});
           const savedId = map[activePreset] ?? '';
+          const libId = tts === 'gemini' ? (state.discoveredGeminiVoices?.[activePreset] ?? '') : '';
           const inp = el('input', {
             type: 'text',
             value: savedId,
@@ -875,18 +876,67 @@
             autocomplete: 'off',
             spellcheck: false,
           });
+          const remixInp = tts === 'gemini' ? el('input', {
+            type: 'text',
+            value: '',
+            placeholder: 'Refine voice (e.g. deeper, calmer, more British RP)',
+            'aria-label': `Refine ${VOICE_LABELS[activePreset]} voice`,
+            autocomplete: 'off',
+            spellcheck: false,
+          }) : null;
+          const quickRefines = tts === 'gemini' ? ({
+            jarvis: [
+              ['More British RP', 'Stronger modern London Received Pronunciation with crisper t-releases and polished RP vowels.'],
+              ['Calmer & drier', 'Calmer, slightly slower butler cadence with drier understated wit.'],
+              ['Warmer', 'Slightly warmer, smoother resonant mid-baritone tone while staying poised.'],
+            ],
+            ultron: [
+              ['Deeper & velvety', 'Deeper, darker velvety baritone resonance with silky low-end weight.'],
+              ['More theatrical', 'More deliberate, theatrical pacing with subtle dramatic micro-pauses.'],
+              ['Subtle rasp', 'Add a subtle husky metallic rasp and wry sardonic poise.'],
+            ],
+            edith: [
+              ['Crisper HUD', 'Ultra-crisp tactical articulation, slightly brisker status-report cadence.'],
+              ['Slightly warmer', 'Slightly warmer, approachable clarity while remaining poised and analytical.'],
+              ['Steadier pitch', 'Flatter, steadier pitch contour with clean studio-neutral precision.'],
+            ],
+          }[activePreset] ?? []) : [];
+          let remixRow = null;
+          let chipRow = null;
+          if (tts === 'gemini') {
+            remixRow = el('div', { className: 'keyform' },
+              el('span', { className: 'px field' }, remixInp),
+              btn('Remix', () => {
+                const tweak = remixInp.value.trim();
+                if (!tweak) return note('Enter a refinement instruction first.');
+                send({ type: 'panel_remix_voice', preset: activePreset, tweak });
+              }, { kind: 'ghost mini', k: 'preset-voice-remix', title: `Refine ${VOICE_LABELS[activePreset]} with Gemini 3.8 Voice Remixing (falls back to fresh Voice Design on Free Tier)` }));
+            remixRow.style.marginTop = '6px';
+            chipRow = el('div', { className: 'row-btns' },
+              quickRefines.map(([label, tweak]) => btn(label, () => {
+                remixInp.value = tweak;
+                send({ type: 'panel_remix_voice', preset: activePreset, tweak });
+              }, { kind: 'ghost mini', k: `preset-voice-chip:${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, title: tweak })));
+            chipRow.style.flexWrap = 'wrap';
+            chipRow.style.gap = '6px';
+            chipRow.style.marginTop = '6px';
+          }
           const hint = tts === 'fish'
             ? `Pre-wired with the top community ${VOICE_LABELS[activePreset]} voice model. Paste a different Fish reference ID to override it.`
             : tts === 'gemini'
-              ? `Click Design to generate a custom ${VOICE_LABELS[activePreset]} voice via Gemini 3.8 Voice Design (Classic TTS), or paste a voice ID. For exact movie voice cloning, switch to Fish Audio or VoiceStudio.`
+              ? `Classic TTS uses Gemini 3.8 Voice Design & Remixing (stored in your project; Remixing needs Paid Tier 1+, Free Tier designs a fresh take). Live mode automatically matches the closest Extended Voice Library speaker.`
               : `Optionally bind your own ${T} voice model directly to ${VOICE_LABELS[activePreset]} in Classic mode.`;
           return el('div', { className: 'reveal', 'data-anim': 'preset-voice' },
             el('p', { className: 'sub', textContent: `Custom 1:1 voice ID · ${VOICE_LABELS[activePreset]}` }),
             el('div', { className: 'keyform' },
               el('span', { className: 'px field' }, inp),
               btn('Save', () => send({ type: 'panel_preset_voice', provider: tts, preset: activePreset, voiceId: inp.value.trim() }), { kind: 'ghost mini', k: 'preset-voice-save' }),
-              tts === 'gemini' ? btn('Design', () => send({ type: 'panel_design_voice', preset: activePreset }), { kind: 'ghost mini', k: 'preset-voice-design', title: `Generate a custom ${VOICE_LABELS[activePreset]} voice with Gemini 3.8 Voice Design` }) : null,
+              tts === 'gemini' ? btn(savedId ? 'New take' : 'Design', () => send({ type: 'panel_design_voice', preset: activePreset }), { kind: 'ghost mini', k: 'preset-voice-design', title: `Generate a custom ${VOICE_LABELS[activePreset]} voice with Gemini 3.8 Voice Design` }) : null,
+              tts === 'gemini' ? btn('Design all 3', () => send({ type: 'panel_design_all_voices' }), { kind: 'ghost mini', k: 'preset-voice-design-all', title: 'Generate custom J.A.R.V.I.S., Ultron, and E.D.I.T.H. voices in parallel' }) : null,
               savedId ? btn('Reset', () => send({ type: 'panel_preset_voice', provider: tts, preset: activePreset, voiceId: '' }), { kind: 'ghost mini', k: 'preset-voice-reset' }) : null),
+            libId ? el('p', { className: 'why', textContent: `Live library voice: ${libId}` }) : null,
+            remixRow,
+            chipRow,
             el('p', { className: 'why wrap', textContent: hint }));
         })() : null,
         local ? null : el('div', { className: 'setting' },

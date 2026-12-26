@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { GeminiVoice, geminiAccount, plain, speechRequest, GEMINI_API, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_ACCENTS, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_TAGS, GEMINI_VOICES, setGeminiAccent, geminiAccent, resolveGeminiVoice, normalizeGeminiVoice, geminiVoiceMeta, geminiVoiceAccent, geminiVoiceLang, geminiLiveAccent, discoverGeminiVoices, designGeminiVoice } from '../gemini.mjs';
+import { GeminiVoice, geminiAccount, plain, speechRequest, GEMINI_API, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_ACCENTS, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_TAGS, GEMINI_VOICES, setGeminiAccent, geminiAccent, resolveGeminiVoice, normalizeGeminiVoice, geminiVoiceMeta, geminiVoiceAccent, geminiVoiceDelivery, geminiVoiceLang, geminiLiveAccent, discoverGeminiVoices, listDesignedGeminiVoices, designGeminiVoice, remixGeminiVoice } from '../gemini.mjs';
 import { VOICE_CUES } from '../speech.mjs';
 
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
@@ -37,7 +37,7 @@ const run = (opts = {}, answer = null) => {
 assert.equal(GEMINI_VOICES.length, 3);
 assert.deepEqual(GEMINI_VOICES.map((x) => x.id), ['jarvis', 'ultron', 'edith']);
 assert.equal(GEMINI_DEFAULT_VOICE, 'jarvis');
-assert.ok(GEMINI_VOICES.every((x) => x.id && x.name && x.style && x.prebuilt && x.accent && x.liveAccent && x.preview));
+assert.ok(GEMINI_VOICES.every((x) => x.id && x.name && x.style && x.prebuilt && x.accent && x.delivery && x.region && x.accentName && x.gender && x.pitch && x.designPrompt && x.liveAccent && x.preview));
 assert.equal(geminiVoiceMeta('JARVIS')?.prebuilt, 'Charon');
 assert.equal(geminiVoiceMeta('nope'), null);
 assert.equal(resolveGeminiVoice('jarvis'), 'Charon');
@@ -58,12 +58,13 @@ assert.equal(normalizeGeminiVoice('Zephyr'), 'edith');
 assert.equal(normalizeGeminiVoice('Sulafat'), 'edith');
 assert.equal(normalizeGeminiVoice('UnknownVoice', 'ultron'), 'ultron');
 assert.equal(geminiVoiceAccent('ultron'), GEMINI_VOICES[1].accent);
+assert.equal(geminiVoiceDelivery('jarvis'), GEMINI_VOICES[0].delivery);
 assert.equal(geminiLiveAccent('edith'), GEMINI_VOICES[2].liveAccent);
 
 // Fish voice cues never reach Gemini (it would read them out); the first mood becomes the style.
 assert.deepEqual(plain('[warm] Hello there.'), { text: 'Hello there.', style: 'warm' });
 assert.deepEqual(plain('[quietly proud] Done.'), { text: 'Done.', style: 'quietly proud' });
-assert.deepEqual(plain('[chuckling] Ha, [emphasis] yes.'), { text: '<giggle> Ha, yes.', style: null }, 'a sound is a Gemini tag, not a style');
+assert.deepEqual(plain('[chuckling] Ha, [emphasis] yes.'), { text: '<chuckle> Ha, yes.', style: null }, 'a sound is a Gemini tag, not a style');
 assert.deepEqual(plain('[break] [excited] It worked!'), { text: '<short pause> It worked!', style: 'excited' });
 assert.deepEqual(plain('[warm] Long day. [sighing] Right.'), { text: 'Long day. <sigh> Right.', style: 'warm' }, 'a sound mid-reply keeps its place');
 assert.deepEqual(plain('[audience laughing] Ta-da.'), { text: 'Ta-da.', style: null }, 'a sound Gemini has no tag for is dropped');
@@ -204,51 +205,144 @@ assert.equal(resolveGeminiVoice('jarvis', { jarvis: 'en-GB-Arthur' }), 'en-GB-Ar
 assert.equal(resolveGeminiVoice('', { jarvis: 'voice_def' }), 'voice_def');
 assert.equal(resolveGeminiVoice('ultron', null), 'Algenib');
 
-// Extended Voice Library discovery picks matching en-GB / en-US voices and falls back to {} on error.
+// Extended Voice Library discovery sends filtered page_size=250 queries, scores personas with negative penalties, skips core-30, and falls back to {} on error.
 {
+  const urls = [];
   const listFetch = async (url, init) => {
-    assert.equal(url, `${GEMINI_API}/voices?type=prebuilt`);
+    urls.push(url);
     assert.equal(init.headers['x-goog-api-key'], 'k');
+    assert.match(url, /page_size=250/);
+    if (url.includes('language_code=en-GB')) {
+      return {
+        ok: true,
+        json: async () => ({
+          voices: [
+            { id: 'Charon', language_code: 'en-GB', gender: 'male', persona: 'british rp london butler advisor' }, // core prebuilt skipped
+            { id: 'en-gb-scot-1', language_code: 'en-GB', gender: 'male', persona: 'scottish edinburgh calm advisor' }, // penalized
+            { id: 'en-gb-elder-1', language_code: 'en-GB', gender: 'male', persona: 'elderly cockney british butler' }, // penalized
+            { id: 'en-gb-advisor-1', language_code: 'en-GB', gender: 'male', pitch: 'medium', persona: 'calm refined london rp british butler advisor' },
+          ],
+        }),
+      };
+    }
+    if (url.includes('pitch=low')) {
+      return {
+        ok: true,
+        json: async () => ({
+          voices: [
+            { id: 'en-us-cheerful-1', language_code: 'en-US', gender: 'male', pitch: 'low', persona: 'cheerful upbeat southern friendly deep baritone' },
+            { id: 'en-us-deep-1', language_code: 'en-US', gender: 'male', pitch: 'low', persona: 'deep gravelly resonant baritone' },
+            { id: 'Neno', language_code: 'en-US', gender: 'male', pitch: 'low', persona: 'deep and velvety baritone' },
+          ],
+        }),
+      };
+    }
     return {
       ok: true,
       json: async () => ({
         voices: [
-          { id: 'en-gb-advisor-1', language_code: 'en-GB', gender: 'male', persona: 'calm refined british butler advisor' },
-          { id: 'en-us-deep-1', language_code: 'en-US', gender: 'male', persona: 'deep gravelly resonant baritone' },
-          { id: 'en-us-tac-1', language_code: 'en-US', gender: 'female', persona: 'clear crisp tactical assistant' },
+          { id: 'en-us-bubbly-1', language_code: 'en-US', gender: 'female', pitch: 'medium', persona: 'sultry bubbly southern digital assistant' },
+          { id: 'en-us-tac-1', language_code: 'en-US', gender: 'female', pitch: 'medium', persona: 'clear crisp tactical assistant' },
+          { id: 'Tari', language_code: 'en-US', gender: 'female', pitch: 'medium', persona: 'confident and clear digital assistant' },
         ],
       }),
     };
   };
   assert.deepEqual(await discoverGeminiVoices('k', { fetchImpl: listFetch }), {
     jarvis: 'en-gb-advisor-1',
-    ultron: 'en-us-deep-1',
-    edith: 'en-us-tac-1',
+    ultron: 'Neno',
+    edith: 'Tari',
   });
+  assert.equal(urls.length, 3);
   assert.deepEqual(await discoverGeminiVoices('k', { fetchImpl: async () => ({ ok: false, status: 500 }) }), {});
   assert.deepEqual(await discoverGeminiVoices('k', { fetchImpl: async () => { throw new Error('offline'); } }), {});
 }
 
-// Gemini 3.8 Voice Design sends POST /voices with type: 'prompted' and handles errors cleanly.
+// listDesignedGeminiVoices returns the newest prompted voice_... ID per character preset and ignores unknowns.
+{
+  const listRes = await listDesignedGeminiVoices('k', {
+    fetchImpl: async (url, init) => {
+      assert.equal(url, `${GEMINI_API}/voices?type=prompted&page_size=100`);
+      assert.equal(init.headers['x-goog-api-key'], 'k');
+      return {
+        ok: true,
+        json: async () => ({
+          voices: [
+            { id: 'voice_j_new', display_name: 'J.A.R.V.I.S.' },
+            { id: 'voice_j_old', display_name: 'jarvis' },
+            { id: 'not_a_voice', display_name: 'Ultron' },
+            { id: 'voice_u_1', display_name: 'Ultron' },
+            { id: 'voice_other', display_name: 'Narrator' },
+            { id: 'voice_e_1', display_name: 'E.D.I.T.H.' },
+          ],
+        }),
+      };
+    },
+  });
+  assert.deepEqual(listRes, { jarvis: 'voice_j_new', ultron: 'voice_u_1', edith: 'voice_e_1' });
+  assert.deepEqual(await listDesignedGeminiVoices('k', { fetchImpl: async () => ({ ok: false, status: 500 }) }), {});
+  assert.deepEqual(await listDesignedGeminiVoices(''), {});
+}
+
+// Gemini 3.8 Voice Design sends full schema POST /voices with type: 'prompted', returns sampleAudio, and handles errors cleanly.
 {
   let sent = null;
   const designFetch = async (url, init) => {
     sent = { url, method: init.method, body: JSON.parse(init.body) };
-    return { ok: true, json: async () => ({ id: 'voice_jarvis_1' }) };
+    return { ok: true, json: async () => ({ id: 'voice_jarvis_1', sample_audio: { data: 'U0FNUExF' } }) };
   };
-  assert.deepEqual(await designGeminiVoice('k', 'jarvis', { fetchImpl: designFetch }), { ok: true, id: 'voice_jarvis_1' });
+  assert.deepEqual(await designGeminiVoice('k', 'jarvis', { fetchImpl: designFetch, tweak: 'Drier wit.' }), { ok: true, id: 'voice_jarvis_1', sampleAudio: 'U0FNUExF' });
   assert.equal(sent.url, `${GEMINI_API}/voices`);
   assert.equal(sent.method, 'POST');
+  assert.equal(sent.body.voice.model, 'gemini-3.8-flash-tts');
   assert.equal(sent.body.voice.type, 'prompted');
   assert.equal(sent.body.voice.language_code, 'en-GB');
+  assert.equal(sent.body.voice.region_code, 'GB');
+  assert.equal(sent.body.voice.accent, 'British');
+  assert.equal(sent.body.voice.gender, 'male');
+  assert.equal(sent.body.voice.pitch, 'medium');
+  assert.match(sent.body.voice.prompted.input, /Drier wit\.$/);
   const failRes = await designGeminiVoice('k', 'ultron', { fetchImpl: async () => ({ ok: false, status: 400, json: async () => ({ error: { message: 'bad prompt' } }) }) });
   assert.deepEqual(failRes, { ok: false, error: 'bad prompt' });
   assert.equal((await designGeminiVoice('', 'jarvis')).ok, false);
   assert.equal((await designGeminiVoice('k', 'unknown')).ok, false);
 }
 
-// Per-look accent rides on the sentence style for Jarvis and clears when another look is chosen;
-// explicit character voice presets use their own wire voice and accent, while custom voice_ IDs omit accent/pace.
+// Gemini 3.8 Voice Remixing sends prompted.base_voice and falls back to fresh Voice Design on Free Tier 403/400.
+{
+  const calls = [];
+  const remixFetch = async (_url, init) => {
+    calls.push(JSON.parse(init.body));
+    return { ok: true, json: async () => ({ id: 'voice_ultron_rx', sample_audio: { data: 'UlhBVURJTw==' } }) };
+  };
+  assert.deepEqual(
+    await remixGeminiVoice('k', 'ultron', 'Slightly deeper and calmer', { baseVoice: 'Neno', fetchImpl: remixFetch }),
+    { ok: true, id: 'voice_ultron_rx', remixed: true, sampleAudio: 'UlhBVURJTw==' },
+  );
+  assert.equal(calls[0].voice.prompted.base_voice, 'Neno');
+  assert.equal(calls[0].voice.prompted.input, 'Slightly deeper and calmer');
+
+  const fbCalls = [];
+  const fallbackFetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    fbCalls.push(body);
+    if (body.voice.prompted.base_voice) return { ok: false, status: 403, json: async () => ({ error: { message: 'Paid tier required' } }) };
+    return { ok: true, json: async () => ({ id: 'voice_ultron_fb', sample_audio: { data: 'RkI=' } }) };
+  };
+  assert.deepEqual(
+    await remixGeminiVoice('k', 'ultron', 'More theatrical', { baseVoice: 'voice_u_old', fetchImpl: fallbackFetch }),
+    { ok: true, id: 'voice_ultron_fb', remixed: false, sampleAudio: 'RkI=' },
+  );
+  assert.equal(fbCalls.length, 2);
+  assert.equal(fbCalls[1].voice.prompted.base_voice, undefined);
+  assert.match(fbCalls[1].voice.prompted.input, /More theatrical$/);
+  assert.equal((await remixGeminiVoice('k', 'ultron', '   ')).ok, false);
+  assert.equal((await remixGeminiVoice('', 'ultron', 'deeper')).ok, false);
+  assert.equal((await remixGeminiVoice('k', 'unknown', 'deeper')).ok, false);
+}
+
+// Per-look accent rides on the sentence style for core prebuilt voices; Extended Library IDs receive pure delivery only;
+// custom voice_ IDs omit accent/delivery/pace unless an explicit [cue] is present.
 {
   setGeminiAccent('jarvis');
   assert.equal(geminiAccent(), GEMINI_LOOK_ACCENTS.jarvis);
@@ -265,11 +359,26 @@ assert.equal(resolveGeminiVoice('ultron', null), 'Algenib');
     assert.equal(res.calls[0].sent.input[0].content[0].annotations[0].style, `warm, ${expectedAccent}`);
     res.v.abort();
   }
+  const lib = run({ voice: 'en-gb-advisor-1' });
+  lib.v.open(); lib.v.say('Systems online.');
+  await tick();
+  assert.equal(lib.calls[0].sent.generation_config.speech_config[0].voice, 'en-gb-advisor-1');
+  assert.equal(lib.calls[0].sent.input[0].content[0].annotations[0].style, geminiVoiceDelivery('jarvis'), 'library ID sends delivery only (no accent/pace)');
+  lib.v.abort();
+
+  setGeminiAccent('ultron');
+  const neno = run({ voice: 'Neno' });
+  neno.v.open(); neno.v.say('[calm] Beginning.');
+  await tick();
+  assert.equal(neno.calls[0].sent.input[0].content[0].annotations[0].style, `calm, ${geminiVoiceDelivery('ultron')}`);
+  neno.v.abort();
+
   const custom = run({ voice: 'voice_test123' });
-  custom.v.open(); custom.v.say('Systems online.');
+  custom.v.open(); custom.v.say('Systems online.'); custom.v.say('[dry] Very good.');
   await tick();
   assert.equal(custom.calls[0].sent.generation_config.speech_config[0].voice, 'voice_test123');
-  assert.equal(custom.calls[0].sent.input[0].content[0].annotations, undefined, 'custom voice_ ID omits accent and GEMINI_PACE');
+  assert.equal(custom.calls[0].sent.input[0].content[0].annotations, undefined, 'custom voice_ ID omits accent/delivery/pace');
+  assert.equal(custom.calls[1].sent.input[0].content[0].annotations[0].style, 'dry', 'custom voice_ ID keeps explicit cue only');
   custom.v.abort();
   setGeminiAccent('unknown');
   assert.equal(geminiAccent(), null);

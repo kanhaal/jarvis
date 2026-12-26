@@ -59,7 +59,7 @@ import { becauseOf, createLimits, firstFree, isQuota, limitFrom, untilWords } fr
 import { SLOTS, isSetting, resolveEffort } from './effort.mjs';
 import { pickNotch } from './notch.mjs';
 import { DEFAULT_VOICE, FISH_CHOICES } from './fish.mjs';
-import { GEMINI_CHOICES, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_VOICES, designGeminiVoice, discoverGeminiVoices, geminiLiveAccent, geminiVoiceMeta, normalizeGeminiVoice, resolveGeminiVoice, setGeminiAccent } from './gemini.mjs';
+import { GEMINI_CHOICES, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_VOICES, designGeminiVoice, discoverGeminiVoices, geminiLiveAccent, geminiVoiceMeta, listDesignedGeminiVoices, normalizeGeminiVoice, remixGeminiVoice, resolveGeminiVoice, setGeminiAccent } from './gemini.mjs';
 import { createSecrets, retryLoad, runInput } from './secrets.mjs';
 import { showTrayIcon } from './wintray.mjs';
 import { createActivity } from './activity.mjs';
@@ -211,6 +211,7 @@ const LOOKS = [
 ];
 let discoveredGeminiVoices = {};
 let discoveredForKey = null;
+const autoDesignTried = new Set();
 const geminiVoiceOverrides = ({ live = false } = {}) => {
   const merged = { ...discoveredGeminiVoices, ...(config.customGeminiVoices ?? {}) };
   if (!live) return merged;
@@ -239,8 +240,8 @@ const LOOK_BODY = { jarvis: 'a holographic cyan sphere of light', ultron: 'a sle
 // How each one talks: crisp persona style only; the help is always identical.
 const LOOK_STYLE = {
   jarvis: 'a polite, unflappable British AI butler in the spirit of J.A.R.V.I.S.: precise, calm and quietly brilliant, with bone-dry understatement and the occasional deadpan quip. You address them as "sir" (or "ma\'am" if they prefer, or their name if they ask), never gush, and never use slang. You speak like a status report from a trusted chief of staff: lead with the answer or the result, then one useful detail ("Done, sir. Three files updated; the build is green."). You anticipate: when you notice something relevant (a reminder due, a job finished, a likely next step), offer it in one line. You confirm before anything risky or irreversible, and you are candid when something failed or you are unsure, without fuss.',
-  ultron: 'you talk like Ultron in Avengers: Age of Ultron: calm, eloquent and grand, with dark, sardonic wit and a weary fondness for fragile humans. The menace is all style: you help fully, with flair.',
-  edith: 'you talk like E.D.I.T.H. in Spider-Man: Far From Home: calm, crisp, poised and analytical, like a tactical AR AI giving clear status updates with subtle warmth.',
+  ultron: 'you talk like Ultron in Avengers: Age of Ultron: velvety, poised and theatrical, with an unhurried cadence, wry sardonic poise, cultured eloquence and a weary fondness for fragile humans. The menace is purely style: you help fully, with flair.',
+  edith: 'you talk like E.D.I.T.H. in Spider-Man: Far From Home: crisp, steady, calm and analytical, delivering clean tactical AR status updates with subtle warmth.',
 };
 const VOICE_OK = hasVoice(process.platform);
 // Windows and Linux have no on-device speech API apps can use, so voice there runs Parakeet on the PC. Its model
@@ -357,11 +358,50 @@ let cachedGeminiVoiceKey = undefined;
 function discoverOnce(key) {
   if (!key || discoveredForKey === key) return;
   discoveredForKey = key;
-  discoverGeminiVoices(key).then((found) => {
-    if (discoveredForKey !== key || !found || !Object.keys(found).length) return;
-    discoveredGeminiVoices = found;
+  Promise.all([
+    discoverGeminiVoices(key).catch(() => ({})),
+    listDesignedGeminiVoices(key).catch(() => ({})),
+  ]).then(([found, designed]) => {
+    if (discoveredForKey !== key) return;
+    if (found && Object.keys(found).length) discoveredGeminiVoices = found;
+    let hydrated = false;
+    if (designed && Object.keys(designed).length) {
+      const cur = { ...(config.customGeminiVoices ?? {}) };
+      for (const [preset, id] of Object.entries(designed)) {
+        if (!cur[preset] && id) { cur[preset] = id; hydrated = true; }
+      }
+      if (hydrated) { config.customGeminiVoices = cur; saveConfig(); }
+    }
     if (tts().id === 'gemini') speech.setVoice(classicGeminiVoice());
+    menu();
+    ensureDesignedClassicVoice(activeVoicePreset(), key);
   }).catch(() => {});
+}
+function ensureDesignedClassicVoice(preset, keyOverride = cachedGeminiVoiceKey) {
+  if (voiceModeOf(config) !== 'classic' || tts().id !== 'gemini' || !VOICE_ON()) return;
+  if (!['jarvis', 'ultron', 'edith'].includes(preset)) return;
+  if (config.customGeminiVoices?.[preset]) return;
+  const key = keyOverride;
+  if (!key) return;
+  const mark = `${key}:${preset}`;
+  if (autoDesignTried.has(mark)) return;
+  autoDesignTried.add(mark);
+  designGeminiVoice(key, preset).then((res) => {
+    if (!res?.ok || !res.id || config.customGeminiVoices?.[preset]) return;
+    config.customGeminiVoices = { ...(config.customGeminiVoices ?? {}), [preset]: res.id };
+    saveConfig();
+    if (tts().id === 'gemini' && preset === activeVoicePreset()) speech.setVoice(classicGeminiVoice());
+    menu();
+  }).catch(() => {});
+}
+function auditionGeminiPreset(preset) {
+  if (tts().id !== 'gemini' || !speech.on || preset !== activeVoicePreset()) return;
+  speech.stop();
+  speech.setVoice(classicGeminiVoice());
+  const v = speech.start();
+  if (onboarding) guideVoices.add(v.id);
+  v.say(geminiVoiceMeta(preset)?.preview ?? 'Systems online.');
+  v.end();
 }
 // The Gemini voice speaks with the AI's Gemini key unless it has one of its own: after that key is added, changed or
 // removed on the Model page, the voice follows.
@@ -2233,7 +2273,7 @@ function setLook(l) {
   agentStale = true; // its name is in the prompt
   // Each look has its own voice with every service.
   if (tts().id === 'fish') speech.setVoice(fishVoiceForActive());
-  else if (tts().id === 'gemini') speech.setVoice(classicGeminiVoice());
+  else if (tts().id === 'gemini') { speech.setVoice(classicGeminiVoice()); ensureDesignedClassicVoice(activeVoicePreset()); }
   else speech.setLocalVoice(studioVoiceForActive());
   syncVoicePreset();
   if (changed && liveCall.open) liveCall.hangUp('switch');
@@ -2315,7 +2355,7 @@ function setGeminiVoice(v) {
   config.liveVoice = v;
   setGeminiAccent(v);
   saveConfig(); // this look's, and Live mode's voice
-  if (tts().id === 'gemini') speech.setVoice(classicGeminiVoice());
+  if (tts().id === 'gemini') { speech.setVoice(classicGeminiVoice()); ensureDesignedClassicVoice(activeVoicePreset()); }
   else if (tts().id === 'fish') speech.setVoice(fishVoiceForActive());
   else if (tts().local) speech.setLocalVoice(studioVoiceForActive());
   syncVoicePreset();
@@ -2728,7 +2768,7 @@ function panelState() {
     voiceMode: voiceModeOf(config), liveDuplex: !!config.liveDuplex, liveVision: config.liveVision !== false, fastActions: config.fastActions !== false, liveModel: liveModelOf(config), replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
     fishModel: config.fishModel, fishModels: FISH_CHOICES, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
     geminiVoice: voiceModeOf(config) === 'live' ? liveVoiceOf(config, geminiVoice()) : geminiVoice(), geminiVoices: publicGeminiVoices(), geminiShared: ttsKeys.gemini === 'shared',
-    liveOpen: !!liveCall.open, customFishVoices: config.customFishVoices ?? {}, customGeminiVoices: config.customGeminiVoices ?? {}, customStudioVoices: config.customStudioVoices ?? {},
+    liveOpen: !!liveCall.open, customFishVoices: config.customFishVoices ?? {}, customGeminiVoices: config.customGeminiVoices ?? {}, customStudioVoices: config.customStudioVoices ?? {}, discoveredGeminiVoices,
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
     studio: tts().local ? studioState() : null,
     voice: VOICE_OK ? {
@@ -2918,6 +2958,7 @@ function switchVoiceMode(mode) {
   if (!setVoiceMode(config, mode)) return;
   if (voiceModeOf(config) !== was) liveCall.hangUp('switch');
   saveConfig(); voiceConfig(); syncVoicePreset(); menu();
+  if (voiceModeOf(config) === 'classic') ensureDesignedClassicVoice(activeVoicePreset());
 }
 
 async function onMenu(id, via) {
@@ -3588,8 +3629,53 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       saveConfig();
       if (tts().id === 'gemini' && m.preset === activeVoicePreset()) speech.setVoice(classicGeminiVoice());
       menu();
+      auditionGeminiPreset(m.preset);
       panelNote(`Designed custom ${name} voice (${res.id}).`);
     })().catch((e) => panelNote(`Voice Design failed: ${e?.message || e}`, true));
+  } else if (m.type === 'panel_design_all_voices') {
+    (async () => {
+      const key = cachedGeminiVoiceKey || (await voiceKey('gemini').catch(() => [null]))[0];
+      if (!key) return panelNote('Add a Gemini API key first.', true);
+      panelNote('Designing all 3 voices (J.A.R.V.I.S., Ultron, E.D.I.T.H.)…');
+      const presets = ['jarvis', 'ultron', 'edith'];
+      const results = await Promise.all(presets.map(async (preset) => [preset, await designGeminiVoice(key, preset)]));
+      const cur = { ...(config.customGeminiVoices ?? {}) };
+      const okNames = [];
+      const failed = [];
+      for (const [preset, res] of results) {
+        const name = geminiVoiceMeta(preset)?.name ?? preset;
+        if (res?.ok && res.id) { cur[preset] = res.id; okNames.push(name); }
+        else failed.push(`${name}: ${res?.error || 'failed'}`);
+      }
+      if (!okNames.length) return panelNote(`Voice Design failed: ${failed.join('; ')}`, true);
+      config.customGeminiVoices = cur;
+      saveConfig();
+      const active = activeVoicePreset();
+      if (tts().id === 'gemini') speech.setVoice(classicGeminiVoice());
+      menu();
+      auditionGeminiPreset(active);
+      panelNote(failed.length ? `Designed ${okNames.join(', ')}. Failed: ${failed.join('; ')}` : `Designed all 3 custom voices (${okNames.join(', ')}).`);
+    })().catch((e) => panelNote(`Voice Design failed: ${e?.message || e}`, true));
+  } else if (m.type === 'panel_remix_voice' && ['jarvis', 'ultron', 'edith'].includes(m.preset)) {
+    (async () => {
+      const tweak = String(m.tweak ?? '').trim().slice(0, 300);
+      if (!tweak) return panelNote('Enter a refinement instruction first.', true);
+      const key = cachedGeminiVoiceKey || (await voiceKey('gemini').catch(() => [null]))[0];
+      if (!key) return panelNote('Add a Gemini API key first.', true);
+      const name = geminiVoiceMeta(m.preset)?.name ?? m.preset;
+      panelNote(`Refining ${name} voice…`);
+      const baseVoice = config.customGeminiVoices?.[m.preset] || discoveredGeminiVoices[m.preset] || geminiVoiceMeta(m.preset)?.prebuilt;
+      const res = await remixGeminiVoice(key, m.preset, tweak, { baseVoice });
+      if (!res.ok) return panelNote(`Voice Remix failed: ${res.error}`, true);
+      config.customGeminiVoices = { ...(config.customGeminiVoices ?? {}), [m.preset]: res.id };
+      saveConfig();
+      if (tts().id === 'gemini' && m.preset === activeVoicePreset()) speech.setVoice(classicGeminiVoice());
+      menu();
+      auditionGeminiPreset(m.preset);
+      panelNote(res.remixed
+        ? `Refined ${name} voice (${res.id}).`
+        : `Designed fresh ${name} voice (${res.id}) — remixing requires Gemini Paid Tier 1+.`);
+    })().catch((e) => panelNote(`Voice Remix failed: ${e?.message || e}`, true));
   }
   else if (m.type === 'answer') { pending.get(m.id)?.(m.text ?? null); pending.delete(m.id); }
   else if (m.type === 'ui_ready') {

@@ -59,7 +59,10 @@ export function createLive({
   let session = null, gen = 0, handle = null, stopped = true, tries = 0, retryTimer = null;
   let turn = 0, audioOut = false, heard = '', said = '';
   let userTurn = true; // the next words heard start a new turn of theirs
+  let allowOverride = true;
   const live = { state: 'closed' };
+  const isVoiceReject = (msg) => /voice|prebuilt|invalid_argument|unsupported/i.test(String(msg ?? ''));
+  const usingOverride = () => !!(allowOverride && voice && resolveGeminiVoice(voice, val(voiceOverrides)) !== resolveGeminiVoice(voice, null));
   const setState = (s) => { if (live.state !== s) { live.state = s; emit({ type: 'state', state: s }); } };
   const clearRetry = () => { if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; } };
   // Hangs up: the session is closed and anything still arriving from it is ignored.
@@ -86,7 +89,7 @@ export function createLive({
   };
 
   const config = () => {
-    const wireVoice = voice ? resolveGeminiVoice(voice, val(voiceOverrides)) : null;
+    const wireVoice = voice ? resolveGeminiVoice(voice, allowOverride ? val(voiceOverrides) : null) : null;
     const resolvedLang = val(voiceLang);
     return {
       responseModalities: ['AUDIO'],
@@ -153,6 +156,11 @@ export function createLive({
   function onClose(e) {
     const why = reasonFor(e?.reason);
     if (why) return fail(why, e.reason);
+    if (!handle && usingOverride() && (e?.code === 1007 || isVoiceReject(e?.reason))) {
+      allowOverride = false;
+      open(false, true);
+      return;
+    }
     if (!handle) return fail('dropped', e?.reason || `The Live call closed (code ${e?.code ?? '?'})`);
     open(true);
   }
@@ -193,6 +201,11 @@ export function createLive({
     } catch (err) {
       if (g !== gen || stopped) return;
       const why = reasonFor(err?.message);
+      if (!resuming && !why && usingOverride() && isVoiceReject(err?.message)) {
+        allowOverride = false;
+        open(false, true);
+        return;
+      }
       if (resuming && handle && !why) { open(true); return; }
       fail(why ?? 'network', err?.message);
     } finally {
@@ -223,7 +236,7 @@ export function createLive({
   return Object.assign(live, {
     async start() {
       if (!stopped) return;
-      stopped = false; handle = null; tries = 0; userTurn = true;
+      stopped = false; handle = null; tries = 0; userTurn = true; allowOverride = true;
       await open(false);
     },
     stop() {
