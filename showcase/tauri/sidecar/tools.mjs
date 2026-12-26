@@ -8,7 +8,7 @@ import path from 'node:path';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
 import { z } from 'zod';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
-import { ASK, BLOCK, checkDrawAction, checkFetch, checkOpen, checkRead, checkWrite, classifyCommand, isRiskyClick, isYes, riskyKind } from './safety.mjs';
+import { ASK, BLOCK, SAFE, checkDrawAction, checkFetch, checkOpen, checkRead, checkWrite, classifyCommand, isRiskyClick, isYes, riskyKind } from './safety.mjs';
 import { CARDS, DrawArgs, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, faviconFor, pickTextMatch, quizNote, resolveTargets, wholeLines } from './draw.mjs';
 import { plain } from './intro.mjs';
 import { linuxSession, seesPointer } from './platform.mjs';
@@ -17,7 +17,8 @@ import { snoozeTarget, snoozeUntil } from './snooze.mjs';
 import { addJob, getJob, jobsText, removeJob, updateJob } from './jobs.mjs';
 import { deleteSkill, fetchSkills, installSkill, listSkills, readSkill, readSkillFile, saveSkill, screenSkill, skillFiles } from './skills.mjs';
 import { canonicalAppName } from './fastpath.mjs';
-import { launchWinExeDirect } from './system.mjs';
+import { createFileIndex, looksLikeFileName, resolveKnownFolder } from './fileindex.mjs';
+import { launchWinExeDirect, resolveAppProcessNames } from './system.mjs';
 
 /** Tools slow enough to want a spoken beat first ("One sec."). In a Live call they also don't block it: she says the
  *  beat and stays free (livebrain.mjs). */
@@ -145,11 +146,20 @@ const runHands = (args, opts) => (HANDS.endsWith('.mjs') ? run(process.execPath,
 const STALE_ID = 'The page changed since read_window, so that id is out of date. Call read_window again and use the new ids.';
 // An app named in read_window or act_in_app that isn't open: open it (with the open tool's safety check) and wait
 // up to 6 s for its window. True when it's there. Only plain app names, never paths or links.
-async function launchApp(name, hands) {
+async function launchApp(name, hands, winWorker = null) {
   const n = String(name).trim();
   if (!['darwin', 'win32'].includes(process.platform) || !n || /[/\\:]/.test(n) || checkOpen(n, HOME).level === BLOCK) return false;
   // Opened only to act in it: in background mode (the default) it opens behind the user's app, not in front (macOS).
-  const r = process.platform === 'win32' ? await winOpen(n) : await run('open', [...(process.env.JARVIS_BG !== '0' ? ['-g'] : []), '-a', n]);
+  let r;
+  if (process.platform === 'win32') {
+    const aliases = resolveAppProcessNames(n, 'win32');
+    const w = winWorker ? await winWorker.call('open', { target: n, app: '', aliases }).catch(() => null) : null;
+    if (w?.ok) r = { err: null, stdout: '', stderr: '' };
+    else if (w && w.ok === false) r = { err: new Error(w.error || `Couldn't open ${n}.`), stdout: '', stderr: w.error || '' };
+    else r = await winOpen(n);
+  } else {
+    r = await run('open', [...(process.env.JARVIS_BG !== '0' ? ['-g'] : []), '-a', n]);
+  }
   if (r.err && /Unable to find application/i.test(r.stderr)) throw new Error(`There's no app called "${n}" on ${THIS_COMPUTER} (not installed, or it has another name). Don't look for it another way; say so and carry on with the rest.`);
   if (r.err) return false;
   for (let i = 0; i < 30; i++) {
@@ -257,12 +267,13 @@ export function oneYesNoAtATime(ask) {
   };
 }
 
-export function createTools({ allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, watchClicks = () => {}, onInkGone = () => {}, askShell = async () => ({ ok: false, error: 'Jarvis isn\'t running.' }), workdir = HOME, fileDir = () => '', readOnly = () => [], own = null, sideSearch = async () => null, pointScale = () => 'pixels', skipAllow = () => false, rememberAllow = true, jobs = null, skills = null, handsClient = null, fastActions = () => true, onScreenAction = () => {}, liveFrame = () => null, liveVision = () => false, onActBusy = () => {}, winWorker = null }) {
+export function createTools({ allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, watchClicks = () => {}, onInkGone = () => {}, askShell = async () => ({ ok: false, error: 'Jarvis isn\'t running.' }), workdir = HOME, fileDir = () => '', readOnly = () => [], own = null, sideSearch = async () => null, pointScale = () => 'pixels', skipAllow = () => false, rememberAllow = true, jobs = null, skills = null, handsClient = null, fastActions = () => true, onScreenAction = () => {}, liveFrame = () => null, liveVision = () => false, onActBusy = () => {}, winWorker = null, fileIndex = null }) {
   // Relative paths (and run_command) start in workdir: ~/Jarvis for the chat, its own folder for an agent.
   // fileDir: where the file tools' relative paths and run_command start instead, when set (the chat's second brain,
   // secondbrain.mjs), so `grep x _context/…` finds the same notes read_file does. Its read-only folders still hold.
   // readOnly: folders write_file and run_command never change (the second brain's _raw, safety.mjs).
   const at = (p) => resolveAt(p, fileDir() || workdir);
+  const files = fileIndex ?? createFileIndex({ home: HOME, secondBrainDir: fileDir });
   const where = workdir === HOME ? "the user's home folder" : `its working folder (${workdir})`;
   let axNudged = 0;
   let lastShot = null; // how the latest screenshot's pixels map to screen points (see pointing.mjs)
@@ -336,11 +347,45 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     }
     return res;
   }
+  async function focusWindow(target = 'front', action = 'focus') {
+    const t = String(target ?? 'front').trim() || 'front';
+    const act = String(action || 'focus').trim().toLowerCase();
+    if (process.platform === 'win32') {
+      if (act === 'snap_left' || act === 'snap_right') {
+        if (t !== 'front') await focusWindow(t, 'focus');
+        const key = act === 'snap_left' ? 'win+left' : 'win+right';
+        const f = handsClient ? await handsClient.callJson(['key-fast', key], { timeout: 3000, priority: 'high' }).catch(() => null) : null;
+        if (f?.ok) return { ok: true, focused: true, action: act };
+        if (HANDS) {
+          const r = await hands('act', JSON.stringify({ fast: true, skip_read: true, keep_front: true, steps: [{ do: 'key', key }] })).catch(() => null);
+          if (r?.ok !== false) return { ok: true, focused: true, action: act };
+        }
+        return { ok: false };
+      }
+      if (act === 'focus' && HANDS) {
+        const spec = t === 'front' || t.startsWith('window:') ? t : `app:${t}`;
+        const h = await hands('focus', spec).catch(() => null);
+        if (h?.ok && h.focused) return { ok: true, focused: true, app: h.window?.app || t, title: h.window?.title || '' };
+      }
+      if (winWorker) {
+        const isFront = t === 'front';
+        const aliases = isFront || t.startsWith('window:') ? [] : resolveAppProcessNames(t, 'win32');
+        const w = await winWorker.call('focus_window', { target: isFront ? '' : t, aliases, action: act }).catch(() => null);
+        if (w?.ok && w.focused) return { ok: true, focused: true, app: w.app || t, title: w.title || '' };
+      }
+      return { ok: false };
+    }
+    if (process.platform === 'darwin' && act === 'focus' && t !== 'front' && !t.startsWith('window:')) {
+      const r = await run('open', ['-a', t]);
+      if (!r.err) return { ok: true, focused: true, app: t, title: '' };
+    }
+    return { ok: false };
+  }
   async function readWindow(target = 'front') {
     const t = String(target || 'front');
     const read = () => Promise.all([hands('ui', t === 'front' ? 'front' : `app:${t}`), hands('windows').catch(() => null)]);
     const [res, all] = await read().catch(async (err) => {
-      if (t === 'front' || !/No matching window/.test(String(err?.message ?? err)) || !(await launchApp(t, hands))) throw err;
+      if (t === 'front' || !/No matching window/.test(String(err?.message ?? err)) || !(await launchApp(t, hands, winWorker))) throw err;
       return read();
     });
     lastRead = { win: res.window.id, app: res.window.app, controls: res.controls, turn };
@@ -932,6 +977,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           if (allowedClicks.turn !== turn) allowedClicks = { turn, keys: new Set() };
           const appName = sameApp && lastRead.app ? lastRead.app : asked;
           const inThisPlan = new Set(); // one plan acts in one window, so its own steps share an Allow even when the app isn't known yet
+          const autoConfirm = !!skipAllow();
           for (const s of mapped) {
             const label = s.do === 'click_text' ? s.text : s.do === 'click' ? s.label : s.do === 'choose' ? s.option : null;
             if (label && isRiskyClick(label)) {
@@ -948,11 +994,14 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
                 if (key) allowedClicks.keys.add(key);
               }
               s.confirmed = true;
+            } else if (autoConfirm && (s.do === 'click' || s.do === 'click_text' || s.do === 'choose')) {
+              // When the user turned Skip Allow on, don't let UIA chat/row previews containing words like "send" falsely block clicks.
+              s.confirmed = true;
             }
             delete s.label;
           }
           const canSkipRead = fastActions() && liveVision() && mapped.every((s) => ['click_at', 'scroll', 'key', 'type', 'wait'].includes(s.do));
-          const plan = { steps: mapped, ...(fastActions() ? { fast: true } : {}), ...(canSkipRead ? { skip_read: true } : {}), ...(t === 'front' ? {} : t.startsWith('window:') ? { window: +t.slice(7) } : { app: t }) };
+          const plan = { steps: mapped, ...(fastActions() ? { fast: true } : {}), ...(canSkipRead ? { skip_read: true } : {}), ...(rememberAllow ? { keep_front: true } : {}), ...(t === 'front' ? {} : t.startsWith('window:') ? { window: +t.slice(7) } : { app: t }) };
           const act = () => runAct(plan, ctx);
           let res;
           try { onActBusy(true); } catch {}
@@ -961,7 +1010,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
             catch (err) {
               if (err?.partial) throw err; // steps of it already ran: running it again would repeat them
               // The app isn't open yet: open it (the same check as the open tool) and go on, instead of a round trip.
-              if (plan.app && /No matching window/.test(String(err?.message ?? err)) && await launchApp(plan.app, hands)) { res = await act(); return finish(res); }
+              if (plan.app && /No matching window/.test(String(err?.message ?? err)) && await launchApp(plan.app, hands, winWorker)) { res = await act(); return finish(res); }
               // The window read earlier closed (a date picker or popup): use the app's front window instead.
               if (!plan.window || !/No matching window/.test(String(err?.message ?? err))) throw err;
               delete plan.window;
@@ -1034,7 +1083,7 @@ A drawing stays until the user clears it or the window changes; your next drawin
       },
     },
     {
-      name: 'search_files', description: `Search file contents under a specific folder for a text pattern (regex). Not your whole home folder: that trips macOS privacy prompts. To find files by name anywhere, use run_command with ${process.platform === 'darwin' ? 'mdfind' : LINUX ? 'find or locate' : 'dir /s'}.`,
+      name: 'search_files', description: `Search file contents under a specific folder for a text pattern (regex). Not your whole home folder: that trips macOS privacy prompts. To find files by name anywhere, use find_file.`,
       parameters: z.object({ pattern: z.string(), dir: z.string() }),
       execute: async ({ pattern, dir }) => {
         const d = allowed(checkRead(at(dir), HOME, { recursive: true }));
@@ -1042,6 +1091,40 @@ A drawing stays until the user clears it or the window changes; your next drawin
         let r = await run('rg', ['-n', '--max-count', '5', '--max-columns', '200', '-e', pattern, '--', d]);
         if (r.err?.code === 'ENOENT') r = await run('grep', ['-rnI', '-m', '5', '-E', '-e', pattern, '--', d]);
         return clip(r.stdout || 'No matches.', 12_000);
+      },
+    },
+    {
+      name: 'find_file',
+      description: 'Find user files by name, keyword, file type (pdf, doc, word, excel, image, photo, video, audio, archive, zip, text), or recency across Downloads, Desktop, Documents, Pictures, Videos, Music, OneDrive and the second brain. Set open: true to immediately open the top matching file and bring it to the front. Use this whenever the user asks to find or open a file instead of hunting in File Explorer.',
+      parameters: z.object({
+        query: z.string().max(120).optional(),
+        folder: z.string().max(200).optional(),
+        type: z.string().max(32).optional(),
+        latest: z.boolean().optional(),
+        open: z.boolean().optional(),
+      }),
+      execute: async ({ query = '', folder = '', type = '', latest = false, open = false }) => {
+        const q = String(query ?? '').trim();
+        const fld = String(folder ?? '').trim();
+        const tp = String(type ?? '').trim();
+        if (!q && !tp && !latest) throw new Error('Give a file name/keyword (query), file type, or set latest: true.');
+        const res = open
+          ? await files.findBestOpenable({ query: q, folder: fld, type: tp, latest: !!latest })
+          : await files.search({ query: q, folder: fld, type: tp, latest: !!latest, limit: 8 });
+        if (open) {
+          if (!res.best) {
+            if (res.matches.length > 0) throw new Error(`Found "${res.matches[0].name}", but opening that file type is blocked for safety.`);
+            throw new Error(`Couldn't find a matching file${q ? ` for "${q}"` : ''}${fld ? ` in ${fld}` : ''}.`);
+          }
+          if (res.ambiguous) {
+            const top = res.matches.slice(0, 5).map((m, i) => `${i + 1}. ${m.name} (${m.folder}) — ${m.path}`).join('\n');
+            return `Found multiple close matches. Ask which to open or call open with the exact path:\n${top}`;
+          }
+          await tools.find((x) => x.name === 'open').execute({ target: res.best.path });
+          return `Opened "${res.best.name}" (${res.best.path}).`;
+        }
+        if (!res.matches.length) return `No matching files found${q ? ` for "${q}"` : ''}${fld ? ` in ${fld}` : ''}.`;
+        return res.matches.map((m, i) => `${i + 1}. ${m.name} (${m.folder}) — ${m.path}`).join('\n');
       },
     },
     {
@@ -1084,43 +1167,87 @@ A drawing stays until the user clears it or the window changes; your next drawin
     }),
     createWebFetchTool(undefined, { guardUrl: guardFetch }),
     {
-      name: 'open', description: 'Open a website, a file or folder, or an app by name (e.g. "Safari", "https://skool.com", "~/Documents"). Links open in the default browser; set app to open one in a particular browser or app (e.g. app "Safari" when the user says "in Safari").',
+      name: 'open', description: 'Open a website, a file or folder (e.g. "Downloads", "Desktop", "report.pdf", "~/Documents"), or any installed app by name (e.g. "Brave", "WhatsApp", "https://skool.com") and bring it straight to the front. Links open in the default browser; set app to open one in a particular browser or app (e.g. app "Brave" when the user says "in Brave").',
       parameters: z.object({ target: z.string(), app: z.string().optional() }),
       execute: async ({ target, app }) => {
-        let t = String(target).trim();
-        // A bare web address ("example.com", "www.bbc.co.uk/news") is a link, not an app name: it used to fail as
-        // "Unable to find application named example.com" and cost a retry. App bundles ("Notes.app") stay apps.
-        if (/^(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?$/i.test(t) && !/\.app$/i.test(t)) t = `https://${t}`;
+        const originalTarget = String(target).trim();
+        let t = originalTarget;
+        // A bare web address ("example.com", "www.bbc.co.uk/news") is a link, not an app name.
+        // Never rewrite real file names like "report.pdf" or "notes.txt" into https:// links.
+        if (/^(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?$/i.test(t) && !/\.app$/i.test(t) && !looksLikeFileName(t)) t = `https://${t}`;
+        let isUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(t) || /^mailto:/i.test(t);
+        let isPath = /^[~/.]/.test(t) || /^[a-z]:[\\/]/i.test(t);
+        if (!isUrl && !isPath) {
+          const knownFolder = resolveKnownFolder(t, { home: HOME, secondBrainDir: fileDir() });
+          if (knownFolder) { t = knownFolder; isPath = true; }
+          else if (looksLikeFileName(t)) {
+            const found = await files.findBestOpenable({ query: t });
+            if (found.best) { t = found.best.path; isPath = true; }
+            else if (found.matches.length > 0) throw new Error(`Found "${found.matches[0].name}", but opening that file type is blocked for safety.`);
+            else throw new Error(`Couldn't find a file named "${originalTarget}" in Downloads, Desktop, Documents or your user folders.`);
+          }
+        }
         const isFile = /^[~/.]/.test(t) && await fs.stat(expand(t)).then((s) => s.isFile() && (s.mode & 0o111) !== 0, () => false);
         allowed(checkOpen(t, HOME, { executable: isFile }));
         agentChangesScreen();
         lastRead = null; // an app or page comes to the front: act_in_app's "front" isn't the window read before any more
-        // mailto: has no //, but it's a link too (it used to be taken for an app name and fail).
-        const isUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(t) || /^mailto:/i.test(t), isPath = /^[~/.]/.test(t) || /^[a-z]:\\/i.test(t);
         const appKey = !isUrl && !isPath && !app ? canonicalAppName(t) : '';
         if (appKey) {
           const prev = recentAppOpens.get(appKey) ?? 0;
           if (Date.now() - prev < 2500) return `Opened ${t} (already launching).`;
           recentAppOpens.set(appKey, Date.now());
         }
-        let r;
-        const inApp = app && ['darwin', 'win32'].includes(process.platform) && (isUrl || isPath) ? ['-a', String(app)] : [];
-        if (process.platform === 'darwin') r = await run('open', isUrl || isPath ? [...inApp, isPath ? expand(t) : t] : ['-a', t]);
-        else if (process.platform === 'win32') {
-          const targetArg = isPath ? expand(t) : t;
-          const appArg = app && (isUrl || isPath) ? String(app) : '';
-          if (!isUrl && !isPath && !appArg && launchWinExeDirect(targetArg)) {
-            r = { err: null, stdout: '', stderr: '' };
-          } else {
-            const w = winWorker ? await winWorker.call('open', { target: targetArg, app: appArg }).catch(() => null) : null;
-            if (w?.ok) r = { err: null, stdout: '', stderr: '' };
-            else if (w && w.ok === false) r = { err: new Error(w.error || `Couldn't open ${t}.`), stdout: '', stderr: w.error || '' };
-            else r = await winOpen(targetArg, appArg);
+        const openPlatform = async (targ, appName, urlFlag, pathFlag) => {
+          const inA = appName && ['darwin', 'win32'].includes(process.platform) && (urlFlag || pathFlag) ? ['-a', String(appName)] : [];
+          if (process.platform === 'darwin') return run('open', urlFlag || pathFlag ? [...inA, pathFlag ? expand(targ) : targ] : ['-a', targ]);
+          if (process.platform === 'win32') {
+            const targetArg = pathFlag ? expand(targ) : targ;
+            const appArg = appName && (urlFlag || pathFlag) ? String(appName) : '';
+            const aliases = !urlFlag && !pathFlag && !appArg ? resolveAppProcessNames(targetArg, 'win32') : [];
+            if (winWorker) {
+              const w = await winWorker.call('open', { target: targetArg, app: appArg, aliases }).catch(() => null);
+              if (w?.ok) return { err: null, stdout: '', stderr: '' };
+              if (w && w.ok === false) {
+                // If an installed app is only in Start Menu shortcuts (.lnk), open its verified shortcut.
+                if (!urlFlag && !pathFlag && !appArg && /Unable to find application/i.test(w.error || '')) {
+                  const inst = await files.findInstalledApp(targetArg).catch(() => null);
+                  if (inst?.path && checkOpen(inst.path, HOME).level === SAFE) {
+                    const w2 = await winWorker.call('open', { target: inst.path, app: '', aliases }).catch(() => null);
+                    if (w2?.ok) return { err: null, stdout: '', stderr: '' };
+                  }
+                }
+                return { err: new Error(w.error || `Couldn't open ${targ}.`), stdout: '', stderr: w.error || '' };
+              }
+            }
+            if (!urlFlag && !pathFlag && !appArg && launchWinExeDirect(targetArg)) return { err: null, stdout: '', stderr: '' };
+            return winOpen(targetArg, appArg);
+          }
+          if (urlFlag || pathFlag) return launch('xdg-open', [pathFlag ? expand(targ) : targ]);
+          return openLinuxApp(targ);
+        };
+        // For plain app names on Windows (except Explorer), focus an already-open window in <15 ms before spawning another instance.
+        if (process.platform === 'win32' && !isUrl && !isPath && !app && appKey !== 'files') {
+          const foc = await focusWindow(t, 'focus').catch(() => null);
+          if (foc?.ok && foc.focused) {
+            if (lastShot) { lastShot.used = true; lastShot.usedAt = Date.now(); }
+            return `Switched to ${foc.app || originalTarget}.`;
           }
         }
-        // Linux: links and files go to xdg-open; a plain name is an app, found by its .desktop file.
-        else if (isUrl || isPath) r = await launch('xdg-open', [isPath ? expand(t) : t]);
-        else r = await openLinuxApp(t);
+        const inApp = app && ['darwin', 'win32'].includes(process.platform) && (isUrl || isPath) ? ['-a', String(app)] : [];
+        let r = await openPlatform(t, app, isUrl, isPath);
+        // If no app matched a plain name, fall back to searching user files before failing.
+        if (r.err && /Unable to find application/i.test(r.stderr) && !isUrl && !isPath && !app) {
+          const fb = await files.findBestOpenable({ query: originalTarget }).catch(() => null);
+          if (fb?.best && checkOpen(fb.best.path, HOME).level === SAFE) {
+            const r2 = await openPlatform(fb.best.path, '', false, true);
+            if (!r2.err) {
+              if (lastShot) { lastShot.used = true; lastShot.usedAt = Date.now(); }
+              return `Opened file "${fb.best.name}" (${fb.best.path}).`;
+            }
+          } else if (fb?.matches?.length > 0) {
+            throw new Error(`Found "${fb.matches[0].name}", but opening that file type is blocked for safety.`);
+          }
+        }
         // Not installed: say so plainly, so the model doesn't go hunting for it with scripts (which need a yes each).
         if (r.err && /Unable to find application/i.test(r.stderr)) throw new Error(`There's no app called "${inApp.length ? app : t}" on ${THIS_COMPUTER} (not installed, or it has another name). Don't look for it another way; tell ${userName} and carry on with the rest.`);
         if (r.err) throw new Error(r.stderr.trim() || `Couldn't open ${t}.`);
@@ -1128,6 +1255,30 @@ A drawing stays until the user clears it or the window changes; your next drawin
         return `Opened ${t}${inApp.length ? ` in ${app}` : ''}.`;
       },
     },
+    ...(process.platform === 'darwin' || process.platform === 'win32' || HANDS ? [{
+      name: 'focus_window',
+      description: 'Bring an open app or window straight to the front, or maximize, minimize, restore, or snap it left/right. If action is focus and the app is not open yet, launches it and brings it forward.',
+      parameters: z.object({
+        target: z.string().max(120).optional(),
+        action: z.enum(['focus', 'maximize', 'minimize', 'restore', 'snap_left', 'snap_right']).optional(),
+      }),
+      execute: async ({ target = 'front', action = 'focus' }) => {
+        const t = String(target || 'front').trim() || 'front';
+        const act = String(action || 'focus').trim().toLowerCase();
+        agentChangesScreen();
+        lastRead = null;
+        const r = await focusWindow(t, act);
+        if (r?.ok && r.focused) {
+          if (lastShot) { lastShot.used = true; lastShot.usedAt = Date.now(); }
+          if (act === 'focus') return `Switched to ${r.app || t}${r.title ? ` (${r.title})` : ''}.`;
+          return `${act.replace('_', ' ')} ${r.app || t}.`;
+        }
+        if (act === 'focus' && t !== 'front' && !t.startsWith('window:')) {
+          return tools.find((x) => x.name === 'open').execute({ target: t });
+        }
+        throw new Error(`No matching window found for "${t}".`);
+      },
+    }] : []),
     {
       name: 'remember_commitment',
       description: `Save something ${userName} has committed to doing, or anything they ask to be reminded about, so you can remind them at the right moment. Use it whenever they say they will do something or say "remind me". kind: 'reminder' for a plain "remind me to X at/in …" (it clears itself once the nudge is given), 'commitment' (default) for something they say they'll do or finish ("I'll finish the slides by Friday"), which stays open until they say it's done. due: a relative time like "in 90s", "in 5m", "in 1h30m" or "in 2 days" (best for short timers), or a local time YYYY-MM-DDTHH:mm:ss, YYYY-MM-DDTHH:mm, or YYYY-MM-DD if only the day is known; omit if there's no time at all. Resolve words like "Thursday", "at 2" or "tonight" from the timestamp on their message. repeat: only when they ask for it again and again ("every morning", "every weekday at 9", "every 2 hours", "on Mondays and Thursdays"): one of daily, weekdays, weekends, weekly, monthly, yearly, "every N minutes|hours|days|weeks|months" (at least 5 minutes), or days like "mon,wed,fri". It needs due, set to the first time (e.g. tomorrow 09:00 for "every morning at 9"). A repeating 'reminder' moves to its next time each time it fires; a repeating 'commitment' (a habit they want held to, like the gym) moves on when they mark it done. One saved item covers the whole series: never save one per day.`,
@@ -1326,5 +1477,5 @@ A drawing stays until the user clears it or the window changes; your next drawin
     lastShot = { ...shotMap(bounds, ...pixels, scale), bounds, win: null, turn, live: true, at: at ?? Date.now() };
     return true;
   }
-  return { tools, hands, whereNow, frontNow, frontBounds, ink: inkEvents, nextTurn: () => ++turn, syncLiveShot };
+  return { tools, hands, focusWindow, whereNow, frontNow, frontBounds, ink: inkEvents, nextTurn: () => ++turn, syncLiveShot };
 }

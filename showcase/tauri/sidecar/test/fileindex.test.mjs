@@ -1,0 +1,124 @@
+// Local file index, known user-folder resolution, Windows Start Menu scanning, and open/find_file tool integration. Run: npm test
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createFileIndex, looksLikeFileName, resolveKnownFolder } from '../fileindex.mjs';
+import { createTools } from '../tools.mjs';
+
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-fileindex-'));
+process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
+
+// looksLikeFileName distinguishes real user documents from web domains, URLs, app bundles, and executables.
+{
+  for (const ok of ['report.pdf', 'notes.txt', 'budget.xlsx', 'photo.jpg', 'archive.zip', 'Downloads/slides.pptx', 'C:\\Users\\k\\a.docx']) {
+    assert.equal(looksLikeFileName(ok), true, `expected file name: ${ok}`);
+  }
+  for (const no of ['example.com', 'bbc.co.uk', 'https://example.com/a.pdf', 'www.report.pdf', 'Brave', 'Notes.app', 'setup.exe', 'run.bat', 'evil.ps1', '']) {
+    assert.equal(looksLikeFileName(no), false, `expected NOT file name: ${no}`);
+  }
+}
+
+// resolveKnownFolder handles standard folders, OneDrive fallbacks, subpaths, and second brain.
+{
+  const fakeHome = path.join(TMP, 'home-folders');
+  const brain = path.join(fakeHome, 'Desktop', 'Test OS');
+  fs.mkdirSync(path.join(fakeHome, 'Downloads'), { recursive: true });
+  fs.mkdirSync(path.join(fakeHome, 'OneDrive', 'Documents'), { recursive: true });
+  fs.mkdirSync(brain, { recursive: true });
+
+  assert.equal(resolveKnownFolder('Downloads', { home: fakeHome }), path.join(fakeHome, 'Downloads'));
+  assert.equal(resolveKnownFolder('my downloads folder', { home: fakeHome }), path.join(fakeHome, 'Downloads'));
+  assert.equal(resolveKnownFolder('Documents', { home: fakeHome }), path.join(fakeHome, 'OneDrive', 'Documents'), 'falls back to OneDrive/Documents when ~/Documents is absent');
+  assert.equal(resolveKnownFolder('Downloads/report.pdf', { home: fakeHome }), path.join(fakeHome, 'Downloads', 'report.pdf'));
+  assert.equal(resolveKnownFolder('Second Brain', { home: fakeHome, secondBrainDir: brain }), brain);
+  assert.equal(resolveKnownFolder('Spotify', { home: fakeHome }), null);
+}
+
+// createFileIndex searches safely, ranks by relevance & recency, excludes secrets & executables from auto-open.
+{
+  const home = path.join(TMP, 'home-index');
+  const dl = path.join(home, 'Downloads');
+  const docs = path.join(home, 'Documents');
+  const ssh = path.join(home, '.ssh');
+  fs.mkdirSync(dl, { recursive: true });
+  fs.mkdirSync(docs, { recursive: true });
+  fs.mkdirSync(ssh, { recursive: true });
+
+  const oldPdf = path.join(dl, 'invoice_q3.pdf');
+  const newPdf = path.join(dl, 'report_final.pdf');
+  const exe = path.join(dl, 'setup.exe');
+  const plan = path.join(docs, 'project_plan.docx');
+  const secret = path.join(ssh, 'id_rsa');
+
+  fs.writeFileSync(oldPdf, 'pdf1');
+  fs.writeFileSync(newPdf, 'pdf2');
+  fs.writeFileSync(exe, 'mz');
+  fs.writeFileSync(plan, 'doc');
+  fs.writeFileSync(secret, 'PRIVATE KEY');
+
+  const past = new Date(Date.now() - 60_000);
+  const now = new Date();
+  fs.utimesSync(oldPdf, past, past);
+  fs.utimesSync(newPdf, now, now);
+
+  const idx = createFileIndex({ home, platform: 'linux' });
+  const r1 = await idx.search({ query: 'report_final.pdf' });
+  assert.equal(r1.matches[0]?.path, newPdf, 'exact filename match ranks first');
+
+  const r2 = await idx.search({ type: 'pdf', latest: true });
+  assert.equal(r2.matches[0]?.path, newPdf, 'latest pdf ranks newest file first');
+
+  const r3 = await idx.search({ query: 'project plan' });
+  assert.equal(r3.matches[0]?.path, plan, 'multi-token fuzzy search finds docx in Documents');
+
+  const rSec = await idx.search({ query: 'id_rsa' });
+  assert.equal(rSec.matches.length, 0, 'hidden/secret .ssh files are never indexed');
+
+  const rExe = await idx.findBestOpenable({ query: 'setup.exe' });
+  assert.equal(rExe.best, null, 'executables are never returned as openable');
+
+  // Start Menu scanner filters out Uninstall/Readme/Startup shortcuts and caches apps synchronously.
+  const sm = path.join(TMP, 'start-menu');
+  fs.mkdirSync(path.join(sm, 'Startup'), { recursive: true });
+  fs.mkdirSync(path.join(sm, 'Browsers'), { recursive: true });
+  fs.writeFileSync(path.join(sm, 'Browsers', 'Brave Browser.lnk'), '');
+  fs.writeFileSync(path.join(sm, 'Browsers', 'Uninstall Brave.lnk'), '');
+  fs.writeFileSync(path.join(sm, 'Startup', 'AutoRunner.lnk'), '');
+
+  const foundApp = await idx.findInstalledApp('brave', { startMenuDirs: [sm] });
+  assert.equal(foundApp?.name, 'Brave Browser');
+  assert.equal(await idx.findInstalledApp('uninstall', { startMenuDirs: [sm] }), null, 'uninstall shortcuts skipped');
+  assert.equal(await idx.findInstalledApp('autorunner', { startMenuDirs: [sm] }), null, 'Startup folder skipped');
+  assert.equal(idx.findCachedApp('brave')?.name, 'Brave Browser', 'sync cached app lookup works for fastpath');
+  idx.addKnownAppNames(['Adobe Acrobat', 'Uninstall Helper']);
+  assert.equal(idx.findCachedApp('acrobat')?.name, 'Adobe Acrobat');
+  assert.equal(idx.findCachedApp('uninstall helper'), null);
+
+  // Tools integration: find_file & open never rewrite report_final.pdf to https://report_final.pdf.
+  const noop = async () => {};
+  const { tools } = createTools({
+    allowActions: () => true, ui: () => {}, ask: async () => false, openUrl: noop,
+    onCommitments: noop, showList: noop, fmtWhen: String, commitmentsText: () => '',
+    userName: 'Test', fileIndex: idx,
+  });
+  const findFile = tools.find((t) => t.name === 'find_file');
+  const openTool = tools.find((t) => t.name === 'open');
+  assert.ok(findFile, 'find_file tool registered');
+
+  const listOut = await findFile.execute({ query: 'report', folder: dl });
+  assert.match(listOut, /report_final\.pdf/, 'find_file lists matching file');
+
+  await assert.rejects(
+    openTool.execute({ target: 'nonexistent_xyz_987.pdf' }),
+    /Couldn't find a file named "nonexistent_xyz_987\.pdf"/,
+    'missing .pdf reports missing file, never tries https:// or "no app called"',
+  );
+  await assert.rejects(
+    openTool.execute({ target: exe }),
+    /Blocked for safety/,
+    'opening executable in Downloads is blocked by safety.mjs',
+  );
+}
+
+console.log('fileindex tests: passed');

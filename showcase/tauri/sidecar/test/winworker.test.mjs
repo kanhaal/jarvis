@@ -180,12 +180,18 @@ const writeFake = (name, body) => {
   w.dispose();
 }
 
-// WIN_WORKER_INIT ships DDC/CI monitor brightness, Registry App Paths lookup, warm_apps op, and WebView2 PID caching.
+// WIN_WORKER_INIT ships DDC/CI monitor brightness, Registry App Paths lookup, warm_apps op, WebView2 PID caching,
+// and JarvisWin foreground focus / AssocQueryStringW / focus_window / list_start_apps.
 {
   const src = fs.readFileSync(new URL('../winworker.mjs', import.meta.url), 'utf8');
-  for (const token of ['JarvisBright', 'App Paths', 'warm_apps', '$script:wvPids']) {
+  for (const token of ['JarvisBright', 'App Paths', 'warm_apps', '$script:wvPids', 'JarvisWin', 'AllowSetForegroundWindow', 'AssocQueryStringW', 'ForceFront', 'focus_window', 'list_start_apps']) {
     assert.ok(src.includes(token), `winworker.mjs should contain ${token}`);
   }
+  assert.ok(!src.includes('TickCount64'), 'winworker.mjs stays PowerShell 5.1 / .NET 4.8 compatible (no TickCount64)');
+  const actRs = fs.readFileSync(new URL('../../src-tauri/hands-win/src/act.rs', import.meta.url), 'utf8');
+  assert.ok(actRs.includes('keep_front') && actRs.includes('third_app_opened'), 'hands-win act.rs preserves foreground on keep_front or newly launched apps');
+  const mainRs = fs.readFileSync(new URL('../../src-tauri/hands-win/src/main.rs', import.meta.url), 'utf8');
+  assert.ok(mainRs.includes('"focus"') && mainRs.includes('bring_to_front'), 'hands-win main.rs exposes focus command');
 }
 
 console.log('winworker tests: passed');

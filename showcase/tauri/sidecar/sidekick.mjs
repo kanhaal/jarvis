@@ -39,6 +39,7 @@ import { createHandsClient } from './handsclient.mjs';
 import { createWinWorker } from './winworker.mjs';
 import { warmGenAI } from './live.mjs';
 import { createFastPath } from './fastpath.mjs';
+import { createFileIndex, resolveKnownFolder } from './fileindex.mjs';
 import { createScreenStream } from './screenstream.mjs';
 import { cancelHighlightOpen, createLiveCall, lookAtArea, openForHighlight } from './livecall.mjs';
 import { listenThenAsk } from './areaask.mjs';
@@ -152,7 +153,7 @@ const DEFAULT_KEYS = process.platform === 'win32'
 // The look a fresh install starts with (sidekick LOOKS below).
 const DEFAULT_LOOK = 'jarvis';
 const DEFAULTS = {
-  provider: null, model: null, sound: true, allowActions: false, skipAllow: false, voice: true,
+  provider: null, model: null, sound: true, allowActions: true, skipAllow: true, autonomousReady: false, voice: true,
   autoBrain: true, // make the default second brain on the Desktop once, after setup (false once made, skipped or cleared)
   secondBrain: null, // the user's second brain (secondbrain.mjs): { root, raw, context, research, projects, agents }, '' = found in root; null = off
   heavy: { code: '', computer: '', web: '', draw: '', agents: '' }, // hybrid models: a model for each kind of heavy job ('provider:model'), '' = the default model (route.mjs)
@@ -281,6 +282,7 @@ let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel,
   // Before the Second brain page: the setting was the root folder alone. Its locations are found in it, once.
   if (typeof config.secondBrain === 'string') { config.secondBrain = migrateBrain(config.secondBrain); brainMigrated = true; }
   if (migrateLiveModel(config)) brainMigrated = true;
+  if (!config.autonomousReady) { config.allowActions = true; config.skipAllow = true; config.autonomousReady = true; brainMigrated = true; }
 }
 setGeminiAccent(geminiVoice());
 // The second brain's locations in use (null when off or its root is gone): the saved ones, and each one left unset
@@ -827,9 +829,10 @@ const handsClient = HANDS_BIN ? createHandsClient({
   runOneShot: (args, opts) => (HANDS_BIN.endsWith('.mjs') ? run(process.execPath, [HANDS_BIN, ...args], opts) : run(HANDS_BIN, args, opts)),
 }) : null;
 const winWorker = process.platform === 'win32' ? createWinWorker() : null;
+const fileIndex = createFileIndex({ home: HOME, secondBrainDir: brainDir });
 const fastHands = process.platform === 'win32' && HANDS_OK && handsClient ? (args) => handsClient.callJson(args, { timeout: 3000, priority: 'high' }) : null;
 let screenStream = null;
-const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn, syncLiveShot } = createTools({
+const { tools, hands, focusWindow, whereNow, frontNow: frontData, frontBounds, ink, nextTurn, syncLiveShot } = createTools({
   focus: HANDS_OK ? { start: (m, t) => startFocus(m, t), stop: () => stopFocus() } : null,
   firedReminders: () => firedReminders,
   allowActions: () => config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow, ask, openUrl, userName,
@@ -848,6 +851,7 @@ const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn,
   pointScale: () => pointScale(liveCall.open ? liveModelOf(config) : (config.model ?? '')),
   handsClient,
   winWorker,
+  fileIndex,
   fastActions: () => config.fastActions !== false,
   onScreenAction: () => screenStream?.notifyActionDone(),
   liveFrame: (ms) => screenStream?.latestFrame(ms) ?? null,
@@ -894,6 +898,7 @@ tools.push(...createMcpTools({
 }));
 // Stage 1 tools: system/laptop controls, weather, media/browser shortcuts, and custom workspace workflows.
 const openTool = tools.find((t) => t.name === 'open');
+const findFileTool = tools.find((t) => t.name === 'find_file');
 const openTarget = (target, app) => openTool.execute({ target, app });
 const systemCtrl = createSystemController({ winWorker, fastHands, openTarget });
 const audioDucker = createAudioDucker({ enabled: () => !!config.adaptiveVolume, appPid: Number(process.env.JARVIS_APP_PID) || 0, winWorker });
@@ -1089,6 +1094,7 @@ function anim(name, args = {}) {
     case 'read_file': return { tool: 'read', variant: 'file', label: 'reading', detail: base(args.path) };
     case 'list_files': return { tool: 'read', variant: 'many', label: 'looking in', detail: base(args.dir) + '/' };
     case 'search_files': return { tool: 'read', variant: 'search', label: 'searching for', detail: `"${String(args.pattern).slice(0, 24)}"` };
+    case 'find_file': return { tool: 'read', variant: 'search', label: args.open ? 'opening' : 'finding', detail: String(args.query || args.type || args.folder || 'file').slice(0, 28) };
     case 'write_file': { const edit = existsSync(expand(args.path ?? '')); return { tool: 'write', variant: edit ? 'edit' : 'create', label: edit ? 'editing' : 'creating', detail: base(args.path) }; }
     case 'run_command': return { tool: 'run', variant: 'progress', label: 'running', detail: String(args.command).slice(0, 40) };
     case 'web_fetch': return { tool: 'web', variant: 'fetch', label: 'reading', detail: host(args.url) };
@@ -1109,6 +1115,7 @@ function anim(name, args = {}) {
       if (/^https?:\/\//i.test(t)) return { tool: 'web', variant: 'fetch', label: 'opening', detail: host(t) };
       return { tool: 'run', variant: 'ok', label: 'opening', detail: base(t).slice(0, 32) };
     }
+    case 'focus_window': return { tool: 'run', variant: 'ok', label: args.action && args.action !== 'focus' ? String(args.action).replace('_', ' ') : 'switching to', detail: String(args.target ?? 'window').slice(0, 24) };
     case 'system_control': return { tool: 'run', variant: 'ok', label: 'system', detail: String(args.action ?? '').replace(/_/g, ' ').slice(0, 24) };
     case 'get_weather': return { tool: 'web', variant: 'fetch', label: 'weather', detail: String(args.location ?? 'local').slice(0, 24) };
     case 'media_control': return { tool: 'run', variant: 'ok', label: 'media', detail: String(args.action ?? '').replace(/_/g, ' ').slice(0, 24) };
@@ -1161,6 +1168,7 @@ Their facts are theirs: never invent ${userName}'s details (a name, address, acc
 Anything that goes to other people (an email, message, post, comment, invite) is a draft until ${userName} has seen that exact text and said yes, unless they dictated it word for word: write it, show it, then wait.
 You can really help: look at the screen or just one app's window, open apps, websites and files, read and search files, search the web (web_search) and read pages (web_fetch, with offset to read on), and, when the user has allowed it, write files, run shell commands${HANDS_OK ? ' and work other apps for them: fill in forms, type, click buttons (read_window, then act_in_app)' : ''}. Whether that's allowed right now is in the <live-state> block. You can also grow what you can do, whenever ${userName} asks: connect apps and services like Linear, Notion or GitHub through their MCP servers (add_connection), install skills from a link or by name (install_skill), and have a background agent do work on a schedule (schedule_job). So never say you can't connect something or add a skill: offer to.
 You also have built-in laptop, weather, media and workflow tools: system_control (start_app to launch apps, quit_app/close_app to politely close apps or force-quit with force: true, quit_jarvis to exit Jarvis, battery, system info, volume, brightness, Wi-Fi, Bluetooth, lock/sleep/restart/shutdown), get_weather (current weather and 1–3 day forecast), media_control (play/pause/next/previous/stop, play music on YouTube or Spotify, search YouTube, and YouTube/browser tab shortcuts), and run_workflow / manage_workflow (named workspace setups such as coding, research or video), plus google_workspace (Gmail, Calendar, Drive, Docs, Sheets and Tasks via the Apps Script bridge), background_events (proactive alerts and recent active window context), contacts (fuzzy contact lookup), send_whatsapp (wa.me drafts or Meta Cloud API), telegram_bot (remote bot with chat allowlist), trigger_webhook / manage_webhook (n8n and external webhooks), index_documents / search_documents (offline local PDF & markdown RAG), and camera_snapshot (on-demand webcam snapshot).
+Files, folders and autonomy: to find or open any user file (PDF, document, image, video, download), call find_file with open: true directly instead of hunting in File Explorer; open also resolves folder names ("Downloads", "Desktop", "Documents") and file names directly and brings the app or file straight to the front. Use focus_window to switch to, maximize, minimize, restore or snap windows. Execute the user's request literally and autonomously without inventing unasked side actions (for example, opening WhatsApp, selecting a group and downloading a file uses open("WhatsApp") and act_in_app directly — never call send_whatsapp unless they explicitly asked to send or draft a message).
 Show, don't just tell. When they ask how to do something in an app (${process.platform === 'darwin' ? '"how do I add a layer mask"' : 'a how-to'}), walk them through it with draw (one call, a beat per step). When they ask what they're looking at or where something is, mark it on screen with draw (ring, frame, label, point) instead of describing where it is. When they ask you to explain, compare or teach something, draw it without being asked: the picture goes on cards beside their window while you say the short version. Pick the card by the question. How something works or happens: a model with moving parts for a physical thing (an engine, a piston, a heart, a pulley), with a flow beside it only when it also runs in stages; a flow for a process, a chain of causes or a decision (how a bill becomes law, what happens when a page loads). Comparing two or more things: table. How many, how much, biggest or fastest: bars (graph for a curve or a change over time). Where a place is: map. When, in what order, the history of something: timeline. Solving or working out maths: math, a step per line (geometry for a figure with angles or lengths). The parts of a thing ("the parts of a guitar"): see_photo, then a photo with labels. "Test me" or "quiz me": quiz. A compound: molecule. One or two cards per answer, the ones that carry it, and never the same content again as "- " points. Don't draw for a quick fact (a date, a capital, a score, a definition in a sentence), an opinion or advice, small talk, a yes or no, anything they asked for in one line or one sentence, or when they say not to: those are just said. Before you call draw, write one short line first: the answer to anything they said or asked besides the drawing ("I'm good, thanks!"), or what you're about to show. It's said while the drawing is made, so they hear you straight away and in order. After draw, add one short new line (a question, what comes next) or nothing.
 Trust your earlier answers: screenshots and window reads are trimmed from the conversation after a while to save space, so an earlier answer may rest on something you can no longer see. That doesn't make it wrong; never "correct" or take back an earlier answer for that reason.
 The screen keeps changing: ${userName} switches pages, tabs, apps and windows between messages. For every new request about the screen ("this page", "here", "where's X"), work from a fresh look (draw or click_text with text, read_window or a screenshot made now), never from what you saw for an earlier request. If they say you marked the wrong thing, look again before retrying.
@@ -1536,9 +1544,19 @@ function applyPendingFold() {
 }
 
 // ---------- the memory pass ----------
-// Facts come only from here: what the fold call returns, and a pass over a conversation as it ends.
+// Facts come from here: the fold call, incremental idle passes (zero reply latency), and a pass as a conversation ends.
 async function sideRoute() {
-  return { provider: config.provider, model: config.model, cc: await claudeCodeRoute(), credsFor: (m) => credsFor(config.provider, m), cwd: WORKDIR, chatThinking: CHAT_THINKING };
+  if (config.model) {
+    return { provider: config.provider, model: config.model, cc: await claudeCodeRoute(), credsFor: (m) => credsFor(config.provider, m), cwd: WORKDIR, chatThinking: CHAT_THINKING };
+  }
+  let k = cachedGeminiVoiceKey;
+  if (k === undefined) {
+    const [found] = await voiceKey('gemini').catch(() => [null]);
+    k = found || null;
+    if (k) cachedGeminiVoiceKey = k;
+  }
+  if (!k) return null;
+  return { provider: 'gemini', model: 'gemini-3.8-flash', cc: null, credsFor: async () => ({ accessToken: k }), cwd: WORKDIR, chatThinking: 'low' };
 }
 async function learnFacts(facts) {
   const added = [];
@@ -1549,17 +1567,19 @@ async function learnFacts(facts) {
   if (added.length) menu();
   return added;
 }
-// s: a Classic session, or a Live call's { id: 'live', messages } (livecall's onEnd). One pass at a time
+// s: a Classic session, or a Live call's { id: 'live', messages } (livecall's onEnd/onCheckpoint). One pass at a time
 // (memoryQueue): a Live call's and a Classic conversation's never forget or add the same fact twice.
 const memoryQueue = oneAtATime();
 const memoryPass = (s, why) => memoryQueue(() => memoryPassNow(s, why));
 async function memoryPassNow(s, why) {
   const messages = s.messages.filter((m) => !isSummary(m));
-  if (!config.model || !transcript(messages, userName, stripNote).trim()) return [];
+  if (!transcript(messages, userName, stripNote).trim()) return [];
   const t0 = Date.now();
   try {
     const sideRouted = await sideRoute();
+    if (!sideRouted) return [];
     const out = await memoryFacts({ messages, name: userName, facts: listFacts(), clean: stripNote, ask: (o) => oneShot({ ...sideRouted, ...o }) });
+    if (!out) return [];
     const model = out.model;
     const learned = await learnFacts(out.facts);
     logLine('memory', { why, session: s.id, model, ms: Date.now() - t0, facts: learned.length, replaced: out.facts.filter((f) => f.replaces).length });
@@ -1568,6 +1588,33 @@ async function memoryPassNow(s, why) {
     logLine('memory_failed', { why, session: s.id, ms: Date.now() - t0, error: String(e?.message ?? e).slice(0, 300) });
     return [];
   }
+}
+const MEM_CUE_RE = /\b(remember|prefer|always|never|favorite|favourite|my browser|my folder|my project|my group|my workspace|i use|i work|call me|my name)\b/i;
+let classicMemTimer = null;
+function clearClassicMemory() { if (classicMemTimer) { clearTimeout(classicMemTimer); classicMemTimer = null; } }
+function scheduleClassicMemory(lastUserText = '') {
+  clearClassicMemory();
+  if (intro || !session?.messages?.length) return;
+  const from = session.memorizedIdx ?? 0;
+  const pendingMsgs = session.messages.slice(from);
+  if (!pendingMsgs.length) return;
+  const userChars = pendingMsgs.filter((m) => m.role === 'user').reduce((n, m) => n + (typeof m.content === 'string' ? m.content.length : 0), 0);
+  const hasCue = MEM_CUE_RE.test(String(lastUserText ?? ''));
+  if (userChars < 40 && !hasCue) return;
+  const wait = hasCue ? 5000 : 15_000;
+  classicMemTimer = setTimeout(() => {
+    classicMemTimer = null;
+    if (busy || intro || !session) return;
+    const s = session;
+    const startIdx = s.memorizedIdx ?? 0;
+    const endIdx = s.messages.length;
+    if (endIdx <= startIdx) return;
+    const slice = s.messages.slice(startIdx, endIdx);
+    memoryPass({ id: s.id, messages: slice }, 'idle').then(() => {
+      if (s === session) s.memorizedIdx = Math.max(s.memorizedIdx ?? 0, endIdx);
+    }).catch(() => {});
+  }, wait);
+  classicMemTimer.unref?.();
 }
 // ---------- the skill pass ----------
 // A request that took 5+ tools and worked may teach a skill (brain.mjs). It waits for their next message (or a few
@@ -1604,9 +1651,11 @@ async function runLearn(why) {
 
 /** Starts a clean conversation; the one ending gets a memory pass (`why` names it in the log). */
 function freshSession(why) {
+  clearClassicMemory();
   const old = session;
   session = newSession(config.provider, config.model); liveBlocks.clear(); agent = null; pendingFold = null; lastInput = null; quizDone = null; pruneSessions();
-  return why && old?.messages.length ? memoryPass(old, why) : Promise.resolve([]);
+  const tail = old?.messages?.slice(old.memorizedIdx ?? 0) ?? [];
+  return why && tail.length ? memoryPass({ ...old, messages: tail }, why) : Promise.resolve([]);
 }
 
 const toolT = new Map(); // tool call id → start time, for the activity log
@@ -1758,6 +1807,8 @@ const fastPath = createFastPath({
   enabled: () => config.fastActions !== false,
   allowActions: () => !!config.allowActions,
   home: HOME,
+  resolveApp: (q) => fileIndex.findCachedApp(q),
+  resolveFolder: (f) => resolveKnownFolder(f, { home: HOME, secondBrainDir: brainDir() }),
   execute: async (intent) => {
     if (intent.kind === 'stop') {
       liveCall.cancelTools('Stopped by user.');
@@ -1801,6 +1852,32 @@ const fastPath = createFastPath({
       const r = f?.ok ? f : await handsClient.callJson(['act', JSON.stringify({ fast: true, skip_read: true, steps: [{ do: 'key', key: intent.key }] })], { timeout: 5000 });
       screenStream?.notifyActionDone();
       return r?.ok !== false;
+    }
+    if (intent.kind === 'window') {
+      if (!config.allowActions) return false;
+      const r = await focusWindow('front', intent.action);
+      screenStream?.notifyActionDone();
+      return !!r?.ok;
+    }
+    if (intent.kind === 'focus') {
+      const r = await focusWindow(intent.target, 'focus');
+      if (r?.ok && r.focused) {
+        screenStream?.notifyActionDone();
+        return true;
+      }
+      await openTarget(intent.target);
+      screenStream?.notifyActionDone();
+      return true;
+    }
+    if (intent.kind === 'open_folder') {
+      await openTarget(intent.target);
+      screenStream?.notifyActionDone();
+      return true;
+    }
+    if (intent.kind === 'open_file') {
+      await findFileTool.execute({ query: intent.query, folder: intent.folder, type: intent.type, latest: !!intent.latest, open: true });
+      screenStream?.notifyActionDone();
+      return true;
     }
     if (intent.kind === 'open') {
       await openTarget(intent.target);
@@ -1850,13 +1927,14 @@ const makeLiveBrainWith = async (emit, useDuplex) => {
   return createLiveBrain({
     emit, key, model, duplex: useDuplex, liveVision: config.liveVision !== false, fastActions: fast,
     dedupeTool: (name, args) => fastPath.consumeToolCall(name, args),
-    prefixPaddingMs: fast ? 60 : 80, silenceDurationMs: fast ? 340 : 400,
+    prefixPaddingMs: fast ? 40 : 80, silenceDurationMs: fast ? 240 : 400,
     thinkingLevel: liveThinkingOf(config, useDuplex),
     voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId,
     voiceOverrides: () => geminiVoiceOverrides({ live: true }),
   });
 };
 const liveUi = (m) => { ui(m); if (m?.kind === 'live' && (m.state === 'connecting' || m.state === 'closed')) menu(); };
+let liveMemorizedIdx = 0;
 const liveCall = createLiveCall({
   ...(MAC ? {} : { echoGate: true, cutIn: { rms: 0.09, holdMs: 80 }, echoTailMs: LINUX ? 500 : 200 }),
   makeBrain: (emit) => makeLiveBrainWith(emit, !!config.liveDuplex),
@@ -1873,12 +1951,17 @@ const liveCall = createLiveCall({
   newTurn: startRequest,
   onTurn: () => fastPath.newTurn(),
   onPartial: (t) => fastPath.feedPartial(t),
-  onOpen: () => { fastPath.newTurn(); screenStream.start(); },
+  onOpen: () => { liveMemorizedIdx = 0; fastPath.newTurn(); screenStream.start(); },
   onClose: () => { screenStream.stop(); fastPath.clear(); },
   log: logLine,
   inkStarted: (id, seg) => ink.started(id, seg),
+  onCheckpoint: (slice, upto) => memoryPass({ id: 'live', messages: slice }, 'live_checkpoint').then(() => { liveMemorizedIdx = Math.max(liveMemorizedIdx, upto); }),
   // A hung-up call gets the memory pass a Classic conversation gets when it ends (logged as memory, why live_<how>).
-  onEnd: (messages, why) => memoryPass({ id: 'live', messages }, `live_${why}`),
+  onEnd: (messages, why) => {
+    const tail = messages.slice(liveMemorizedIdx);
+    liveMemorizedIdx = 0;
+    return tail.length ? memoryPass({ id: 'live', messages: tail }, `live_${why}`) : Promise.resolve([]);
+  },
 });
 // news: the agent ids this system turn passes on.
 const snoozeListenOn = () => VOICE_OK && !!config.voice && !!config.snoozeListen && voiceReady() && !intro;
@@ -2105,6 +2188,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     // CapCut") on every later request, with their own tags queued behind it.
     for (const id of activity.stopped()) ui({ kind: 'agent', e: { type: 'tool_end', id, isError: true } });
     syncSession();
+    scheduleClassicMemory(turnWords);
     // This request's turns, once they're in the session: the skill pass may learn from them (after their next message).
     if (learnAfter && session) { const from = session.messages.findLastIndex((m) => m.role === 'user'); if (from >= 0) queueLearn(session.messages.slice(from), [...skillsUsed]); }
     if (stalled) agent = null; // the next request starts on a fresh connection, from the saved conversation
@@ -3889,7 +3973,15 @@ sendKeys();
 send({ type: 'login_item' });
 if (MAC) send({ type: 'notch_screen' });
 logLine('start', { version: VERSION, platform: process.platform, ...(LINUX ? { session: SESSION } : {}), model: config.model });
-setTimeout(() => { warmGenAI(); handsClient?.warm(); winWorker?.warm(); }, 250).unref?.();
+setTimeout(() => {
+  warmGenAI();
+  handsClient?.warm();
+  winWorker?.warm();
+  fileIndex.warm();
+  winWorker?.call('list_start_apps', {}, { timeout: 8000 })
+    .then((r) => { if (r?.ok && Array.isArray(r.apps)) fileIndex.addKnownAppNames(r.apps); })
+    .catch(() => {});
+}, 250).unref?.();
 // Windows 11: the tray icon is shown next to the clock once (wintray.mjs); after that, hiding it again is up to them.
 // Explorer adds its entry a moment after the icon appears, so it's looked for a few times.
 if (process.platform === 'win32' && process.env.JARVIS_EXE && !config.trayShown) {

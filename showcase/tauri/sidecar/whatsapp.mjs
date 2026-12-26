@@ -133,7 +133,7 @@ export function createWhatsappTools({
 } = {}) {
   return [{
     name: 'send_whatsapp',
-    description: 'Draft a WhatsApp message (opens a pre-filled wa.me link) or send directly via Meta WhatsApp Cloud API. Accepts a phone number with country code or a saved contact name/alias.',
+    description: 'ONLY use when the user explicitly asks to send or draft a WhatsApp text message to a specific person or phone number (opens a pre-filled wa.me link or sends via Meta Cloud API). NEVER call this to open the WhatsApp Desktop app, view a group/chat, read messages, or download files — for those, call open("WhatsApp") and act_in_app directly.',
     parameters: z.object({
       action: z.enum(['draft', 'send', 'status', 'configure_cloud', 'disconnect_cloud']),
       to: z.string().optional(),

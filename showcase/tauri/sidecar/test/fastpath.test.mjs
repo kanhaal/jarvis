@@ -206,4 +206,73 @@ for (const bad of [
   }
 }
 
+{ // Window management, focus/switch app, user folders, file find-and-open, dynamic installed app resolution
+  assert.equal(matchFastIntent('maximize window', { platform: 'win32', allowActions: false }), null);
+  assert.equal(matchFastIntent('maximize window', { platform: 'win32', allowActions: true })?.action, 'maximize');
+  assert.equal(matchFastIntent('minimize', { platform: 'win32', allowActions: true })?.action, 'minimize');
+  assert.equal(matchFastIntent('snap left', { platform: 'win32', allowActions: true })?.action, 'snap_left');
+  assert.equal(matchFastIntent('snap window right', { platform: 'win32', allowActions: true })?.action, 'snap_right');
+
+  assert.equal(matchFastIntent('switch to brave', { platform: 'win32' })?.kind, 'focus');
+  assert.equal(matchFastIntent('focus whatsapp', { platform: 'win32' })?.target, 'WhatsApp');
+  assert.equal(matchFastIntent('bring up discord', { platform: 'win32' })?.key, 'focus:discord');
+
+  const dyn = (q) => (q === 'kdenlive' ? { name: 'Kdenlive', label: 'Kdenlive' } : null);
+  assert.equal(matchFastIntent('open kdenlive', { platform: 'win32', resolveApp: dyn })?.target, 'Kdenlive');
+  assert.equal(matchFastIntent('switch to kdenlive', { platform: 'win32', resolveApp: dyn })?.kind, 'focus');
+  assert.equal(matchFastIntent('open terminal', { platform: 'win32', resolveApp: () => 'Terminal' }), null, 'denied apps never bypass via resolveApp');
+  assert.equal(matchFastIntent('open settings', { platform: 'win32', resolveApp: () => 'Settings' }), null, 'ms-settings stays skipped on win32');
+
+  const folderRes = matchFastIntent('open downloads', { platform: 'win32', home: '/tmp/u' });
+  assert.equal(folderRes?.kind, 'open_folder');
+  assert.match(folderRes?.target ?? '', /Downloads$/);
+
+  const latestPdf = matchFastIntent('open the latest pdf in downloads', { platform: 'win32' });
+  assert.equal(latestPdf?.kind, 'open_file');
+  assert.equal(latestPdf?.latest, true);
+  assert.equal(latestPdf?.type, 'pdf');
+  assert.equal(latestPdf?.folder, 'Downloads');
+
+  const namedFile = matchFastIntent('open report.pdf', { platform: 'win32' });
+  assert.equal(namedFile?.kind, 'open_file');
+  assert.equal(namedFile?.query, 'report.pdf');
+
+  const findAndOpen = matchFastIntent('go to file explorer and find invoice report and open it', { platform: 'win32' });
+  assert.equal(findAndOpen?.kind, 'open_file');
+  assert.equal(findAndOpen?.query, 'invoice report');
+
+  const folderAndOpen = matchFastIntent('go to downloads and open latest pdf', { platform: 'win32' });
+  assert.equal(folderAndOpen?.kind, 'open_file');
+  assert.equal(folderAndOpen?.folder, 'Downloads');
+  assert.equal(folderAndOpen?.latest, true);
+  assert.equal(folderAndOpen?.type, 'pdf');
+
+  assert.equal(matchFastIntent('find setup.exe and open it', { platform: 'win32' }), null, 'executables blocked on file fast-path');
+  assert.equal(matchFastIntent('open whatsapp and send a message', { platform: 'win32' }), null, 'multi-clause messaging still rejected');
+
+  // Dedupe across focus_window, open, find_file
+  const fp = createFastPath({ platform: 'win32', allowActions: () => true, home: '/tmp/u', execute: async () => true });
+  fp.newTurn();
+  assert.equal(fp.feedPartial('switch to brave'), true);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fp.consumeToolCall('focus_window', { target: 'Brave Browser', action: 'focus' })?.key, 'focus:brave');
+  assert.equal(fp.consumeToolCall('open', { target: 'Brave' })?.key, 'focus:brave');
+
+  fp.newTurn();
+  assert.equal(fp.feedPartial('maximize window'), true);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fp.consumeToolCall('focus_window', { target: 'front', action: 'maximize' })?.key, 'win:maximize');
+
+  fp.newTurn();
+  assert.equal(fp.feedPartial('open downloads'), true);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fp.consumeToolCall('open', { target: 'Downloads' })?.key, 'folder:downloads');
+
+  fp.newTurn();
+  assert.equal(fp.feedPartial('open report.pdf'), true);
+  await new Promise((r) => setTimeout(r, 270));
+  assert.equal(fp.consumeToolCall('find_file', { query: 'report.pdf', open: true })?.key, 'file:q:report.pdf:any');
+  fp.clear();
+}
+
 console.log('fastpath tests: passed');

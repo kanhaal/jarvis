@@ -1,6 +1,9 @@
 // Sub-50 ms speculative local fast-path: executes unambiguous, strictly SAFE intents on partial transcripts
-// (volume, mute, brightness, media, scroll, open allowlisted app, stop) before the user finishes speaking.
+// (volume, mute, brightness, media, scroll, window management, focus/switch app, open app/folder/file/site, stop)
+// before the user finishes speaking.
+import os from 'node:os';
 import { SAFE, checkFastPathAction } from './safety.mjs';
+import { looksLikeFileName, resolveKnownFolder } from './fileindex.mjs';
 
 export const FAST_OPEN_APPS = {
   chrome: { canon: 'chrome', darwin: 'Google Chrome', win32: 'chrome', linux: 'google-chrome', label: 'Chrome' },
@@ -11,12 +14,19 @@ export const FAST_OPEN_APPS = {
   'mozilla firefox': { canon: 'firefox', darwin: 'Firefox', win32: 'firefox', linux: 'firefox', label: 'Firefox' },
   brave: { canon: 'brave', darwin: 'Brave Browser', win32: 'brave', linux: 'brave-browser', label: 'Brave' },
   'brave browser': { canon: 'brave', darwin: 'Brave Browser', win32: 'brave', linux: 'brave-browser', label: 'Brave' },
+  opera: { canon: 'opera', darwin: 'Opera', win32: 'opera', linux: 'opera', label: 'Opera' },
+  vivaldi: { canon: 'vivaldi', darwin: 'Vivaldi', win32: 'vivaldi', linux: 'vivaldi', label: 'Vivaldi' },
+  arc: { canon: 'arc', darwin: 'Arc', win32: 'Arc', linux: 'arc', label: 'Arc' },
+  zen: { canon: 'zen', darwin: 'Zen Browser', win32: 'zen', linux: 'zen', label: 'Zen' },
+  'zen browser': { canon: 'zen', darwin: 'Zen Browser', win32: 'zen', linux: 'zen', label: 'Zen' },
   browser: { canon: 'browser', darwin: 'Safari', win32: 'msedge', linux: 'xdg-open', label: 'Browser' },
   spotify: { canon: 'spotify', darwin: 'Spotify', win32: 'Spotify', linux: 'spotify', label: 'Spotify' },
   calculator: { canon: 'calculator', darwin: 'Calculator', win32: 'calc', linux: 'gnome-calculator', label: 'Calculator' },
   calc: { canon: 'calculator', darwin: 'Calculator', win32: 'calc', linux: 'gnome-calculator', label: 'Calculator' },
   notepad: { canon: 'notepad', darwin: 'Notes', win32: 'notepad', linux: 'gedit', label: 'Notepad' },
+  'notepad plus plus': { canon: 'notepad++', darwin: 'Notes', win32: 'notepad++', linux: 'gedit', label: 'Notepad++' },
   notes: { canon: 'notes', darwin: 'Notes', win32: 'notepad', linux: 'gnome-text-editor', label: 'Notes' },
+  onenote: { canon: 'onenote', darwin: 'Microsoft OneNote', win32: 'onenote', linux: 'onenote', label: 'OneNote' },
   vscode: { canon: 'vscode', darwin: 'Visual Studio Code', win32: 'code', linux: 'code', label: 'VS Code' },
   'vs code': { canon: 'vscode', darwin: 'Visual Studio Code', win32: 'code', linux: 'code', label: 'VS Code' },
   'visual studio code': { canon: 'vscode', darwin: 'Visual Studio Code', win32: 'code', linux: 'code', label: 'VS Code' },
@@ -28,6 +38,7 @@ export const FAST_OPEN_APPS = {
   finder: { canon: 'files', darwin: 'Finder', win32: 'explorer', linux: 'nautilus', label: 'Finder' },
   calendar: { canon: 'calendar', darwin: 'Calendar', win32: 'outlookcal', linux: 'gnome-calendar', label: 'Calendar' },
   mail: { canon: 'mail', darwin: 'Mail', win32: 'outlookmail', linux: 'thunderbird', label: 'Mail' },
+  thunderbird: { canon: 'thunderbird', darwin: 'Thunderbird', win32: 'thunderbird', linux: 'thunderbird', label: 'Thunderbird' },
   slack: { canon: 'slack', darwin: 'Slack', win32: 'Slack', linux: 'slack', label: 'Slack' },
   discord: { canon: 'discord', darwin: 'Discord', win32: 'Discord', linux: 'discord', label: 'Discord' },
   whatsapp: { canon: 'whatsapp', darwin: 'WhatsApp', win32: 'WhatsApp', linux: 'whatsapp', label: 'WhatsApp' },
@@ -47,12 +58,26 @@ export const FAST_OPEN_APPS = {
   'microsoft excel': { canon: 'excel', darwin: 'Microsoft Excel', win32: 'excel', linux: 'libreoffice-calc', label: 'Excel' },
   powerpoint: { canon: 'powerpoint', darwin: 'Microsoft PowerPoint', win32: 'powerpnt', linux: 'libreoffice-impress', label: 'PowerPoint' },
   'microsoft powerpoint': { canon: 'powerpoint', darwin: 'Microsoft PowerPoint', win32: 'powerpnt', linux: 'libreoffice-impress', label: 'PowerPoint' },
+  acrobat: { canon: 'acrobat', darwin: 'Adobe Acrobat', win32: 'Acrobat', linux: 'evince', label: 'Acrobat' },
+  'adobe acrobat': { canon: 'acrobat', darwin: 'Adobe Acrobat', win32: 'Acrobat', linux: 'evince', label: 'Acrobat' },
   settings: { canon: 'settings', darwin: 'System Settings', win32: 'ms-settings:', linux: 'gnome-control-center', label: 'Settings' },
   paint: { canon: 'paint', darwin: 'Preview', win32: 'mspaint', linux: 'gimp', label: 'Paint' },
+  photos: { canon: 'photos', darwin: 'Photos', win32: 'Photos', linux: 'eog', label: 'Photos' },
+  'snipping tool': { canon: 'snipping tool', darwin: 'Screenshot', win32: 'SnippingTool', linux: 'gnome-screenshot', label: 'Snipping Tool' },
+  clock: { canon: 'clock', darwin: 'Clock', win32: 'Clock', linux: 'gnome-clocks', label: 'Clock' },
+  'microsoft store': { canon: 'microsoft store', darwin: 'App Store', win32: 'Microsoft Store', linux: 'gnome-software', label: 'Microsoft Store' },
+  'media player': { canon: 'media player', darwin: 'QuickTime Player', win32: 'Media Player', linux: 'vlc', label: 'Media Player' },
   postman: { canon: 'postman', darwin: 'Postman', win32: 'Postman', linux: 'postman', label: 'Postman' },
   cursor: { canon: 'cursor', darwin: 'Cursor', win32: 'Cursor', linux: 'cursor', label: 'Cursor' },
+  pycharm: { canon: 'pycharm', darwin: 'PyCharm', win32: 'PyCharm', linux: 'pycharm', label: 'PyCharm' },
+  intellij: { canon: 'intellij', darwin: 'IntelliJ IDEA', win32: 'IntelliJ IDEA', linux: 'idea', label: 'IntelliJ IDEA' },
+  'intellij idea': { canon: 'intellij', darwin: 'IntelliJ IDEA', win32: 'IntelliJ IDEA', linux: 'idea', label: 'IntelliJ IDEA' },
+  'android studio': { canon: 'android studio', darwin: 'Android Studio', win32: 'Android Studio', linux: 'android-studio', label: 'Android Studio' },
   obs: { canon: 'obs', darwin: 'OBS', win32: 'obs64', linux: 'obs', label: 'OBS' },
   blender: { canon: 'blender', darwin: 'Blender', win32: 'blender', linux: 'blender', label: 'Blender' },
+  capcut: { canon: 'capcut', darwin: 'CapCut', win32: 'CapCut', linux: 'capcut', label: 'CapCut' },
+  premiere: { canon: 'premiere', darwin: 'Adobe Premiere Pro', win32: 'Adobe Premiere Pro', linux: 'kdenlive', label: 'Premiere Pro' },
+  'davinci resolve': { canon: 'davinci resolve', darwin: 'DaVinci Resolve', win32: 'DaVinci Resolve', linux: 'resolve', label: 'DaVinci Resolve' },
   photoshop: { canon: 'photoshop', darwin: 'Adobe Photoshop', win32: 'Photoshop', linux: 'gimp', label: 'Photoshop' },
   'adobe photoshop': { canon: 'photoshop', darwin: 'Adobe Photoshop', win32: 'Photoshop', linux: 'gimp', label: 'Photoshop' },
   outlook: { canon: 'outlook', darwin: 'Microsoft Outlook', win32: 'outlook', linux: 'thunderbird', label: 'Outlook' },
@@ -95,15 +120,35 @@ export const FAST_OPEN_SITES = {
   gmail: { url: 'https://mail.google.com/', label: 'Gmail' },
   google: { url: 'https://www.google.com/', label: 'Google' },
   chatgpt: { url: 'https://chatgpt.com/', label: 'ChatGPT' },
+  claude: { url: 'https://claude.ai/', label: 'Claude' },
+  gemini: { url: 'https://gemini.google.com/', label: 'Gemini' },
+  'whatsapp web': { url: 'https://web.whatsapp.com/', label: 'WhatsApp Web' },
   reddit: { url: 'https://www.reddit.com/', label: 'Reddit' },
   wikipedia: { url: 'https://en.wikipedia.org/', label: 'Wikipedia' },
   netflix: { url: 'https://www.netflix.com/', label: 'Netflix' },
+  linkedin: { url: 'https://www.linkedin.com/', label: 'LinkedIn' },
+  twitter: { url: 'https://x.com/', label: 'X' },
+  x: { url: 'https://x.com/', label: 'X' },
+  instagram: { url: 'https://www.instagram.com/', label: 'Instagram' },
+  twitch: { url: 'https://www.twitch.tv/', label: 'Twitch' },
+  amazon: { url: 'https://www.amazon.com/', label: 'Amazon' },
+  'notion web': { url: 'https://www.notion.so/', label: 'Notion' },
+  'figma web': { url: 'https://www.figma.com/', label: 'Figma' },
   'google docs': { url: 'https://docs.google.com/', label: 'Google Docs' },
   'google drive': { url: 'https://drive.google.com/', label: 'Google Drive' },
   'google calendar': { url: 'https://calendar.google.com/', label: 'Google Calendar' },
 };
 
 const NEGATION_OR_QUESTION_RE = /\b(don'?t|do not|never|not|no|won'?t|shouldn'?t|wouldn'?t|what|why|how|when|where|who|which|if|whether|did|does|is|are|was|were|should|could i|would)\b/i;
+const DYNAMIC_APP_DENY = new Set(['settings', 'terminal', 'cmd', 'command prompt', 'powershell', 'pwsh', 'bash', 'sh', 'zsh', 'regedit', 'registry editor']);
+const FOLDER_WORDS = 'downloads|download|desktop|documents|document|pictures|photos|screenshots|videos|music|onedrive|recent(?:\\s+files)?';
+const FOLDER_LABELS = {
+  downloads: 'Downloads', download: 'Downloads', desktop: 'Desktop', documents: 'Documents', document: 'Documents',
+  pictures: 'Pictures', photos: 'Pictures', screenshots: 'Screenshots', videos: 'Videos', music: 'Music',
+  onedrive: 'OneDrive', recent: 'Recent', 'recent files': 'Recent',
+};
+const FILE_TYPES_RE = 'pdf|pdfs|file|document|documents|doc|docs|image|images|photo|photos|picture|pictures|screenshot|screenshots|video|videos|spreadsheet|spreadsheets|excel|word|powerpoint|slides|archive|zip|download';
+const EXEC_EXT_RE = /\.(exe|bat|cmd|ps1|sh|bash|zsh|msi|dmg|pkg|app|appimage|deb|rpm|vbs|js|mjs|jar|scr|com)$/i;
 
 function normalize(raw) {
   let s = String(raw ?? '').toLowerCase().trim();
@@ -122,16 +167,84 @@ const cleanQuery = (q) => {
   return s;
 };
 
+function cleanFileQuery(raw) {
+  const s = String(raw ?? '').trim().replace(/^(?:the|my|a|an)\s+/i, '').replace(/\s+file$/i, '').trim();
+  if (!s || s.length > 70) return null;
+  if (/[\x00-\x1f\x7f<>`\\|;:/]|\.\.|https?:/i.test(s)) return null;
+  if (EXEC_EXT_RE.test(s)) return null;
+  if (/\b(and|then|but|or|send|email|delete|remove|message|call|text)\b/i.test(s)) return null;
+  return s;
+}
+
+function buildFileIntent({ rawQuery = '', folder = '', type = '', latest = false }) {
+  let q = String(rawQuery ?? '').trim();
+  let fld = String(folder ?? '').trim().toLowerCase();
+  let tp = String(type ?? '').trim().toLowerCase();
+  let isLatest = !!latest;
+
+  // Strip trailing "in/from <folder>" if embedded in query.
+  const inFolder = new RegExp(`^(.+?)\\s+(?:in|from)\\s+(?:my\\s+|the\\s+)?(${FOLDER_WORDS})(?:\\s+folder)?$`, 'i').exec(q);
+  if (inFolder) {
+    q = inFolder[1].trim();
+    if (!fld) fld = inFolder[2].trim().toLowerCase();
+  }
+
+  // Handle "latest/newest/last <type|query>"
+  const lat = /^(?:the\s+|my\s+)?(?:latest|last|newest|most\s+recent)\s+(.+)$/i.exec(q);
+  if (lat) {
+    isLatest = true;
+    const rest = lat[1].trim();
+    if (new RegExp(`^(?:${FILE_TYPES_RE})$`, 'i').test(rest)) {
+      tp = rest.toLowerCase();
+      q = '';
+    } else {
+      q = rest;
+    }
+  }
+
+  if (tp === 'file' || tp === 'download') tp = '';
+  const cleaned = q ? cleanFileQuery(q) : '';
+  if (q && !cleaned) return null;
+  if (!isLatest && !cleaned && !tp) return null;
+  const folderName = fld ? (FOLDER_LABELS[fld] ?? fld) : '';
+  const desc = isLatest
+    ? `latest ${tp || 'file'}${folderName ? ` in ${folderName}` : ''}`
+    : `${cleaned || tp}${folderName ? ` in ${folderName}` : ''}`;
+  return {
+    kind: 'open_file',
+    key: `file:${isLatest ? 'latest' : 'q'}:${cleaned || tp || 'any'}:${fld || 'any'}`,
+    query: cleaned,
+    folder: folderName,
+    type: tp,
+    latest: isLatest,
+    label: `Opening ${desc}`,
+    ack: `Opening ${desc}.`,
+    debounceMs: 240,
+  };
+}
+
 /** Matches an unambiguous, single-clause imperative intent suitable for speculative execution. */
-export function matchFastIntent(rawText, { platform = process.platform, allowActions = false } = {}) {
+export function matchFastIntent(rawText, { platform = process.platform, allowActions = false, home = os.homedir(), resolveApp = null, resolveFolder = null } = {}) {
   const s = normalize(rawText);
   if (!s || s.length > 100) return null;
-  // Never speculatively trigger on multi-clause utterances or negations/questions.
-  if (/\b(and|then|but|or|after|before)\b/.test(s)) return null;
   if (/^(stop|cancel|abort|never mind|nevermind|hold on stop)$/.test(s)) {
     return { kind: 'stop', key: 'stop', label: 'Stopped', ack: 'Stopped.', debounceMs: 0 };
   }
   if (NEGATION_OR_QUESTION_RE.test(s) || /\?$/.test(String(rawText ?? '').trim())) return null;
+
+  let m;
+  // Safe single-goal file find-and-open idioms ("find report.pdf and open it", "go to downloads and open latest pdf").
+  if ((m = /^(?:(?:go\s+to\s+(?:file\s+explorer|explorer|my\s+files)\s+and\s+)?find\s+(?:the\s+|my\s+)?(.+?)\s+and\s+open(?:\s+(?:it|that|the\s+file))?)$/.exec(s))) {
+    const fi = buildFileIntent({ rawQuery: m[1] });
+    if (fi) return fi;
+  }
+  if ((m = new RegExp(`^(?:go\\s+to|open)\\s+(?:my\\s+|the\\s+)?(${FOLDER_WORDS})(?:\\s+folder)?\\s+and\\s+(?:find\\s+and\\s+)?open\\s+(?:the\\s+|my\\s+)?(.+?)$`).exec(s))) {
+    const fi = buildFileIntent({ rawQuery: m[2], folder: m[1] });
+    if (fi) return fi;
+  }
+
+  // Never speculatively trigger on multi-clause utterances.
+  if (/\b(and|then|but|or|after|before)\b/.test(s)) return null;
 
   // Instant quit Jarvis (zero confirm dialog).
   if (/^(?:quit|exit)$/.test(s) || /^(?:quit|exit|close|shut\s+down|power\s+off|turn\s+off|goodbye|bye)\s+(?:jarvis|ultron|edith)$/.test(s)) {
@@ -139,7 +252,6 @@ export function matchFastIntent(rawText, { platform = process.platform, allowAct
   }
 
   // Instant web searches (debounced so trailing words settle cleanly).
-  let m;
   if ((m = /^(?:search\s+google\s+for|google)\s+(.+)$/.exec(s))) {
     const q = cleanQuery(m[1]);
     if (q) {
@@ -150,6 +262,18 @@ export function matchFastIntent(rawText, { platform = process.platform, allowAct
     const q = cleanQuery(m[1]);
     if (q) {
       return { kind: 'open', key: `search:youtube:${q}`, target: `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`, label: `Searching YouTube for ${q}`, ack: `Searching YouTube for ${q}.`, debounceMs: 280 };
+    }
+  }
+
+  // Single-clause "open latest pdf [in downloads]" or "open report.pdf [in downloads]"
+  if ((m = new RegExp(`^(?:open|show)\\s+(?:the\\s+|my\\s+)?(?:latest|last|newest|most\\s+recent)\\s+(${FILE_TYPES_RE})(?:\\s+(?:in|from)\\s+(?:my\\s+|the\\s+)?(${FOLDER_WORDS})(?:\\s+folder)?)?$`).exec(s))) {
+    const fi = buildFileIntent({ type: m[1], folder: m[2] ?? '', latest: true });
+    if (fi) return fi;
+  }
+  if ((m = new RegExp(`^(?:open|show)\\s+(?:the\\s+|my\\s+)?(?:file\\s+)?([a-z0-9][a-z0-9 _()-]{0,60}\\.[a-z0-9]{2,8})(?:\\s+(?:in|from)\\s+(?:my\\s+|the\\s+)?(${FOLDER_WORDS})(?:\\s+folder)?)?$`).exec(s))) {
+    if (looksLikeFileName(m[1])) {
+      const fi = buildFileIntent({ rawQuery: m[1], folder: m[2] ?? '' });
+      if (fi) return fi;
     }
   }
 
@@ -211,13 +335,28 @@ export function matchFastIntent(rawText, { platform = process.platform, allowAct
     return { kind: 'media', key: 'media:prev', args: { action: 'previous' }, label: 'Previous track', ack: 'Previous track.', debounceMs: 0 };
   }
 
-  // Scroll & non-destructive navigation shortcuts (strictly gated on allowActions)
+  // Scroll, window management, and non-destructive navigation shortcuts (strictly gated on allowActions)
   if (allowActions) {
     if (/^(?:scroll\s+down|page\s+down)$/.test(s)) {
       return { kind: 'scroll', key: 'scroll:down', direction: 'down', amount: s.startsWith('page') ? 8 : 5, label: 'Scroll down', ack: 'Scrolled down.', debounceMs: 0 };
     }
     if (/^(?:scroll\s+up|page\s+up)$/.test(s)) {
       return { kind: 'scroll', key: 'scroll:up', direction: 'up', amount: s.startsWith('page') ? 8 : 5, label: 'Scroll up', ack: 'Scrolled up.', debounceMs: 0 };
+    }
+    if (/^(?:maximize|maximise)(?:\s+(?:this|the|current))?(?:\s+window)?$/.test(s)) {
+      return { kind: 'window', key: 'win:maximize', action: 'maximize', label: 'Maximized window', ack: 'Maximized.', debounceMs: 0 };
+    }
+    if (/^(?:minimize|minimise)(?:\s+(?:this|the|current))?(?:\s+window)?$/.test(s)) {
+      return { kind: 'window', key: 'win:minimize', action: 'minimize', label: 'Minimized window', ack: 'Minimized.', debounceMs: 0 };
+    }
+    if (/^restore(?:\s+(?:this|the|current))?\s+window$/.test(s)) {
+      return { kind: 'window', key: 'win:restore', action: 'restore', label: 'Restored window', ack: 'Restored.', debounceMs: 0 };
+    }
+    if (/^snap(?:\s+(?:this|the|current))?(?:\s+window)?\s+(?:to\s+(?:the\s+)?)?left$/.test(s)) {
+      return { kind: 'window', key: 'win:snap_left', action: 'snap_left', label: 'Snapped left', ack: 'Snapped left.', debounceMs: 0 };
+    }
+    if (/^snap(?:\s+(?:this|the|current))?(?:\s+window)?\s+(?:to\s+(?:the\s+)?)?right$/.test(s)) {
+      return { kind: 'window', key: 'win:snap_right', action: 'snap_right', label: 'Snapped right', ack: 'Snapped right.', debounceMs: 0 };
     }
     const mod = platform === 'darwin' ? 'cmd' : 'ctrl';
     const shortcuts = [
@@ -247,17 +386,52 @@ export function matchFastIntent(rawText, { platform = process.platform, allowAct
     }
   }
 
-  // Open/start allowlisted app or website
-  if ((m = /^(?:open|launch|start|run|go\s+to)\s+(?:(?:the\s+)?(?:app|application)\s+)?([a-z ]+)$/.exec(s))) {
+  const appFor = (key) => {
+    const spec = FAST_OPEN_APPS[key];
+    if (spec) {
+      if (spec[platform] && spec[platform] !== 'xdg-open' && !spec[platform].includes(':')) {
+        return { canon: spec.canon ?? key, target: spec[platform], label: spec.label };
+      }
+      return null;
+    }
+    if (!resolveApp || DYNAMIC_APP_DENY.has(key)) return null;
+    const dyn = resolveApp(key);
+    const target = typeof dyn === 'string' ? dyn.trim() : String(dyn?.target ?? dyn?.name ?? '').trim();
+    if (!target || target.length > 64 || /[;&|`$<>\n\r:/\\]|\.\./.test(target)) return null;
+    if (DYNAMIC_APP_DENY.has(target.toLowerCase())) return null;
+    const label = (typeof dyn === 'object' && dyn?.label) ? dyn.label : target;
+    return { canon: canonicalAppName(target), target, label };
+  };
+
+  // Switch to / focus an app window
+  if ((m = /^(?:switch\s+to|focus|bring\s+up|pull\s+up|show|jump\s+to|go\s+back\s+to)\s+(?:(?:the\s+)?(?:app|application|window)\s+)?([a-z0-9][a-z0-9 +.-]{1,40})$/.exec(s))) {
+    const key = m[1].trim();
+    const app = appFor(key);
+    if (app) {
+      return { kind: 'focus', key: `focus:${app.canon}`, target: app.target, label: `Switching to ${app.label}`, ack: `Switched to ${app.label}.`, debounceMs: 0 };
+    }
+  }
+
+  // Open standard user folder ("open downloads", "go to desktop", "open documents folder")
+  if (s !== 'show desktop' && (m = new RegExp(`^(?:open|go\\s+to|show)\\s+(?:my\\s+|the\\s+)?(${FOLDER_WORDS})(?:\\s+folder)?$`).exec(s))) {
+    const rawFolder = m[1].trim().toLowerCase();
+    const resolved = resolveFolder ? resolveFolder(rawFolder) : resolveKnownFolder(rawFolder, { home });
+    if (resolved) {
+      const label = FOLDER_LABELS[rawFolder] ?? rawFolder;
+      return { kind: 'open_folder', key: `folder:${rawFolder.replace(/\s+/g, '_')}`, target: resolved, label: `Opening ${label}`, ack: `Opening ${label}.`, debounceMs: 0 };
+    }
+  }
+
+  // Open/start allowlisted or installed app or website
+  if ((m = /^(?:open|launch|start|run|go\s+to)\s+(?:(?:the\s+)?(?:app|application)\s+)?([a-z0-9][a-z0-9 +-]*)$/.exec(s))) {
     const key = m[1].trim();
     const site = FAST_OPEN_SITES[key];
     if (site) {
       return { kind: 'open', key: `site:${key}`, target: site.url, label: `Opening ${site.label}`, ack: `Opening ${site.label}.`, debounceMs: 0 };
     }
-    const spec = FAST_OPEN_APPS[key];
-    if (spec && spec[platform] && spec[platform] !== 'xdg-open' && !spec[platform].includes(':')) {
-      const canon = spec.canon ?? key;
-      return { kind: 'open', key: `open:${canon}`, target: spec[platform], label: `Opening ${spec.label}`, ack: `Opening ${spec.label}.`, debounceMs: 0 };
+    const app = appFor(key);
+    if (app) {
+      return { kind: 'open', key: `open:${app.canon}`, target: app.target, label: `Opening ${app.label}`, ack: `Opening ${app.label}.`, debounceMs: 0 };
     }
   }
 
@@ -266,6 +440,7 @@ export function matchFastIntent(rawText, { platform = process.platform, allowAct
 
 const DEDUPE_TTL_MS = 4500;
 const OPEN_DEDUPE_TTL_MS = 15_000;
+const OPEN_KINDS = new Set(['open', 'focus', 'open_folder', 'open_file']);
 const MEDIA_SHORTCUT_ACTIONS = {
   browser_new_tab: ['ctrl+t', 'cmd+t'],
   browser_reload: ['ctrl+r', 'cmd+r'],
@@ -290,16 +465,16 @@ function normOpenTarget(v) {
       return `${u.origin}${u.pathname.replace(/\/+$/, '')}${u.search}`;
     } catch {}
   }
-  return s.replace(/\/+$/, '');
+  return s.replace(/[\\/]+/g, '/').replace(/\/+$/, '');
 }
 
 function matchesToolCall(intent, name, args) {
   if (name === 'system_control' && intent.kind === 'quit_jarvis' && args?.action === 'quit_jarvis') {
     return true;
   }
-  if (name === 'system_control' && intent.kind === 'open' && args?.action === 'start_app') {
+  if (name === 'system_control' && (intent.kind === 'open' || intent.kind === 'focus') && args?.action === 'start_app') {
     const a = canonicalAppName(args?.app);
-    return !!a && (a === canonicalAppName(intent.target) || `open:${a}` === intent.key);
+    return !!a && (a === canonicalAppName(intent.target) || `open:${a}` === intent.key || `focus:${a}` === intent.key);
   }
   if (name === 'system_control' && intent.kind === 'system') {
     if (args?.action !== intent.args?.action) return false;
@@ -315,14 +490,45 @@ function matchesToolCall(intent, name, args) {
     }
     return false;
   }
-  if (name === 'open' && intent.kind === 'open') {
+  if (name === 'focus_window') {
+    if (intent.kind === 'window') {
+      return String(args?.action || 'focus').toLowerCase() === intent.action;
+    }
+    if ((intent.kind === 'focus' || intent.kind === 'open') && (!args?.action || args.action === 'focus')) {
+      const a = canonicalAppName(args?.target);
+      return !!a && (a === canonicalAppName(intent.target) || `focus:${a}` === intent.key || `open:${a}` === intent.key);
+    }
+    return false;
+  }
+  if (name === 'find_file' && intent.kind === 'open_file' && args?.open) {
+    if (intent.latest && args?.latest) {
+      return (!intent.type || !args?.type || String(args.type).toLowerCase() === intent.type);
+    }
+    const q = String(args?.query ?? '').trim().toLowerCase();
+    return !!q && !!intent.query && (q === intent.query.toLowerCase() || q.includes(intent.query.toLowerCase()) || intent.query.toLowerCase().includes(q));
+  }
+  if (name === 'open') {
     const raw = normOpenTarget(args?.target);
     if (!raw) return false;
-    if (/^https?:\/\//.test(raw) || /^https?:\/\//.test(String(intent.target ?? ''))) {
-      return raw === normOpenTarget(intent.target);
+    if (intent.kind === 'open') {
+      if (/^https?:\/\//.test(raw) || /^https?:\/\//.test(String(intent.target ?? ''))) {
+        return raw === normOpenTarget(intent.target);
+      }
+      const a = canonicalAppName(args?.target);
+      return !!a && (a === canonicalAppName(intent.target) || `open:${a}` === intent.key);
     }
-    const a = canonicalAppName(args?.target);
-    return !!a && (a === canonicalAppName(intent.target) || `open:${a}` === intent.key);
+    if (intent.kind === 'focus') {
+      const a = canonicalAppName(args?.target);
+      return !!a && (a === canonicalAppName(intent.target) || `focus:${a}` === intent.key);
+    }
+    if (intent.kind === 'open_folder') {
+      const tgt = normOpenTarget(intent.target);
+      const base = tgt.split('/').pop();
+      return raw === tgt || raw === base || raw === `~/${base}`;
+    }
+    if (intent.kind === 'open_file' && intent.query) {
+      return raw.includes(intent.query.toLowerCase());
+    }
   }
   if (name === 'act_in_app' && Array.isArray(args?.steps) && args.steps.length === 1) {
     const step = args.steps[0];
@@ -340,7 +546,9 @@ export function createFastPath({
   enabled = () => true,
   allowActions = () => false,
   platform = process.platform,
-  home,
+  home = os.homedir(),
+  resolveApp = null,
+  resolveFolder = null,
   execute,
   onExecuted = () => {},
   now = Date.now,
@@ -352,6 +560,8 @@ export function createFastPath({
   let pendingTimer = null;
   let pendingKey = null;
   let lastExecuted = null;
+
+  const matchOpts = () => ({ platform, allowActions: !!allowActions(), home, resolveApp, resolveFolder });
 
   function cancelPending() {
     if (pendingTimer) { clearTimeout(pendingTimer); pendingTimer = null; }
@@ -379,7 +589,7 @@ export function createFastPath({
     firedKeys.add(intent.key);
     const entry = { turnId: myTurn, intent, label: intent.label, ack: intent.ack, at: now(), used: false, ok: true };
     recent.push(entry);
-    if (intent.kind === 'open') recentOpens.push(entry);
+    if (OPEN_KINDS.has(intent.kind)) recentOpens.push(entry);
     lastExecuted = { turnId: myTurn, intent, key: intent.key, label: intent.label, ack: intent.ack, rawText, at: entry.at };
     const startAt = entry.at;
     Promise.resolve()
@@ -397,9 +607,9 @@ export function createFastPath({
 
   function feedPartial(text) {
     if (!enabled()) return false;
-    const intent = matchFastIntent(text, { platform, allowActions: !!allowActions() });
+    const intent = matchFastIntent(text, matchOpts());
     if (!intent) {
-      // If user kept speaking into a longer sentence, cancel any pending debounced numeric command.
+      // If user kept speaking into a longer sentence, cancel any pending debounced numeric/file command.
       if (pendingTimer && String(text ?? '').trim().length > 28) cancelPending();
       return false;
     }
@@ -427,10 +637,10 @@ export function createFastPath({
     const t = now();
     for (const entry of recent) {
       if (entry.turnId !== turnId || entry.used || !entry.ok) continue;
-      const ttl = entry.intent.kind === 'open' ? OPEN_DEDUPE_TTL_MS : DEDUPE_TTL_MS;
+      const ttl = OPEN_KINDS.has(entry.intent.kind) ? OPEN_DEDUPE_TTL_MS : DEDUPE_TTL_MS;
       if (t - entry.at > ttl) continue;
       if (matchesToolCall(entry.intent, name, args)) {
-        if (entry.intent.kind !== 'open') entry.used = true;
+        if (!OPEN_KINDS.has(entry.intent.kind)) entry.used = true;
         return { label: entry.label, ack: entry.ack, key: entry.intent.key };
       }
     }
@@ -446,7 +656,7 @@ export function createFastPath({
 
   function wasHandled(finalText) {
     if (!lastExecuted || lastExecuted.turnId !== turnId) return null;
-    const intent = matchFastIntent(finalText, { platform, allowActions: !!allowActions() });
+    const intent = matchFastIntent(finalText, matchOpts());
     if (!intent || intent.key !== lastExecuted.key) return null;
     return lastExecuted;
   }

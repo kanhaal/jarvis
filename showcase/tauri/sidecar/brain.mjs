@@ -84,8 +84,8 @@ export function transcript(messages, name = 'User', clean = (t) => t) {
   return lines.join('\n');
 }
 
-const FACT_RULES = (name) => `Facts are lasting things about ${name} worth knowing in every future conversation: who they are and what they do, their projects, goals, channels, apps and tools, the people they mention (and who those are), their preferences and how they like to work.
-- Only what ${name} said themselves or clearly showed. Nothing guessed, nothing the assistant said or did.
+const FACT_RULES = (name) => `Facts are lasting things about ${name} worth knowing in every future conversation: who they are and what they do, their preferred apps, browsers, editors and viewers (e.g. Brave, VS Code, WhatsApp Desktop), their key folders, workspaces and projects, their recurring groups, contacts, teams and channels, their goals, habits, and how they like tasks done.
+- Only what ${name} said themselves or clearly demonstrated in context (such as a recurring browser, project folder, group name, or workflow preference). Nothing guessed, nothing the assistant invented.
 - Not small talk, passing moods, questions they asked, one-off tasks, or anything tied to a date or time (reminders and commitments are kept elsewhere).
 - Never secrets: no passwords, keys, codes, card, bank or account numbers.
 - Skip anything ${name} asked to forget or said was wrong.

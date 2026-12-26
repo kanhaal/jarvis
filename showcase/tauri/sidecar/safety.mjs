@@ -493,9 +493,12 @@ export function classifyCommand(cmd, home, { exists, cwd: start = null, own = nu
 
 // ---------- opening things and fetching pages ----------
 
-const RUNNABLE = /\.(app|command|sh|bash|zsh|tool|terminal|scpt|scptd|applescript|workflow|action|pkg|mpkg|dmg|jar|py|rb|pl|js|mjs|exe|bat|cmd|ps1|shortcut|mobileconfig|kext|plugin|prefPane|saver|desktop|appimage|deb|rpm|run|flatpakref|flatpak|snap)\/?$/i;
-// Where installed apps live: opening one there just starts it. Linux lists them as .desktop files.
+const RUNNABLE = /\.(app|command|sh|bash|zsh|tool|terminal|scpt|scptd|applescript|workflow|action|pkg|mpkg|dmg|jar|py|rb|pl|js|mjs|exe|bat|cmd|ps1|vbs|msi|lnk|shortcut|mobileconfig|kext|plugin|prefPane|saver|desktop|appimage|deb|rpm|run|flatpakref|flatpak|snap)\/?$/i;
+// Where installed apps live: opening one there just starts it. Linux lists them as .desktop files; Windows keeps
+// installed programs under Program Files, per-user Local/Programs, and Start Menu/Programs (never Startup).
 const APP_DIRS = ['/Applications/', '/System/Applications/', '/System/Library/CoreServices/', '/usr/share/applications/', '/usr/local/share/applications/', '/var/lib/flatpak/exports/share/applications/', '/var/lib/snapd/desktop/applications/'];
+const WIN_APP_DIRS = /^[a-z]:\/(?:program files(?: \(x86\))?\/|users\/[^/]+\/appdata\/local\/programs\/|programdata\/microsoft\/windows\/start menu\/programs\/|users\/[^/]+\/appdata\/roaming\/microsoft\/windows\/start menu\/programs\/)/i;
+const WIN_STARTUP_DIR = /\/start menu\/programs\/startup(\/|$)/i;
 
 /** open: websites and mail, documents and folders, and apps by name. Not scripts, installers or odd links. */
 export function checkOpen(target, home, { executable = false } = {}) {
@@ -512,7 +515,8 @@ export function checkOpen(target, home, { executable = false } = {}) {
     const abs = norm(t, home);
     const r = checkRead(abs, home);
     if (r.level === BLOCK) return verdict(BLOCK, r.reason);
-    const inApps = APP_DIRS.some((d) => abs.startsWith(d));
+    const inWinApps = WIN_APP_DIRS.test(abs) && !WIN_STARTUP_DIR.test(abs) && /\.(exe|lnk)$/i.test(abs);
+    const inApps = APP_DIRS.some((d) => abs.startsWith(d)) || inWinApps;
     if ((RUNNABLE.test(abs) || executable) && !inApps) return verdict(BLOCK, `${t} is a script, installer or app that would run, so I won't open it. Open it yourself if you trust it.`);
     if (!inApps && SYSTEM_ROOTS.some((d) => abs === d || abs.startsWith(d + '/'))) return verdict(BLOCK, `${t} is a system file, so I won't open it.`);
     return verdict(SAFE);
@@ -1049,8 +1053,11 @@ export const FAST_SAFE_SHORTCUTS = new Set([
   'ctrl+r', 'cmd+r', 'alt+left', 'cmd+[', 'alt+right', 'cmd+]',
   'ctrl+=', 'cmd+=', 'ctrl+-', 'cmd+-', 'ctrl+0', 'cmd+0', 'f11', 'ctrl+cmd+f',
   'ctrl+f', 'cmd+f', 'ctrl+l', 'cmd+l', 'win+d',
+  'win+up', 'win+down', 'win+left', 'win+right',
   'alt+tab', 'cmd+tab', 'home', 'end', 'f', 'c',
 ]);
+
+export const FAST_SAFE_WINDOW_ACTIONS = new Set(['maximize', 'minimize', 'restore', 'snap_left', 'snap_right']);
 
 const FAST_SAFE_SITE_ORIGINS = new Set([
   'https://www.youtube.com',
@@ -1058,9 +1065,19 @@ const FAST_SAFE_SITE_ORIGINS = new Set([
   'https://mail.google.com',
   'https://www.google.com',
   'https://chatgpt.com',
+  'https://claude.ai',
+  'https://gemini.google.com',
+  'https://web.whatsapp.com',
   'https://www.reddit.com',
   'https://en.wikipedia.org',
   'https://www.netflix.com',
+  'https://www.linkedin.com',
+  'https://x.com',
+  'https://www.instagram.com',
+  'https://www.twitch.tv',
+  'https://www.amazon.com',
+  'https://www.notion.so',
+  'https://www.figma.com',
   'https://docs.google.com',
   'https://drive.google.com',
   'https://calendar.google.com',
@@ -1075,6 +1092,25 @@ function isFastSafeUrl(target) {
   if (u.origin === 'https://www.youtube.com') return u.pathname === '/' || u.pathname === '/results';
   return u.pathname === '/' && !u.search && !u.hash;
 }
+
+function isUnderHome(target, home) {
+  const h = slash(home).replace(/\/+$/, '');
+  if (!h) return false;
+  const winCase = process.platform === 'win32' || /^[a-z]:\//i.test(h);
+  const abs = norm(target, h);
+  const all = bothOf(abs);
+  const realHome = realOf(h).replace(/\/+$/, '');
+  const roots = [h, realHome].map((x) => (winCase ? x.toLowerCase() : x));
+  return all.every((a) => {
+    const k = winCase ? a.toLowerCase() : a;
+    return roots.some((r) => k === r || k.startsWith(r + '/'));
+  });
+}
+
+const FAST_DENY_APPS = new Set([
+  ...SHELLS, 'cmd', 'command prompt', 'terminal', 'windows terminal', 'wt', 'regedit', 'registry editor',
+]);
+const isFastDeniedApp = (name) => FAST_DENY_APPS.has(String(name ?? '').trim().toLowerCase().replace(/\.(exe|app)$/i, ''));
 
 /** Speculative fast-path safety gate: only strictly SAFE actions may run before speech finishes. */
 export function checkFastPathAction(intent, home = process.env.HOME || process.env.USERPROFILE || '') {
@@ -1102,6 +1138,48 @@ export function checkFastPathAction(intent, home = process.env.HOME || process.e
       if (!FAST_SAFE_SHORTCUTS.has(key)) return verdict(BLOCK, 'Shortcut not allowed on speculative fast-path.');
       return verdict(SAFE, 'safe navigation shortcut');
     }
+    case 'window': {
+      const action = String(intent.action ?? '').trim().toLowerCase();
+      if (!FAST_SAFE_WINDOW_ACTIONS.has(action)) return verdict(BLOCK, 'Window action not allowed on speculative fast-path.');
+      return verdict(SAFE, 'safe window action');
+    }
+    case 'focus': {
+      const target = String(intent.target ?? '').trim();
+      if (!target || target.length > 80 || /[;&|`$<>\n\r:/\\]|\.\./.test(target) || /^[~/.]/.test(target)) {
+        return verdict(BLOCK, 'Fast-path focus only allows plain app names.');
+      }
+      if (isFastDeniedApp(target)) return verdict(BLOCK, `${target} is not allowed on speculative fast-path.`);
+      const v = checkOpen(target, home);
+      return v.level === SAFE ? v : verdict(BLOCK, v.reason || 'Not allowed on speculative fast-path.');
+    }
+    case 'open_folder': {
+      const target = String(intent.target ?? '').trim();
+      if (!target || !(/^[~/.]/.test(target) || /^[a-z]:[\\/]/i.test(target))) {
+        return verdict(BLOCK, 'Fast-path folder must be an explicit path under home.');
+      }
+      if (!isUnderHome(target, home)) return verdict(BLOCK, 'Fast-path folders must be inside your home folder.');
+      const v = checkOpen(target, home);
+      return v.level === SAFE ? v : verdict(BLOCK, v.reason || 'Not allowed on speculative fast-path.');
+    }
+    case 'open_file': {
+      const target = String(intent.target ?? '').trim();
+      if (target) {
+        if (!(/^[~/.]/.test(target) || /^[a-z]:[\\/]/i.test(target))) {
+          return verdict(BLOCK, 'Fast-path file target must be a safe path under home.');
+        }
+        if (!isUnderHome(target, home)) return verdict(BLOCK, 'Fast-path files must be inside your home folder.');
+        const v = checkOpen(target, home);
+        return v.level === SAFE ? v : verdict(BLOCK, v.reason || 'Not allowed on speculative fast-path.');
+      }
+      const q = String(intent.query ?? '').trim();
+      if (!intent.latest && (!q || q.length > 80 || /[;&|`$<>\n\r/\\]|\.\./.test(q))) {
+        return verdict(BLOCK, 'Invalid fast-path file query.');
+      }
+      if (/\.(exe|bat|cmd|ps1|sh|bash|zsh|msi|dmg|pkg|app|appimage|deb|rpm|vbs|js|mjs|jar|scr|com)$/i.test(q)) {
+        return verdict(BLOCK, 'Scripts, installers and executables are never opened on fast-path.');
+      }
+      return verdict(SAFE, 'safe user file search/open');
+    }
     case 'open': {
       const target = String(intent.target ?? '').trim();
       if (!target) return verdict(BLOCK, 'Fast-path open target is empty.');
@@ -1113,6 +1191,7 @@ export function checkFastPathAction(intent, home = process.env.HOME || process.e
       if (/[:/\\]|\.\./.test(target) || /^[~/.]/.test(target)) {
         return verdict(BLOCK, 'Fast-path open only allows plain app names or allowlisted sites.');
       }
+      if (isFastDeniedApp(target)) return verdict(BLOCK, `${target} is not allowed on speculative fast-path.`);
       const v = checkOpen(target, home);
       return v.level === SAFE ? v : verdict(BLOCK, v.reason || 'Not allowed on speculative fast-path.');
     }

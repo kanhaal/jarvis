@@ -227,6 +227,7 @@ struct Borrow {
     /// real cursor or keyboard.
     bg: bool,
     fast: bool,
+    keep_front: bool,
     win: Option<Win>,
     fg_active: bool,
     saved: Option<(POINT, isize)>,
@@ -234,7 +235,7 @@ struct Borrow {
     used_real: bool,
     user_busy: bool,
 }
-static B: Mutex<Borrow> = Mutex::new(Borrow { bg: true, fast: false, win: None, fg_active: false, saved: None, last_cursor: None, used_real: false, user_busy: false });
+static B: Mutex<Borrow> = Mutex::new(Borrow { bg: true, fast: false, keep_front: false, win: None, fg_active: false, saved: None, last_cursor: None, used_real: false, user_busy: false });
 
 /// True when the user physically moved the mouse away from where Jarvis last placed it.
 fn check_user_override() -> bool {
@@ -306,17 +307,21 @@ fn take_real() -> bool {
 
 /// Gives the cursor and the front app back, if a step borrowed them.
 pub fn give_back() {
-    let (saved, win) = {
+    let (saved, win, keep_front) = {
         let mut b = B.lock().unwrap();
         b.fg_active = false;
         b.last_cursor = None;
-        (b.saved.take(), b.win.clone())
+        let kf = b.keep_front;
+        b.keep_front = false;
+        (b.saved.take(), b.win.clone(), kf)
     };
     let (Some((p, fg)), Some(w)) = (saved, win) else { return };
     let fg = HWND(fg as *mut std::ffi::c_void);
     let _ = unsafe { SetCursorPos(p.x, p.y) };
     let pid = pid_of(fg);
-    if !fg.0.is_null() && pid != w.pid && !is_jarvis(pid, &proc_names(pid).1) {
+    let cur = front_pid();
+    let third_app_opened = cur.is_some_and(|c| c != pid && c != w.pid);
+    if !keep_front && !third_app_opened && !fg.0.is_null() && pid != w.pid && !is_jarvis(pid, &proc_names(pid).1) {
         force_front(fg);
     }
     progress(json!({ "ev": "return" }));
@@ -1157,10 +1162,12 @@ pub fn run_act(arg: &str) -> Value {
     let bg = std::env::var("JARVIS_BG").as_deref() != Ok("0");
     let fast = plan.get("fast").and_then(Value::as_bool).unwrap_or(false);
     let skip_read = plan.get("skip_read").and_then(Value::as_bool).unwrap_or(false);
+    let keep_front = plan.get("keep_front").and_then(Value::as_bool).unwrap_or(false);
     {
         let mut b = B.lock().unwrap();
         b.bg = bg;
         b.fast = fast;
+        b.keep_front = keep_front;
         b.last_cursor = None;
         b.win = Some(w.clone());
     }

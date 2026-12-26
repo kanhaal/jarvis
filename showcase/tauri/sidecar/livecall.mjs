@@ -63,7 +63,7 @@ const silenceFor = (data) => {
  */
 export function createLiveCall({
   makeBrain, fallbackBrain = null, ui, send, ask, toClassic, anim = () => null, hangUpHint = '', newTurn = () => {},
-  log = () => {}, inkStarted = () => {}, onEnd = () => {}, onTurn = () => {}, onPartial = () => {}, onOpen = () => {}, onClose = () => {},
+  log = () => {}, inkStarted = () => {}, onEnd = () => {}, onCheckpoint = null, checkpointIdleMs = 20_000, onTurn = () => {}, onPartial = () => {}, onOpen = () => {}, onClose = () => {},
   onFallback = () => {}, onConnecting = () => {}, liveVision = false, preCapture = false, fastAudio = false, bargePreRoll = false,
   holdMs = DRAW_HOLD_MS, cutIn = CUT_IN, echoGate = false, echoTailMs = 350, now = Date.now,
 }) {
@@ -81,9 +81,35 @@ export function createLiveCall({
   // draw in the call: its lines are said by her after the tool answers, so its overlay segments are held here (by
   // tool call id) and released when her voice after that answer starts. answered: the answer went out.
   const held = new Map(); // id → { segs: [ui message], answered, timer }
-  // The call's words, for the memory pass at hang-up. A caption is the whole turn so far; kept: how much of it is in
-  // messages already (a tool call keeps his words up to it, so his turn comes before the tool it led to).
+  // The call's words, for the memory pass at hang-up (and idle mid-call checkpoints). A caption is the whole turn so
+  // far; kept: how much of it is in messages already (a tool call keeps his words up to it, so his turn comes first).
   let messages = [], words = { user: { text: '', kept: 0 }, jarvis: { text: '', kept: 0 } };
+  let checkpointIdx = 0, checkpointTimer = null;
+  const CHECKPOINT_CUE = /\b(remember|prefer|always|never|favorite|favourite|my browser|my folder|my project|my group|my workspace|i use|i work|call me|my name)\b/i;
+  const clearCheckpoint = () => { if (checkpointTimer) { clearTimeout(checkpointTimer); checkpointTimer = null; } };
+  const scheduleCheckpoint = (me) => {
+    if (!onCheckpoint || !checkpointIdleMs || checkpointIdleMs <= 0) return;
+    clearCheckpoint();
+    const pendingSlice = messages.slice(checkpointIdx);
+    const unkept = words.user.text.slice(words.user.kept).trim();
+    const userTexts = [...pendingSlice.filter((m) => m.role === 'user').map((m) => String(m.content ?? '')), ...(unkept ? [unkept] : [])];
+    const userChars = userTexts.reduce((n, t) => n + t.length, 0);
+    const hasCue = userTexts.some((t) => CHECKPOINT_CUE.test(t));
+    if (userChars < 40 && !hasCue) return;
+    const wait = hasCue ? Math.min(checkpointIdleMs, 5000) : checkpointIdleMs;
+    checkpointTimer = setTimeout(() => {
+      checkpointTimer = null;
+      if (me !== call || !brain || !brain.quiet()) return;
+      keepAll();
+      const slice = messages.slice(checkpointIdx);
+      if (!slice.length) return;
+      const chars = slice.filter((m) => m.role === 'user').reduce((n, m) => n + String(m.content ?? '').length, 0);
+      if (chars < MIN_LEARN_CHARS) return;
+      checkpointIdx = messages.length;
+      try { Promise.resolve(onCheckpoint(slice, checkpointIdx)).catch((err) => console.error('[live] checkpoint memory', err?.message)); } catch (err) { console.error('[live] checkpoint memory', err?.message); }
+    }, wait);
+    checkpointTimer.unref?.();
+  };
   const keep = (who) => {
     const w = words[who], t = w.text.slice(w.kept).trim();
     w.kept = w.text.length;
@@ -113,6 +139,7 @@ export function createLiveCall({
     turn = null;
   };
   const closed = () => {
+    clearCheckpoint();
     flushDraws();
     const wasReady = ready;
     ready = false; pending = []; prePcm = []; loudFrames = [];
@@ -129,12 +156,13 @@ export function createLiveCall({
     if (me !== call) return; // a call already hung up
     switch (e.type) {
       case 'turn':
+        clearCheckpoint();
         stats.turns++;
         request = newTurn();
         try { onTurn(request); } catch {}
         return;
       case 'partialHeard':
-        if (e.text) { try { onPartial(e.text); } catch {} }
+        if (e.text) { clearCheckpoint(); try { onPartial(e.text); } catch {} }
         return;
       case 'state':
         if (e.state === 'closed') return; // closed() runs once, from hangUp or the error
@@ -145,13 +173,14 @@ export function createLiveCall({
           for (const [d, m] of pending.splice(0)) brain?.pushImage(d, m);
           if (firstReady) { try { onOpen(); } catch {} }
         }
-        if (e.state === 'listening') { if (speechId && !turn) speechId = null; capture(true); flushDraws(); if (turn && !speechId) endTurn(); }
+        if (e.state === 'listening') { if (speechId && !turn) speechId = null; capture(true); flushDraws(); if (turn && !speechId) endTurn(); scheduleCheckpoint(me); }
         if (e.state !== 'speaking') {
           const label = (typeof liveVision === 'function' ? liveVision() : liveVision) ? 'Watching' : 'Listening';
           ui({ kind: 'live', state: e.state, hint: e.state === 'listening' ? `Live · ${label}… ${typeof hangUpHint === 'function' ? hangUpHint() : hangUpHint}`.trim() : undefined });
         }
         return;
       case 'audio':
+        clearCheckpoint();
         stats.voice++;
         if (e.id === cutId) return;
         for (const [id, h] of [...held]) if (h.answered) release(id, true);
@@ -191,6 +220,7 @@ export function createLiveCall({
         if (e.done) endTurn();
         return;
       case 'tool':
+        clearCheckpoint();
         log('tool', toolLog({ turn: request, id: e.id, name: e.name, args: e.args }));
         keepAll();
         messages.push({ role: 'assistant', content: [{ type: 'tool_call', name: e.name, args: e.args }] });
@@ -251,7 +281,7 @@ export function createLiveCall({
     closed();
     log('live_end', { why, ...callStats() });
     keepAll();
-    const said = messages; messages = [];
+    const said = messages; messages = []; checkpointIdx = 0;
     // Quitting cuts a pass off at exit (maybe after forgetting a fact, before adding its replacement); a call where he
     // said under ~20 characters ("Hey", "Stop") has nothing to learn.
     const heard = said.filter((m) => m.role === 'user').reduce((n, m) => n + m.content.length, 0);
@@ -293,7 +323,7 @@ export function createLiveCall({
       opening = false;
       brain = b;
       stats = newStats();
-      messages = []; words = { user: { text: '', kept: 0 }, jarvis: { text: '', kept: 0 } };
+      messages = []; words = { user: { text: '', kept: 0 }, jarvis: { text: '', kept: 0 } }; checkpointIdx = 0; clearCheckpoint();
       log('live_start', { duplex: !!b.duplex });
       await b.start();
     },

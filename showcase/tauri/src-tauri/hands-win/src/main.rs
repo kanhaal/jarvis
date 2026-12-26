@@ -166,6 +166,12 @@ fn dispatch(cmd: &str, args: &[String]) -> Value {
             let Some(w) = resolve(t) else { return err(&no_window(t)) };
             json!({ "ok": true, "window": win_info(&w) })
         }
+        "focus" => {
+            let Some(t) = arg(1) else { return err("usage: focus <target>") };
+            let Some(w) = resolve(t) else { return err(&no_window(t)) };
+            let focused = win::bring_to_front(&w);
+            json!({ "ok": true, "focused": focused, "window": win_info(&w) })
+        }
         "capture" => {
             let (Some(file), Some(target)) = (arg(1), arg(2)) else { return err("usage: capture <out> <target> [max] [thumb thumbMax]") };
             let max = arg(3).and_then(|m| m.parse().ok());

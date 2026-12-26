@@ -143,4 +143,27 @@ const setup = (tools = []) => {
   assert.match(secondBrainBlock(path.join(TMP, 'Plain')), /look in the second brain first[^\n]*search_files/, 'no index: search it');
   assert.match(LIVE_GUIDANCE, /never say you don't know something about them before looking/i, 'the call says it too');
 }
+{ // Long Live calls harvest durable facts incrementally during idle pauses (onCheckpoint) without breaking onEnd.
+  const calls = [], ended = [], checkpoints = [];
+  const call = createLiveCall({
+    makeBrain: async (emit) => createLiveBrain({ emit, connect: fakeConnect(calls), key: 'k', tools: [], system: () => 'You are Jarvis.' }),
+    ui() {}, send() {}, ask: async () => null, toClassic() {},
+    checkpointIdleMs: 30,
+    onCheckpoint: (slice, upto) => checkpoints.push({ slice, upto }),
+    onEnd: (messages, why) => ended.push({ messages, why }),
+  });
+  await call.toggle();
+  await until(() => calls.length === 1);
+  const s = calls[0];
+  s.server({ serverContent: { inputTranscription: { text: 'Remember that I always use Brave browser for PDFs and work.' } } });
+  s.server({ serverContent: { outputTranscription: { text: 'Noted, sir.' } } });
+  s.server({ serverContent: { turnComplete: true } });
+  await until(() => checkpoints.length === 1, 1000);
+  assert.ok(checkpoints[0].slice.some((m) => m.role === 'user' && /Brave browser/.test(m.content)), 'checkpoint receives user fact slice');
+  assert.ok(checkpoints[0].upto >= 1, 'checkpoint reports message watermark');
+  call.hangUp('tap');
+  assert.equal(ended.length, 1, 'onEnd still fires cleanly on hang-up');
+  assert.ok(ended[0].messages.length >= checkpoints[0].upto, 'onEnd still receives full call transcript');
+}
+
 console.log('livememory ok');

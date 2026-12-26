@@ -942,6 +942,65 @@ console.log('safety loophole tests: passed');
   assert.equal(checkFastPathAction({ kind: 'shortcut', key: 'return' }, HOME).level, BLOCK);
   assert.equal(checkFastPathAction({ kind: 'shortcut', key: 'delete' }, HOME).level, BLOCK);
   assert.equal(checkFastPathAction({ kind: 'shortcut', key: 'ctrl+v' }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'shortcut', key: 'win+up' }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'shortcut', key: 'win+down' }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'shortcut', key: 'win+left' }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'shortcut', key: 'win+right' }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'open', target: 'https://claude.ai/' }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'open', target: 'https://web.whatsapp.com/' }, HOME).level, SAFE);
+
+  // Window management fast-path
+  for (const act of ['maximize', 'minimize', 'restore', 'snap_left', 'snap_right']) {
+    assert.equal(checkFastPathAction({ kind: 'window', action: act }, HOME).level, SAFE, `window ${act}`);
+  }
+  assert.equal(checkFastPathAction({ kind: 'window', action: 'close' }, HOME).level, BLOCK);
+
+  // Focus app fast-path
+  assert.equal(checkFastPathAction({ kind: 'focus', target: 'Brave' }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'focus', target: 'WhatsApp' }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'focus', target: 'powershell' }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'focus', target: 'cmd' }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'focus', target: '/bin/sh' }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'focus', target: '../evil' }, HOME).level, BLOCK);
+
+  // Open user folder fast-path (must stay under home and pass checkOpen)
+  assert.equal(checkFastPathAction({ kind: 'open_folder', target: '~/Downloads' }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'open_folder', target: 'C:\\Users\\ken\\Downloads' }, 'C:\\Users\\ken').level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'open_folder', target: '/etc' }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'open_folder', target: '~/.ssh' }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'open_folder', target: 'C:\\Windows' }, 'C:\\Users\\ken').level, BLOCK);
+
+  // Open user file fast-path (blocks executables, secrets, traversal, outside-home)
+  assert.equal(checkFastPathAction({ kind: 'open_file', query: 'report.pdf' }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'open_file', latest: true, type: 'pdf' }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'open_file', target: '~/Downloads/report.pdf' }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'open_file', query: 'setup.exe' }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'open_file', query: '../secret' }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'open_file', target: '/etc/passwd' }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'open_file', target: '~/Downloads/setup.exe' }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'open_file', target: '~/.ssh/id_rsa' }, HOME).level, BLOCK);
+
+  // checkOpen: verified Windows installed app directories are SAFE; Startup/Downloads/System32 executables remain BLOCK.
+  const WH = 'C:\\Users\\ken';
+  for (const okApp of [
+    'C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe',
+    'C:\\Program Files (x86)\\VideoLAN\\VLC\\vlc.exe',
+    'C:\\Users\\ken\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe',
+    'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Brave.lnk',
+    'C:\\Users\\ken\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Spotify.lnk',
+  ]) {
+    assert.equal(checkOpen(okApp, WH).level, SAFE, `verified Windows app allowed: ${okApp}`);
+  }
+  for (const badApp of [
+    'C:\\Users\\ken\\Downloads\\installer.exe',
+    'C:\\Users\\ken\\Desktop\\payload.bat',
+    'C:\\Users\\ken\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\evil.lnk',
+    'C:\\Windows\\System32\\cmd.exe',
+    'C:\\Program Files\\Tool\\script.ps1',
+  ]) {
+    assert.equal(checkOpen(badApp, WH).level, BLOCK, `untrusted/dangerous Windows target blocked: ${badApp}`);
+  }
+
   assert.equal(checkFastPathAction({ kind: 'shell', command: 'ls' }, HOME).level, BLOCK);
   console.log('safety (live vision & fast-path) tests: passed');
 }
