@@ -106,3 +106,44 @@ assert.match(side, /if \(config\.look === 'ultren'\) config\.look = 'ultron';/, 
 assert.match(side, /if \(!LOOKS\.some\(\(\[id\]\) => id === config\.look\)\) config\.look = DEFAULT_LOOK;/, 'a gone look falls back to JARVIS');
 assert.ok(!/'anime'|Anime Girl/.test(side + guide + src('../../../panel/panel.js') + src('../../../jarvis/host.js') + src('../../../jarvis/people.js')), 'Anime Girl is gone');
 assert.equal(window.Jarvis.people.anime, undefined);
+
+// Regression: game mode / sidebar.js must never paint a translucent green/dark overlay layer behind the Jarvis icon.
+{
+  const sidebarSrc = src('../../../jarvis/sidebar.js');
+  assert.ok(!/createElement\s*\(|linear-gradient|rgba\(|borderLeft|prepend\s*\(/.test(sidebarSrc), 'sidebar.js renders no translucent backdrop element behind Jarvis');
+  assert.match(src('../../../desktop.html'), /html, body \{[^}]*background: transparent;[^}]*\}/);
+  assert.match(src('../../../desktop.html'), /canvas \{[^}]*background: transparent;[^}]*\}/);
+  let mounted = 0;
+  let intervalId = null;
+  const origDoc = globalThis.document, origSetInterval = globalThis.setInterval, origW = globalThis.innerWidth, origH = globalThis.innerHeight;
+  const classes = new Set();
+  globalThis.innerWidth = 1920;
+  globalThis.innerHeight = 1080;
+  globalThis.document = {
+    documentElement: { classList: { toggle: (k, on) => (on ? classes.add(k) : classes.delete(k)) } },
+    body: { prepend: () => { mounted++; }, appendChild: () => { mounted++; }, append: () => { mounted++; } },
+    createElement: () => { mounted++; return { style: {}, setAttribute() {} }; },
+  };
+  globalThis.setInterval = (fn, ms) => { intervalId = { fn, ms }; return 1; };
+  try {
+    const sbWin = { Jarvis: { safe: { top: 0, right: 0 }, ink: { toLocal: (r) => r, sidebarChanged() {} } } };
+    globalThis.window = sbWin;
+    new Function(sidebarSrc)();
+    assert.equal(mounted, 0, 'loading sidebar.js creates and mounts no DOM overlay');
+    assert.equal(sbWin.Jarvis.sidebar.on, false);
+    assert.equal(sbWin.Jarvis.sidebar.dock(), null);
+    sbWin.Jarvis.sidebar.front({ rect: [0, 0, 1920, 1080], enabled: true });
+    assert.equal(sbWin.Jarvis.sidebar.on, false, 'single reading does not toggle sidebar');
+    sbWin.Jarvis.sidebar.front({ rect: [0, 0, 1920, 1080], enabled: true });
+    assert.equal(sbWin.Jarvis.sidebar.on, true, 'two consecutive fullscreen readings dock cleanly');
+    assert.deepEqual(sbWin.Jarvis.sidebar.dock(), [1710, 120], 'dock position stays intact');
+    intervalId?.fn?.();
+    assert.equal(mounted, 0, 'fullscreen game mode never creates or mounts a backdrop behind Jarvis');
+  } finally {
+    globalThis.document = origDoc;
+    globalThis.setInterval = origSetInterval;
+    globalThis.innerWidth = origW;
+    globalThis.innerHeight = origH;
+    globalThis.window = { Jarvis: R };
+  }
+}

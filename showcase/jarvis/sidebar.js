@@ -1,6 +1,6 @@
-// Game mode: while a game fills the screen, the cursor is hidden or held by it, so Jarvis can't follow it. It moves
-// to a fixed panel at the right edge of the screen instead: Jarvis sits at its top, cards stack below it, and
-// talking works as always. When the game leaves full screen, it's back to normal.
+// Game mode: while a game fills the screen, the cursor is hidden or held by it, so Jarvis can't follow it. It docks
+// cleanly at the right edge of the screen instead (no backdrop overlay behind the icon): Jarvis sits near the top,
+// cards stack below it, and talking works as always. When the game leaves full screen, it's back to normal.
 // macOS: Jarvis already knows when a fullscreen game is in front (fullscreen.rs sets Jarvis.game; clicks then go to
 // the game). Windows: the sidecar reports the front window's bounds every few seconds (host.js → front()).
 (() => {
@@ -8,23 +8,13 @@
   if (!R) return;
   const W_PANEL = 420, TOP = 230;
   const S = { on: false, seen: 0, enabled: true, game: false };
-  const el = document.createElement('div');
-  el.setAttribute('aria-hidden', 'true');
-  Object.assign(el.style, {
-    position: 'fixed', top: '0', right: '0', bottom: '0', width: `${W_PANEL}px`, pointerEvents: 'none',
-    background: 'linear-gradient(90deg, rgba(12,22,24,0) 0%, rgba(12,22,24,0.72) 14%, rgba(12,22,24,0.82) 100%)',
-    borderLeft: '1px solid rgba(120,255,226,0.18)', opacity: '0', transition: 'opacity 0.35s ease',
-  });
-  // First in the page, so Jarvis and the cards (drawn after it) are on top of it.
-  const mount = () => document.body?.prepend(el);
-  if (document.body) mount(); else addEventListener('DOMContentLoaded', mount);
   const safe = () => R.safe ?? {};
   // On while switched on and a game is in front (macOS), or the front window filled the screen twice running (Windows).
   const update = () => set(S.enabled && (S.game || S.seen >= 2));
   function set(on) {
     if (on === S.on) return;
     S.on = on;
-    document.documentElement.classList.toggle('jarvis-sidebar', on);
+    if (typeof document !== 'undefined') document.documentElement?.classList?.toggle('jarvis-sidebar', on);
     R.ink?.sidebarChanged?.();
   }
   R.sidebar = {
@@ -45,10 +35,8 @@
     },
     set,
   };
-  // The panel shows only while there's something in it: Jarvis, or cards. Jarvis.game (macOS) is watched here too.
+  // Jarvis.game (macOS) is watched here. Never render a translucent backdrop layer behind the Jarvis icon.
   setInterval(() => {
     if (!!R.game !== S.game) { S.game = !!R.game; update(); }
-    const agent = R.tiles?.find((t) => t.creature?.agent)?.creature.agent;
-    el.style.opacity = S.on && (agent?.visible || R.ink?.busy) ? '1' : '0';
   }, 250);
 })();
