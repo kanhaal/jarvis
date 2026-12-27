@@ -320,25 +320,56 @@ impl Tree {
         }).collect()
     }
 
+    /// True when the node itself or an ancestor within 2 hops is an interactive control.
+    pub fn is_interactive(&self, i: usize) -> bool {
+        let n = &self.nodes[i];
+        if is_interactive_ct(n.ct) || n.invoke || n.toggle || n.select || n.expand || n.is_field() {
+            return true;
+        }
+        let mut up = n.parent;
+        for _ in 0..2 {
+            let Some(p_idx) = up else { break };
+            let p = &self.nodes[p_idx];
+            if matches!(
+                p.ct,
+                CT_BUTTON | CT_HYPERLINK | CT_MENUITEM | CT_SPLITBUTTON | CT_TABITEM | CT_CHECKBOX | CT_RADIO
+            ) || p.invoke
+                || p.toggle
+                || p.select
+            {
+                return true;
+            }
+            up = p.parent;
+        }
+        false
+    }
+
     /// Any element whose text matches `query`, best first: exact, then whole words, then contains; words on the page
-    /// before the browser's own tabs and toolbar; smallest first.
-    pub fn find_text(&self, win: Rect, query: &str, hidden: bool, limit: usize) -> Vec<(Node, Value)> {
+    /// before the browser's own tabs and toolbar; optionally interactive controls before static text; smallest first.
+    pub fn find_text_ranked(&self, win: Rect, query: &str, hidden: bool, limit: usize, prefer_interactive: bool) -> Vec<(Node, Value)> {
         let q = text_fold(query.trim());
         if q.is_empty() {
             return vec![];
         }
-        let mut hits: Vec<(usize, bool, f64, &Node, Value)> = vec![];
-        for n in &self.nodes {
+        let mut hits: Vec<(usize, bool, bool, f64, &Node, Value)> = vec![];
+        for (idx, n) in self.nodes.iter().enumerate() {
             let Some(t) = [&n.value, &n.name, &n.help].into_iter().find(|t| text_fold(t).contains(&q)) else { continue };
             let Some(f) = n.r.filter(|f| f.w > 1.0 && f.h > 1.0) else { continue };
             if !hidden && !win.intersects(&f) {
                 continue;
             }
             let score = match_score(text_fold(t.trim()).as_str(), &q);
-            hits.push((score, n.web, f.area(), n, json!({ "text": t.chars().take(80).collect::<String>(), "match": MATCH_NAMES[score], "role": n.kind(), "bounds": f.ints() })));
+            let inter = prefer_interactive && self.is_interactive(idx);
+            hits.push((score, n.web, inter, f.area(), n, json!({ "text": t.chars().take(80).collect::<String>(), "match": MATCH_NAMES[score], "role": n.kind(), "bounds": f.ints() })));
         }
-        hits.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.total_cmp(&b.2)));
-        hits.into_iter().take(limit).map(|h| (h.3.clone(), h.4)).collect()
+        hits.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(b.2.cmp(&a.2)).then(a.3.total_cmp(&b.3)));
+        hits.into_iter().take(limit).map(|h| (h.4.clone(), h.5)).collect()
+    }
+
+    /// Any element whose text matches `query`, best first: exact, then whole words, then contains; words on the page
+    /// before the browser's own tabs and toolbar; smallest first.
+    pub fn find_text(&self, win: Rect, query: &str, hidden: bool, limit: usize) -> Vec<(Node, Value)> {
+        self.find_text_ranked(win, query, hidden, limit, false)
     }
 
     /// The text in the window: on screen as (y, x, text), and scrolled out of view as (y, text).

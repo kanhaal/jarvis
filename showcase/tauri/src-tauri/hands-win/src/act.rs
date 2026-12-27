@@ -80,7 +80,7 @@ pub fn type_text_for(s: &str, fast: bool, notepad: bool) {
         }
         return;
     }
-    let mut batch: Vec<INPUT> = Vec::with_capacity(32);
+    let mut batch: Vec<INPUT> = Vec::with_capacity(128);
     for ch in s.chars() {
         match ch {
             '\r' => {}
@@ -88,26 +88,26 @@ pub fn type_text_for(s: &str, fast: bool, notepad: bool) {
                 if !batch.is_empty() {
                     send(&batch);
                     batch.clear();
-                    ms(2);
+                    ms(1);
                 }
                 send_combo_raw(0, if ch == '\n' { 0x0D } else { 0x09 });
-                ms(2);
+                ms(1);
             }
             _ => {
                 for (unit, up) in unicode_strokes(ch) {
                     batch.push(key_input(0, unit, if up { KEYEVENTF_UNICODE | KEYEVENTF_KEYUP } else { KEYEVENTF_UNICODE }));
                 }
-                if batch.len() >= 32 {
+                if batch.len() >= 128 {
                     send(&batch);
                     batch.clear();
-                    ms(2);
+                    ms(1);
                 }
             }
         }
     }
     if !batch.is_empty() {
         send(&batch);
-        ms(2);
+        ms(1);
     }
 }
 
@@ -366,6 +366,7 @@ struct Ctx {
     i: usize,
     clicked_spot: bool,
     switched: bool,
+    ocr_tried: bool,
 }
 
 fn s_str<'a>(s: &'a Value, k: &str) -> Option<&'a str> {
@@ -407,7 +408,30 @@ impl Ctx {
         format!("Step {}: needs the real mouse, but the user was typing or using the mouse, so I didn't take over (their keys would have gone into {}). Nothing after it ran. Tell them, and offer to finish when they're free.", self.n(), self.w.app)
     }
     fn stop_json(&self, msg: String) -> Value {
-        json!({ "ok": false, "error": msg, "done": self.done })
+        let mut o = json!({ "ok": false, "error": msg, "done": self.done });
+        if self.ocr_tried {
+            o["ocr_tried"] = true.into();
+        }
+        o
+    }
+    fn hint_controls(&self, query: &str) -> String {
+        if !self.controls_loaded || self.controls.is_empty() {
+            return String::new();
+        }
+        let vals: Vec<Value> = self.controls.iter().map(|c| c.1.clone()).collect();
+        let list = suggest_controls(&vals, query, 10);
+        if list.is_empty() {
+            String::new()
+        } else {
+            format!("\nVisible controls: {}", list.join(", "))
+        }
+    }
+    fn done_hint(&self) -> String {
+        if self.done.is_empty() {
+            String::new()
+        } else {
+            format!("\nCompleted so far: {}", self.done.join(", "))
+        }
     }
     fn tree(&self) -> Tree {
         Tree::of_window(&self.w)
@@ -500,28 +524,42 @@ impl Ctx {
 
     /// The field a form label names: one whose own label or help text matches, else the field nearest the visible
     /// label text (to its right on the same row, or just below it).
-    fn field_for(&self, name: &str, cts: &[i32]) -> Option<(Node, Value)> {
+    fn field_for(&mut self, name: &str, cts: &[i32]) -> Option<(Node, Value)> {
         let q = fold(name);
         if q.is_empty() {
             return None;
         }
         let fits = |c: &&(Node, Value)| if cts == FIELD_CTS { c.0.is_field() } else { cts.contains(&c.0.ct) };
         let off = |c: &(Node, Value)| c.1["offscreen"].as_bool() == Some(true);
-        let cands: Vec<&(Node, Value)> = self.controls.iter().filter(fits).filter(|c| !off(c)).chain(self.controls.iter().filter(fits).filter(|c| off(c))).collect();
         let names = |c: &(Node, Value)| -> Vec<String> {
             let l = label_of(&c.1);
             let base = l.split(" (").next().unwrap_or(&l).to_string();
             [l.clone(), base, c.0.help.clone(), c.0.name.clone()].iter().map(|s| fold(s)).filter(|s| !s.is_empty()).collect()
         };
-        if let Some(m) = cands.iter().find(|c| names(c).contains(&q)) {
-            return Some((*m).clone());
+        let direct = {
+            let cands: Vec<&(Node, Value)> = self.controls.iter().filter(fits).filter(|c| !off(c)).chain(self.controls.iter().filter(fits).filter(|c| off(c))).collect();
+            cands
+                .iter()
+                .find(|c| names(c).contains(&q))
+                .or_else(|| cands.iter().find(|c| names(c).iter().any(|n| n.starts_with(&q) || (q.starts_with(n.as_str()) && n.chars().count() >= 4))))
+                .or_else(|| cands.iter().find(|c| names(c).iter().any(|n| match_score(n, &q) <= 1)))
+                .map(|c| (**c).clone())
+        };
+        if direct.is_some() {
+            return direct;
         }
-        if let Some(m) = cands.iter().find(|c| names(c).iter().any(|n| n.starts_with(&q) || (q.starts_with(n.as_str()) && n.chars().count() >= 4))) {
-            return Some((*m).clone());
+        if self.tree_cache.is_none() {
+            self.tree_cache = Some(Tree::of_window(&self.w));
         }
-        let tree = self.tree();
-        let lab = tree.find_text(self.w.r, name, true, 8).into_iter().find(|m| whole_match(m.1["match"].as_str().unwrap_or(""), m.1["text"].as_str().unwrap_or(""), name))?;
+        let lab = self
+            .tree_cache
+            .as_ref()
+            .unwrap()
+            .find_text(self.w.r, name, true, 8)
+            .into_iter()
+            .find(|m| whole_match(m.1["match"].as_str().unwrap_or(""), m.1["text"].as_str().unwrap_or(""), name))?;
         let l = lab.0.r?;
+        let cands: Vec<&(Node, Value)> = self.controls.iter().filter(fits).filter(|c| !off(c)).chain(self.controls.iter().filter(fits).filter(|c| off(c))).collect();
         // A field on the label's own row beats one below it; "below" means stacked under the label (same left edge).
         let (mut row, mut under): (Option<(f64, &(Node, Value))>, Option<(f64, &(Node, Value))>) = (None, None);
         for c in &cands {
@@ -692,7 +730,13 @@ impl Ctx {
 
     fn page_sig(&self) -> String {
         let cur = resolve(&self.target).unwrap_or_else(|| self.w.clone());
-        format!("{}|{}#", cur.id, cur.title) + &walk(&cur).iter().map(|c| format!("{}|{}", c.1["role"].as_str().unwrap_or(""), label_of(&c.1))).collect::<Vec<_>>().join(";")
+        format!("{}|{}#", cur.id, cur.title)
+            + &Tree::of_window_cap(&cur, 2500)
+                .walk(cur.r, 200)
+                .iter()
+                .map(|c| format!("{}|{}", c.1["role"].as_str().unwrap_or(""), label_of(&c.1)))
+                .collect::<Vec<_>>()
+                .join(";")
     }
 
     fn step(&mut self, s: &Value, what: &str, sig_before: &mut Option<String>, early: &[usize], need_refresh: bool) -> Result<(), String> {
@@ -718,7 +762,8 @@ impl Ctx {
             "focus" | "click" | "set" | "press_button" => {
                 self.ensure_controls();
                 let Some((e, info)) = self.el(s) else {
-                    return Err(format!("Step {n}: no control with id {}. Call read_window again.", s.get("id").map_or("?".into(), |v| v.to_string())));
+                    let bad_id = s.get("id").map_or("?".into(), |v| v.to_string());
+                    return Err(format!("Step {n}: no control with id {bad_id}. Call read_window again.{}{}", self.done_hint(), self.hint_controls("")));
                 };
                 let label = label_of(&info);
                 let pressing = what == "click" || what == "press_button";
@@ -806,7 +851,7 @@ impl Ctx {
                         }
                     }
                 } else {
-                    let first = |t: &Tree| t.find_text(self.w.r, &q, false, 8).into_iter().find(|m| click_match(m.1["match"].as_str().unwrap_or(""))).map(|m| (m.0, m.1["text"].as_str().unwrap_or("").to_string()));
+                    let first = |t: &Tree| t.find_text_ranked(self.w.r, &q, false, 8, true).into_iter().find(|m| click_match(m.1["match"].as_str().unwrap_or(""))).map(|m| (m.0, m.1["text"].as_str().unwrap_or("").to_string()));
                     hit = first(&tree);
                     if let Some(b) = boxes.first() {
                         if hit.as_ref().is_none_or(|h| !h.0.web) {
@@ -821,7 +866,7 @@ impl Ctx {
                     if hit.is_none() && !q.is_empty() {
                         for nw in newer_windows(&windows(), &self.w) {
                             let t = Tree::of_window(&nw);
-                            let Some(m) = t.find_text(nw.r, &q, false, 8).into_iter().find(|m| click_match(m.1["match"].as_str().unwrap_or(""))) else { continue };
+                            let Some(m) = t.find_text_ranked(nw.r, &q, false, 8, true).into_iter().find(|m| click_match(m.1["match"].as_str().unwrap_or(""))) else { continue };
                             hit = Some((m.0, m.1["text"].as_str().unwrap_or("").to_string()));
                             opened = if nw.title.is_empty() { " (in the window that opened)".into() } else { format!(" (in the window that opened: {})", nw.title) };
                             tree = t;
@@ -833,7 +878,31 @@ impl Ctx {
                     }
                 }
                 if hit.is_none() && !q.is_empty() && near_opt.is_none() {
-                    if let Ok(matches) = crate::ocr::ocr_find(Some(&self.w), &q, false) {
+                    self.ocr_tried = true;
+                    if let Ok(mut matches) = crate::ocr::ocr_find(Some(&self.w), &q, true) {
+                        if matches.is_empty() {
+                            let bare = q.trim_end_matches(|c: char| " .:?!,;\u{2026}".contains(c));
+                            if !bare.is_empty() && bare != q {
+                                if let Ok(m2) = crate::ocr::ocr_find(Some(&self.w), bare, true) {
+                                    matches = m2;
+                                }
+                            }
+                        }
+                        if matches.len() > 1 {
+                            let ql = fold(&q);
+                            let exact: Vec<Value> = matches
+                                .iter()
+                                .filter(|m| fold(m.get("text").and_then(Value::as_str).unwrap_or("")) == ql)
+                                .cloned()
+                                .collect();
+                            if !exact.is_empty() {
+                                matches = exact;
+                            }
+                        }
+                        if matches.len() > 1 {
+                            self.tree_cache = Some(tree);
+                            return Err(format!("Step {n}: \"{}\" appears {} times on screen, so I didn't guess which. Take a screenshot and use click_at on the one you mean.", q.replace('"', "'"), matches.len()));
+                        }
                         if let Some(m) = matches.first() {
                             if let Some(b) = m.get("bounds").and_then(Value::as_array).filter(|a| a.len() == 4) {
                                 let x = b[0].as_f64().unwrap_or(0.0);
@@ -860,7 +929,8 @@ impl Ctx {
                     }
                 }
                 let (Some((e, text)), false) = (hit, q.is_empty()) else {
-                    return Err(format!("Step {n}: no visible text \"{q}\" in {}. Check the exact words with a screenshot or read_window.", self.w.app));
+                    self.tree_cache = Some(tree);
+                    return Err(format!("Step {n}: no visible text \"{q}\" in {}. Check the exact words with a screenshot or read_window.{}{}", self.w.app, self.done_hint(), self.hint_controls(&q)));
                 };
                 let text = if text.is_empty() { q.clone() } else { text };
                 if risky(&text) && !confirmed {
@@ -951,15 +1021,21 @@ impl Ctx {
                 // Same field under every post ("Write a reply…"): the one that goes with the near text.
                 let mut near_field = None;
                 if let Some(near) = s_str(&s, "near").filter(|n| !n.is_empty()) {
-                    let tree = self.tree();
-                    let Some(a) = self.anchor(&tree, near) else { return Err(format!("Step {n}: no text \"{near}\" on this page to find the field near.")) };
+                    let tree = self.tree_cache.take().unwrap_or_else(|| Tree::of_window(&self.w));
+                    let a_opt = self.anchor(&tree, near);
+                    let Some(a) = a_opt else {
+                        self.tree_cache = Some(tree);
+                        return Err(format!("Step {n}: no text \"{near}\" on this page to find the field near.{}{}", self.done_hint(), self.hint_controls(&name)));
+                    };
                     let q = fold(&name);
                     let fields: Vec<(Node, Value)> = tree.walk(self.w.r, 400).into_iter().filter(|c| c.0.is_field() && (q.is_empty() || [label_of(&c.1), c.0.help.clone()].iter().any(|t| fold(t).contains(&q)))).collect();
                     let rects: Vec<Rect> = fields.iter().map(|c| c.0.r.unwrap_or_default()).collect();
                     near_field = nearest_after(&a, &rects).map(|k| fields[k].clone());
+                    self.tree_cache = Some(tree);
                 }
-                let Some((e, info)) = near_field.or_else(|| self.el(&s)).or_else(|| self.field_for(&name, &FIELD_CTS)) else {
-                    return Err(format!("Step {n}: no text field called \"{name}\" here. Check its label with read_window."));
+                let found_field = near_field.or_else(|| self.el(&s)).or_else(|| self.field_for(&name, &FIELD_CTS));
+                let Some((e, info)) = found_field else {
+                    return Err(format!("Step {n}: no text field called \"{name}\" here. Check its label with read_window.{}{}", self.done_hint(), self.hint_controls(&name)));
                 };
                 let label = Some(label_of(&info)).filter(|l| !l.is_empty()).unwrap_or(name.clone());
                 self.emit_step("fill", Some(&e), None, &label, Some(text));
@@ -1001,11 +1077,13 @@ impl Ctx {
                 }
                 let name = s_str(&s, "field").unwrap_or("").to_string();
                 // No usable name and the page has exactly one dropdown in view: that's the one.
-                let drops: Vec<&(Node, Value)> = self.controls.iter().filter(|c| c.0.ct == CT_COMBOBOX && c.1["offscreen"].as_bool() != Some(true) && c.0.web).collect();
-                let only = (drops.len() == 1).then(|| drops[0].clone());
+                let only = {
+                    let drops: Vec<&(Node, Value)> = self.controls.iter().filter(|c| c.0.ct == CT_COMBOBOX && c.1["offscreen"].as_bool() != Some(true) && c.0.web).collect();
+                    (drops.len() == 1).then(|| drops[0].clone())
+                };
                 let found = self.el(&s).or_else(|| self.field_for(&name, &DROP_CTS)).or(only);
                 let (Some((e, info)), false) = (found, option.is_empty()) else {
-                    return Err(format!("Step {n}: no dropdown called \"{name}\" here, or no option given. Check with read_window."));
+                    return Err(format!("Step {n}: no dropdown called \"{name}\" here, or no option given. Check with read_window.{}{}", self.done_hint(), self.hint_controls(&name)));
                 };
                 let label = Some(label_of(&info)).filter(|l| !l.is_empty()).unwrap_or(name.clone());
                 self.emit_step("choose", Some(&e), None, &label, Some(&option));
@@ -1085,7 +1163,11 @@ impl Ctx {
                 if let Some(c) = self.el(s).and_then(|(e, _)| live_rect(&e.el).or(e.r)).and_then(in_win) {
                     p = c;
                 } else if let Some(q) = s_str(s, "text") {
-                    if let Some(c) = self.tree().find_text(self.w.r, q, false, 8).iter().filter_map(|m| m.0.r.and_then(in_win)).next() {
+                    let hit = match self.tree_cache.as_ref() {
+                        Some(t) => t.find_text(self.w.r, q, false, 8).iter().filter_map(|m| m.0.r.and_then(in_win)).next(),
+                        None => Tree::of_window_cap(&self.w, 3000).find_text(self.w.r, q, false, 8).iter().filter_map(|m| m.0.r.and_then(in_win)).next(),
+                    };
+                    if let Some(c) = hit {
                         p = c;
                     }
                 }
@@ -1204,6 +1286,184 @@ impl Ctx {
                 }
                 self.done.push("waited".into());
             }
+            "hover" => {
+                let mut label = String::new();
+                let target_pt: Option<(f64, f64)> = if s.get("id").is_some_and(|v| !v.is_null()) {
+                    self.ensure_controls();
+                    let Some((e, info)) = self.el(s) else {
+                        let bad_id = s.get("id").map_or("?".into(), |v| v.to_string());
+                        return Err(format!("Step {n}: no control with id {bad_id}. Call read_window again.{}{}", self.done_hint(), self.hint_controls("")));
+                    };
+                    label = label_of(&info);
+                    scroll_into_view(&e.el);
+                    live_rect(&e.el).or(e.r).map(|f| (f.mid_x(), f.mid_y()))
+                } else if let Some(q) = s_str(s, "text").filter(|q| !q.trim().is_empty()).map(str::to_string) {
+                    self.ensure_controls();
+                    label = q.clone();
+                    let mut tree = self.tree_cache.take().unwrap_or_else(|| Tree::of_window(&self.w));
+                    let first = |t: &Tree| {
+                        t.find_text_ranked(self.w.r, &q, false, 8, true)
+                            .into_iter()
+                            .find(|m| click_match(m.1["match"].as_str().unwrap_or("")))
+                            .map(|m| (m.0, m.1["text"].as_str().unwrap_or("").to_string()))
+                    };
+                    let mut hit = first(&tree);
+                    if hit.is_none() && self.scroll_to_text(&tree, &q) {
+                        tree = self.tree();
+                        hit = first(&tree);
+                    }
+                    let pt = if let Some((e, text)) = hit {
+                        if !text.is_empty() {
+                            label = text;
+                        }
+                        scroll_into_view(&e.el);
+                        live_rect(&e.el).or(e.r).map(|f| (f.mid_x(), f.mid_y()))
+                    } else {
+                        self.ocr_tried = true;
+                        let mut ocr_pt = None;
+                        if let Ok(mut matches) = crate::ocr::ocr_find(Some(&self.w), &q, true) {
+                            if matches.is_empty() {
+                                let bare = q.trim_end_matches(|c: char| " .:?!,;\u{2026}".contains(c));
+                                if !bare.is_empty() && bare != q {
+                                    if let Ok(m2) = crate::ocr::ocr_find(Some(&self.w), bare, true) {
+                                        matches = m2;
+                                    }
+                                }
+                            }
+                            if matches.len() > 1 {
+                                let ql = fold(&q);
+                                let exact: Vec<Value> = matches
+                                    .iter()
+                                    .filter(|m| fold(m.get("text").and_then(Value::as_str).unwrap_or("")) == ql)
+                                    .cloned()
+                                    .collect();
+                                if !exact.is_empty() {
+                                    matches = exact;
+                                }
+                            }
+                            if matches.len() > 1 {
+                                self.tree_cache = Some(tree);
+                                return Err(format!("Step {n}: \"{}\" appears {} times on screen, so I didn't guess which. Take a screenshot and hover with x, y on the one you mean.", q.replace('"', "'"), matches.len()));
+                            }
+                            if matches.len() == 1 {
+                                if let Some(b) = matches[0].get("bounds").and_then(Value::as_array).filter(|a| a.len() == 4) {
+                                    let (x, y, w, h) = (
+                                        b[0].as_f64().unwrap_or(0.0),
+                                        b[1].as_f64().unwrap_or(0.0),
+                                        b[2].as_f64().unwrap_or(0.0),
+                                        b[3].as_f64().unwrap_or(0.0),
+                                    );
+                                    if w > 0.0 && h > 0.0 {
+                                        ocr_pt = Some((x + w / 2.0, y + h / 2.0));
+                                    }
+                                }
+                            }
+                        }
+                        ocr_pt
+                    };
+                    self.tree_cache = Some(tree);
+                    pt
+                } else if let (Some(x), Some(y)) = (s.get("x").and_then(Value::as_f64), s.get("y").and_then(Value::as_f64)) {
+                    let global = s.get("global").and_then(Value::as_bool) == Some(true);
+                    Some(if global { (x, y) } else { (self.w.r.x + x, self.w.r.y + y) })
+                } else {
+                    return Err(format!("Step {n}: hover needs text, id, or x and y."));
+                };
+                let Some((gx, gy)) = target_pt else {
+                    return Err(format!("Step {n}: no visible text \"{label}\" in {}. Check the exact words with a screenshot or read_window.{}{}", self.w.app, self.done_hint(), self.hint_controls(&label)));
+                };
+                if let Some(name) = window_at(gx, gy).and_then(|u| hands_off(&u.exe)) {
+                    return Err(format!("Blocked for safety: that spot is on {name}, and I never hover in it."));
+                }
+                self.emit_step("hover", None, Some((gx, gy)), &label, None);
+                self.real()?;
+                move_to(gx, gy);
+                ms(if self.fast { 80 } else { 180 });
+                self.done.push(if label.is_empty() { format!("hovered at {},{}", gx as i64, gy as i64) } else { format!("hovered \"{label}\"") });
+                self.invalidate_tree();
+                if need_refresh || !self.fast {
+                    ms(if self.fast { 35 } else { 120 });
+                    self.ensure_controls();
+                }
+            }
+            "drag" => {
+                let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+                    s.get("x").and_then(Value::as_f64),
+                    s.get("y").and_then(Value::as_f64),
+                    s.get("to_x").and_then(Value::as_f64),
+                    s.get("to_y").and_then(Value::as_f64),
+                ) else {
+                    return Err(format!("Step {n}: drag needs x, y, to_x, and to_y."));
+                };
+                let global = s.get("global").and_then(Value::as_bool) == Some(true);
+                let (gx1, gy1) = if global { (x1, y1) } else { (self.w.r.x + x1, self.w.r.y + y1) };
+                let (gx2, gy2) = if global { (x2, y2) } else { (self.w.r.x + x2, self.w.r.y + y2) };
+                if let Some(name) = window_at(gx1, gy1)
+                    .and_then(|u| hands_off(&u.exe))
+                    .or_else(|| window_at(gx2, gy2).and_then(|u| hands_off(&u.exe)))
+                {
+                    return Err(format!("Blocked for safety: that spot is on {name}, and I never drag in it."));
+                }
+                let dur = s.get("duration_ms").and_then(Value::as_u64).unwrap_or(160).clamp(40, 1000);
+                self.emit_step("drag", None, Some((gx1, gy1)), "", None);
+                self.real()?;
+                move_to(gx1, gy1);
+                ms(15);
+                send(&[mouse_input(MOUSEEVENTF_LEFTDOWN, 0)]);
+                ms(15);
+                let steps = 10u64;
+                let step_ms = (dur / steps).max(4);
+                for k in 1..=steps {
+                    if check_user_override() {
+                        send(&[mouse_input(MOUSEEVENTF_LEFTUP, 0)]);
+                        return Err("Stopped because you moved the mouse.".into());
+                    }
+                    let frac = k as f64 / steps as f64;
+                    move_to(gx1 + (gx2 - gx1) * frac, gy1 + (gy2 - gy1) * frac);
+                    ms(step_ms);
+                }
+                send(&[mouse_input(MOUSEEVENTF_LEFTUP, 0)]);
+                ms(20);
+                self.invalidate_tree();
+                self.done.push(format!("dragged from {},{} to {},{}", gx1 as i64, gy1 as i64, gx2 as i64, gy2 as i64));
+            }
+            "wait_for" => {
+                let q = s_str(s, "text").unwrap_or("").trim().to_string();
+                if q.is_empty() {
+                    return Err(format!("Step {n}: wait_for needs text."));
+                }
+                let secs = s.get("timeout").and_then(Value::as_f64).unwrap_or(5.0).clamp(0.2, 15.0);
+                let deadline = Instant::now() + Duration::from_secs_f64(secs);
+                self.emit_step("wait_for", None, None, &q, None);
+                loop {
+                    if check_user_override() {
+                        return Err("Stopped because you moved the mouse.".into());
+                    }
+                    if let Some(cur) = current_window(&windows(), &self.w) {
+                        B.lock().unwrap().win = Some(cur.clone());
+                        self.w = cur;
+                    }
+                    let t = Tree::of_window_cap(&self.w, 3000);
+                    let found = t
+                        .find_text_ranked(self.w.r, &q, true, 1, false)
+                        .iter()
+                        .any(|m| click_match(m.1["match"].as_str().unwrap_or("")));
+                    if found {
+                        self.controls = t.walk(self.w.r, 260);
+                        self.tree_cache = Some(t);
+                        self.controls_loaded = true;
+                        self.done.push(format!("waited for \"{q}\""));
+                        return Ok(());
+                    }
+                    if Instant::now() >= deadline {
+                        self.controls = t.walk(self.w.r, 260);
+                        self.tree_cache = Some(t);
+                        self.controls_loaded = true;
+                        return Err(format!("Step {n}: timed out waiting for \"{q}\" in {}.{}{}", self.w.app, self.done_hint(), self.hint_controls(&q)));
+                    }
+                    ms(100);
+                }
+            }
             other => return Err(format!("Step {n}: unknown action {other}")),
         }
         Ok(())
@@ -1251,7 +1511,7 @@ pub fn run_switch_tab(w: &Win, query: &str) -> Value {
             if front_pid() != Some(w.pid) {
                 let _ = bring_to_front(w);
             }
-        } else if let Some(r) = rect.filter(|r| r.w > 2.0 && r.h > 2.0) {
+        } else if let Some(r) = (*rect).filter(|r| r.w > 2.0 && r.h > 2.0) {
             let (cx, cy) = (r.mid_x(), r.mid_y());
             if let Some(name) = window_at(cx, cy).and_then(|u| hands_off(&u.exe)) {
                 return json!({ "ok": false, "error": format!("Blocked for safety: that spot is on {name}, and I never click in it.") });
@@ -1382,13 +1642,14 @@ pub fn run_act(arg: &str) -> Value {
     } else {
         (vec![], None)
     };
-    let mut c = Ctx { controls, controls_loaded: load_upfront, tree_cache, fast, w, target, done: vec![], i: 0, clicked_spot: false, switched: false };
+    let mut c = Ctx { controls, controls_loaded: load_upfront, tree_cache, fast, w, target, done: vec![], i: 0, clicked_spot: false, switched: false, ocr_tried: false };
     progress(json!({ "ev": "start", "window": win_info(&c.w), "steps": steps.len() }));
     let dos: Vec<&str> = steps.iter().map(|s| s_str(s, "do").unwrap_or("")).collect();
     let early = react_waits(&dos);
     let mut sig_before: Option<String> = None;
     for (i, s) in steps.iter().enumerate() {
         c.i = i;
+        c.ocr_tried = false;
         let what = dos[i];
         let need_refresh = remaining_needs_controls(&steps, i);
         if check_user_override() {
@@ -1420,10 +1681,27 @@ pub fn run_act(arg: &str) -> Value {
                     return c.stop_json(format!("Blocked for safety: that spot is on {name}, and I never click in it."));
                 }
             }
+        } else if what == "drag" {
+            if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+                s.get("x").and_then(Value::as_f64),
+                s.get("y").and_then(Value::as_f64),
+                s.get("to_x").and_then(Value::as_f64),
+                s.get("to_y").and_then(Value::as_f64),
+            ) {
+                let global = s.get("global").and_then(Value::as_bool) == Some(true);
+                let (gx1, gy1) = if global { (x1, y1) } else { (c.w.r.x + x1, c.w.r.y + y1) };
+                let (gx2, gy2) = if global { (x2, y2) } else { (c.w.r.x + x2, c.w.r.y + y2) };
+                if let Some(name) = window_at(gx1, gy1)
+                    .and_then(|u| hands_off(&u.exe))
+                    .or_else(|| window_at(gx2, gy2).and_then(|u| hands_off(&u.exe)))
+                {
+                    return c.stop_json(format!("Blocked for safety: that spot is on {name}, and I never drag in it."));
+                }
+            }
         }
         // Raw keys and typing land in the front app: take the cursor and keyboard, and if another app is in front
         // stop instead of typing into it.
-        if ["key", "type", "click_at"].contains(&what) {
+        if ["key", "type", "click_at", "drag"].contains(&what) {
             if !take_real() {
                 let msg = c.busy();
                 return c.stop_json(msg);
@@ -1442,8 +1720,14 @@ pub fn run_act(arg: &str) -> Value {
             }
         }
     }
+    if fast && dos.last() == Some(&"wait_for") && c.tree_cache.is_some() && !skip_read {
+        let tree = c.tree_cache.take().unwrap();
+        let texts = page_text(tree.scan_text(c.w.r).0, 2000);
+        let now: Vec<Value> = c.controls.into_iter().map(|x| x.1).collect();
+        return json!({ "ok": true, "done": c.done, "window": win_info(&c.w), "controls": now, "texts": texts });
+    }
     // A click or key may have changed the page: hand back what's there now, so no read_window round trip is needed.
-    let changing = dos.iter().any(|d| ["click", "click_text", "press_button", "key", "click_at", "fill", "choose", "scroll", "set", "switch_tab"].contains(d));
+    let changing = dos.iter().any(|d| ["click", "click_text", "press_button", "key", "click_at", "fill", "choose", "scroll", "set", "switch_tab", "drag", "hover"].contains(d));
     if changing && !skip_read {
         // After a switch to a window the plan opened, show that one while it is still open.
         let w2 = c.switched.then(|| windows().into_iter().find(|x| x.id == c.w.id)).flatten().or_else(|| resolve(&c.target)).unwrap_or_else(|| c.w.clone());

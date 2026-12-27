@@ -314,4 +314,23 @@ for (const bad of [
   fp.clear();
 }
 
+// Fast-path horizontal scroll (left/right) and dedupe.
+{
+  assert.equal(matchFastIntent('scroll left', { platform: 'win32', allowActions: false }), null, 'scroll left gated by allowActions');
+  assert.equal(matchFastIntent('scroll left', { platform: 'win32', allowActions: true })?.direction, 'left');
+  assert.equal(matchFastIntent('scroll right', { platform: 'darwin', allowActions: true })?.direction, 'right');
+
+  const fp = createFastPath({ platform: 'win32', allowActions: () => true, home: '/tmp/u', execute: async () => true });
+  fp.newTurn();
+  assert.equal(fp.feedPartial('scroll left'), true);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fp.consumeToolCall('act_in_app', { steps: [{ do: 'scroll', direction: 'left' }] })?.key, 'scroll:left');
+
+  fp.newTurn();
+  assert.equal(fp.feedPartial('scroll right'), true);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fp.consumeToolCall('act_in_app', { steps: [{ do: 'scroll', direction: 'right' }] })?.key, 'scroll:right');
+  fp.clear();
+}
+
 console.log('fastpath tests: passed');

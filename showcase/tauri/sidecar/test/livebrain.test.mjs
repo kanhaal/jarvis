@@ -289,4 +289,47 @@ for (const { skipAllow, answer, runs, asks } of [
   brain.stop();
 }
 
+{ // Sequential tools ([open, act_in_app]) run strictly in order inside one toolCall batch, while consecutive read calls stay concurrent.
+  const order = [];
+  const gates = {};
+  const mk = (name) => ({
+    name,
+    description: name,
+    parameters: z.object({}),
+    execute: () => new Promise((res) => { order.push(`start:${name}`); gates[name] = (v) => { order.push(`end:${name}`); res(v); }; }),
+  });
+  const { t, out, brain } = setup({ tools: ['open', 'act_in_app', 'read_window', 'list_windows'].map(mk) });
+  await brain.start();
+  const s = t.calls[0];
+  s.server({ toolCall: { functionCalls: [{ id: 's1', name: 'open', args: {} }, { id: 's2', name: 'act_in_app', args: {} }] } });
+  await until(() => gates.open);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(!gates.act_in_app, 'act_in_app waits for open to finish');
+  gates.open('opened');
+  await until(() => gates.act_in_app);
+  gates.act_in_app('acted');
+  await until(() => responses(s).length === 2);
+  assert.deepEqual(order, ['start:open', 'end:open', 'start:act_in_app', 'end:act_in_app']);
+
+  order.length = 0;
+  s.server({ toolCall: { functionCalls: [{ id: 'r1', name: 'read_window', args: {} }, { id: 'r2', name: 'list_windows', args: {} }] } });
+  await until(() => gates.read_window && gates.list_windows);
+  assert.deepEqual(order, ['start:read_window', 'start:list_windows'], 'consecutive non-sequential reads run concurrently');
+  gates.read_window('win');
+  gates.list_windows('list');
+  await until(() => responses(s).length === 4);
+
+  gates.open = null;
+  gates.act_in_app = null;
+  s.server({ toolCall: { functionCalls: [{ id: 'c1', name: 'open', args: {} }, { id: 'c2', name: 'act_in_app', args: {} }] } });
+  await until(() => gates.open);
+  s.server({ toolCallCancellation: { ids: ['c2'] } });
+  gates.open('opened-2');
+  await until(() => responses(s).some((r) => r.id === 'c1'));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(!gates.act_in_app, 'cancelled queued sequential call never started');
+  assert.equal(out.find((e) => e.type === 'toolEnd' && e.id === 'c2')?.ok, false);
+  brain.stop();
+}
+
 console.log('livebrain: ok');

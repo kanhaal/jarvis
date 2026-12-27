@@ -343,6 +343,12 @@ export function matchFastIntent(rawText, { platform = process.platform, allowAct
     if (/^(?:scroll\s+up|page\s+up)$/.test(s)) {
       return { kind: 'scroll', key: 'scroll:up', direction: 'up', amount: s.startsWith('page') ? 8 : 5, label: 'Scroll up', ack: 'Scrolled up.', debounceMs: 0 };
     }
+    if (/^scroll\s+left$/.test(s)) {
+      return { kind: 'scroll', key: 'scroll:left', direction: 'left', amount: 5, label: 'Scroll left', ack: 'Scrolled left.', debounceMs: 0 };
+    }
+    if (/^scroll\s+right$/.test(s)) {
+      return { kind: 'scroll', key: 'scroll:right', direction: 'right', amount: 5, label: 'Scroll right', ack: 'Scrolled right.', debounceMs: 0 };
+    }
     if (/^(?:maximize|maximise)(?:\s+(?:this|the|current))?(?:\s+window)?$/.test(s)) {
       return { kind: 'window', key: 'win:maximize', action: 'maximize', label: 'Maximized window', ack: 'Maximized.', debounceMs: 0 };
     }

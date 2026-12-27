@@ -343,6 +343,7 @@ assert.equal(LOOP_LIMIT, 3);
     ['Step 2: the password field shows 7 characters, not 9. Fill it again.', /^Step 2: the password field shows … Fill it again\.$/],
     ['Step 1: unknown key secretword', /^Step 1: unknown key …$/],
     ['Secretword said no, so I didn\'t click "x" (nothing after it ran either).', /^… said no, so I didn't click "…"/],
+    ['Step 2: no control with id 9. Call read_window again.\nCompleted so far: focused secretword\nVisible controls: button "secretword"', /^Step 2: no control with id 9\. Call read_window again\.$/],
   ];
   for (const [msg, want] of leaks) {
     const out = errorText(msg);
@@ -361,6 +362,37 @@ assert.equal(LOOP_LIMIT, 3);
   const got = [];
   for (let i = 0; i < 6; i++) got.push(await go(i));
   assert.deepEqual(got, ['failed', 'failed', 'failed', 'failed', 'failed', 'stuck'], 'three free, then two count toward the click_at goal');
+}
+
+// Iterative multi-step workflow: 4 isolated recovered errors across changing screens succeed without false STUCK_MESSAGE,
+// while 3 consecutive failures without progress still trigger STUCK_MESSAGE.
+{
+  let page = 0;
+  let shouldFail = false;
+  const [act] = guardTools([{
+    name: 'act_in_app',
+    execute: async () => {
+      if (shouldFail) throw new Error('Step 1: temporarily missing element.');
+      page++;
+      return `done.\nNow showing: Page ${page}`;
+    },
+  }], { request: () => 1, goals: true });
+  const go = (steps) => act.execute({ target: 'browser', steps }, {}).then(() => 'ok', (e) => (e.message === STUCK_MESSAGE ? 'stuck' : 'failed'));
+
+  // Seed lastSig with initial screen, then alternate failure + genuine forward progress 4 times (4 total errors, never hits FAIL_LIMIT=3).
+  assert.equal(await go([{ do: 'click_text', text: 'start' }]), 'ok');
+  for (let i = 0; i < 4; i++) {
+    shouldFail = true;
+    assert.equal(await go([{ do: 'click_text', text: `miss-${i}` }]), 'failed', `isolated error ${i + 1}`);
+    shouldFail = false;
+    assert.equal(await go([{ do: 'click_text', text: `next-${i}` }]), 'ok', `recovery progress ${i + 1}`);
+  }
+  // 3 failures without progress still trigger STUCK_MESSAGE on the next mutating call.
+  shouldFail = true;
+  for (let i = 0; i < 3; i++) {
+    assert.equal(await go([{ do: 'click_text', text: `stall-${i}` }]), 'failed', `stall failure ${i + 1}`);
+  }
+  assert.equal(await go([{ do: 'click_text', text: 'stall-blocked' }]), 'stuck', '3 failures without progress trigger STUCK_MESSAGE');
 }
 
 console.log('loop guard tests: passed');

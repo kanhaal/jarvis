@@ -232,9 +232,92 @@ pub fn may_type(editable: bool, focus_ct: Option<i32>, clicked_spot: bool) -> bo
 
 // ---------- text ----------
 
-/// Text as click_text compares it: lowercased, with "…" (one character) spelled as the three dots a model writes.
+fn norm_unicode(s: &str) -> String {
+    s.to_lowercase()
+        .replace('\u{2026}', "...")
+        .replace(['\u{2018}', '\u{2019}'], "'")
+        .replace(['\u{201C}', '\u{201D}'], "\"")
+        .replace(['\u{2013}', '\u{2014}'], "-")
+        .replace('\u{00A0}', " ")
+}
+
+/// True for control types users directly click, toggle, select, or type into.
+pub fn is_interactive_ct(ct: i32) -> bool {
+    matches!(
+        ct,
+        CT_BUTTON
+            | CT_HYPERLINK
+            | CT_MENUITEM
+            | CT_SPLITBUTTON
+            | CT_TABITEM
+            | CT_CHECKBOX
+            | CT_RADIO
+            | CT_COMBOBOX
+            | CT_EDIT
+            | CT_LISTITEM
+            | CT_TREEITEM
+            | CT_SLIDER
+    )
+}
+
+/// Suggests visible controls ranked by similarity to `query` (deduped by role+label, truncated to 45 chars).
+pub fn suggest_controls(controls: &[serde_json::Value], query: &str, max: usize) -> Vec<String> {
+    if max == 0 {
+        return vec![];
+    }
+    let q = fold(query);
+    let q_tokens: Vec<&str> = q.split_whitespace().filter(|t| t.len() >= 2).collect();
+    let mut ranked: Vec<(i32, usize, String, String)> = vec![];
+    for (idx, c) in controls.iter().enumerate() {
+        if c.get("offscreen").and_then(serde_json::Value::as_bool) == Some(true) {
+            continue;
+        }
+        let label = c.get("label").and_then(serde_json::Value::as_str).unwrap_or("").trim();
+        if label.is_empty() {
+            continue;
+        }
+        let role = c.get("role").and_then(serde_json::Value::as_str).unwrap_or("control");
+        let lf = fold(label);
+        let sim = if q.is_empty() {
+            0
+        } else if lf == q {
+            100
+        } else if lf.contains(&q) {
+            60
+        } else if q.contains(&lf) && lf.chars().count() >= 3 {
+            40
+        } else {
+            let l_tokens: Vec<&str> = lf.split_whitespace().collect();
+            let mut score = 0i32;
+            for qt in &q_tokens {
+                if l_tokens.iter().any(|lt| lt == qt) {
+                    score += 12;
+                } else if lf.contains(qt) {
+                    score += 6;
+                }
+            }
+            score
+        };
+        let short: String = label.chars().take(45).collect();
+        ranked.push((sim, idx, role.to_string(), short));
+    }
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(max.min(ranked.len()));
+    for (_, _, role, label) in ranked {
+        if seen.insert((role.clone(), label.clone())) {
+            out.push(format!("{role} \"{label}\""));
+            if out.len() >= max {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Text as click_text compares it: lowercased, with smart quotes, dashes, nbsp and "…" normalized.
 pub fn text_fold(s: &str) -> String {
-    s.to_lowercase().replace('\u{2026}', "...")
+    norm_unicode(s)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -256,7 +339,7 @@ pub const TYPED_UNCONFIRMED: &str = "typed text, but couldn't confirm the field 
 
 pub fn fold(s: &str) -> String {
     // "…" (one character) on the page and "..." typed from a screenshot are the same words.
-    s.to_lowercase().replace('\u{2026}', "...").replace(['*', ':'], "").split_whitespace().collect::<Vec<_>>().join(" ")
+    norm_unicode(s).replace(['*', ':'], "").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn is_word(c: char) -> bool {
@@ -922,6 +1005,44 @@ pub fn self_test() -> Vec<(&'static str, bool)> {
                 && pick_tab_index(&[], "1").is_none()
                 && !plan_needs_controls(&s)
         }),
+        ("text_fold and fold normalize smart quotes, dashes, and nbsp", {
+            text_fold("Don\u{2019}t allow") == "don't allow"
+                && fold("Don\u{2019}t  allow") == "don't allow"
+                && text_fold("Sign\u{00A0}in") == "sign in"
+                && fold("Sign\u{00A0}in") == "sign in"
+                && text_fold("Auto\u{2013}save") == "auto-save"
+                && fold("Auto\u{2014}save") == "auto-save"
+        }),
+        ("is_interactive_ct classifies interactive vs static control types", {
+            is_interactive_ct(CT_BUTTON)
+                && is_interactive_ct(CT_HYPERLINK)
+                && is_interactive_ct(CT_EDIT)
+                && !is_interactive_ct(CT_TEXT)
+                && !is_interactive_ct(CT_GROUP)
+        }),
+        ("suggest_controls ranks matches first, skips offscreen, dedupes, and respects max", {
+            let ctrls = vec![
+                serde_json::json!({"role":"button","label":"Cancel"}),
+                serde_json::json!({"role":"button","label":"Send Message","offscreen":true}),
+                serde_json::json!({"role":"button","label":"Send"}),
+                serde_json::json!({"role":"button","label":"Send"}),
+                serde_json::json!({"role":"link","label":"Sender Settings"}),
+                serde_json::json!({"role":"button","label":""}),
+            ];
+            let s = suggest_controls(&ctrls, "send", 2);
+            s == vec!["button \"Send\"", "link \"Sender Settings\""]
+                && suggest_controls(&ctrls, "send", 0).is_empty()
+        }),
+        ("plan_needs_controls detects hover text while skipping hover coords, drag, and wait_for", {
+            let h_text = vec![serde_json::json!({"do":"hover","text":"Profile"})];
+            let h_xy = vec![serde_json::json!({"do":"hover","x":10,"y":20})];
+            let drag = vec![serde_json::json!({"do":"drag","x":10,"y":20,"to_x":100,"to_y":200})];
+            let wf = vec![serde_json::json!({"do":"wait_for","text":"Saved"})];
+            plan_needs_controls(&h_text)
+                && !plan_needs_controls(&h_xy)
+                && !plan_needs_controls(&drag)
+                && !plan_needs_controls(&wf)
+        }),
     ]
 }
 
@@ -1019,6 +1140,7 @@ pub fn plan_needs_controls(steps: &[serde_json::Value]) -> bool {
     steps.iter().any(|s| {
         let act = s.get("do").and_then(serde_json::Value::as_str).unwrap_or("");
         matches!(act, "focus" | "click" | "set" | "press_button" | "fill" | "choose" | "click_text")
+            || (act == "hover" && s.get("text").and_then(serde_json::Value::as_str).is_some_and(|t| !t.is_empty()))
             || s.get("id").is_some_and(|v| !v.is_null())
     })
 }

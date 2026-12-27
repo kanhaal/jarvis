@@ -153,7 +153,8 @@ assert.match(WORKSPACE_SECRET, /^[a-z0-9-]{1,40}$/);
   const fs = await import('node:fs');
   const { WORKSPACE_BRIDGE_SCRIPT } = await import('../workspace.mjs');
   const gs = fs.readFileSync(new URL('../../../../docs/apps_script/jarvis_workspace_bridge.gs', import.meta.url), 'utf8');
-  assert.equal(WORKSPACE_BRIDGE_SCRIPT.trim(), gs.trim(), 'WORKSPACE_BRIDGE_SCRIPT matches docs/apps_script/jarvis_workspace_bridge.gs verbatim');
+  const normLf = (s) => String(s).replace(/\r\n/g, '\n').trim();
+  assert.equal(normLf(WORKSPACE_BRIDGE_SCRIPT), normLf(gs), 'WORKSPACE_BRIDGE_SCRIPT matches docs/apps_script/jarvis_workspace_bridge.gs verbatim');
   assert.match(WORKSPACE_BRIDGE_SCRIPT, /function doGet\(\)/, 'bridge script includes doGet health check');
 
   const secrets = memSecrets();

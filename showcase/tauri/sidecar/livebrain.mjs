@@ -22,7 +22,7 @@ export const LIVE_GUIDANCE = `You're in a live voice call: everything you say is
 
 const VISION_GUIDANCE = `\nLive screen vision is active: you receive a continuous 1 FPS view of their desktop. Act directly with act_in_app or answer what you see without calling take_screenshot first unless tiny text requires a higher-resolution crop.`;
 const DUPLEX_GUIDANCE = `\nFull-duplex mode is active: start clear actions right away even before the user finishes speaking, keep spoken acknowledgements ultra-brief (a few words), and adapt instantly if they redirect you mid-task.`;
-const SKYDIVE_GUIDANCE = `\nSpeed mode is active: for desktop, system, media, scroll, shortcut, tab, window, file, or open commands, call the tool IMMEDIATELY with ZERO pre-tool spoken filler (do NOT say "On it" or "One sec" first), then confirm in 1 to 4 words. To switch browser/app tabs (by name, number, ordinal, or "last"), call switch_tab directly. For multi-step UI tasks (search + click + fill + submit), chain all ordered steps into a single act_in_app call: click_text uses UIA with automatic OCR fallback and supports button:'right'|'double', and switch_tab can be used as a step. To find or open any user file (PDF, document, image, video, download), call find_file with open: true directly instead of hunting in File Explorer. To switch to or launch an app, call focus_window or open once (never call open or start_app twice for the same app, and never take a screenshot just to confirm an app opened). Follow the user's exact request literally and autonomously without inventing unasked messaging, calling, or detour actions. Only speak a short beat before genuinely slow web searches, shell commands, or background agents.`;
+const SKYDIVE_GUIDANCE = `\nSpeed mode is active: for desktop, system, media, scroll, shortcut, tab, window, file, or open commands, call the tool IMMEDIATELY with ZERO pre-tool spoken filler (do NOT say "On it" or "One sec" first), then confirm in 1 to 4 words. To switch browser/app tabs (by name, number, ordinal, or "last"), call switch_tab directly (omit tab to list all open tabs). For multi-step UI tasks (search + click + fill + wait + submit), chain all ordered steps into a single act_in_app call: click_text ranks interactive controls first and uses UIA with automatic OCR fallback (supports button:'right'|'double'), switch_tab/hover/drag/wait_for can be used as steps. Use edit_file for targeted file edits and read_file with offset/limit for large files. For iterative tasks, enumerate items up front, verify each step/error, adapt immediately from returned visible controls instead of repeating a failing call, and complete every item. To find or open any user file (PDF, document, image, video, download), call find_file with open: true directly instead of hunting in File Explorer. To switch to or launch an app, call focus_window or open once (never call open or start_app twice for the same app, and never take a screenshot just to confirm an app opened). Follow the user's exact request literally and autonomously without inventing unasked messaging, calling, or detour actions. Only speak a short beat before genuinely slow web searches, shell commands, or background agents.`;
 
 const declCache = new WeakMap();
 /** The tools as Live function declarations: [{functionDeclarations}] for the session's config.tools (memoized per tools array). */
@@ -105,12 +105,30 @@ export function createLiveBrain({
         emit: onLiveEvent,
       });
 
+  const SEQUENTIAL_TOOLS = new Set(['open', 'focus_window', 'switch_tab', 'act_in_app', 'write_file', 'edit_file', 'run_command']);
+  const isSequentialCall = (call) => {
+    if (SEQUENTIAL_TOOLS.has(call.name)) return true;
+    const t = val(tools)?.find?.((x) => x.name === call.name);
+    return t?.executionMode === 'sequential';
+  };
+  let seqTail = Promise.resolve();
+
   // Parallel calls in one turn are answered together, one toolResponse per kind once the last of that kind is done:
   // one per result made her answer once per result. The quick (blocking) ones and the slow (NON_BLOCKING) ones go
-  // separately, so a slow one never holds back what Gemini is waiting on. toolEnd fires as the answer goes out. A
-  // cancelled call is dropped at once (its tool may ignore the abort) and gets no answer.
+  // separately, so a slow one never holds back what Gemini is waiting on. Sequential calls still run strictly in
+  // arrival order across both groups via seqTail so e.g. [open, act_in_app] never race. toolEnd fires as the answer
+  // goes out. A cancelled call is dropped at once (its tool may ignore the abort) and gets no answer.
   function batch(calls) {
-    for (const group of [calls.filter((c) => !liveSlow.has(c.name)), calls.filter((c) => liveSlow.has(c.name))]) if (group.length) answer(group);
+    const entries = calls.map((call) => {
+      if (!isSequentialCall(call)) return { call, waitFor: null, release: null };
+      const waitFor = seqTail;
+      let release;
+      seqTail = new Promise((res) => { release = res; });
+      return { call, waitFor, release };
+    });
+    for (const group of [entries.filter((e) => !liveSlow.has(e.call.name)), entries.filter((e) => liveSlow.has(e.call.name))]) {
+      if (group.length) answer(group);
+    }
   }
   async function answer(group) {
     const done = (await Promise.all(group.map(run))).filter(Boolean);
@@ -119,43 +137,57 @@ export function createLiveBrain({
     flush();
   }
 
-  async function run({ id, name, args }) {
+  async function run({ call: { id, name, args }, waitFor, release }) {
     const ac = new AbortController();
     running.set(id, { ac, name });
-    emit({ type: 'tool', id, name, args });
-    const hit = dedupeTool?.(name, args);
-    if (hit) {
-      running.delete(id);
-      flush();
-      return { id, name, ok: true, response: { output: `Already done locally (${hit.label}). Confirm briefly in 1 to 3 words.` } };
-    }
     const cancelled = new Promise((res) => ac.signal.addEventListener('abort', () => {
       running.delete(id);
       flush();
       res(null);
     }, { once: true }));
-    const work = (async () => {
-      let response, ok = false;
-      try {
-        const tool = val(tools).find((t) => t.name === name);
-        if (!tool) throw new Error(unknownToolMessage(name, val(tools).map((t) => t.name)));
-        const raw = await tool.execute(parse(tool, args), { signal: ac.signal, toolCallId: id });
-        const content = typeof raw === 'string' ? raw : raw?.content ?? '';
-        const parts = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
-        for (const b of parts) if (b.type === 'image' && !ac.signal.aborted) live.pushImage(b.data, b.mediaType);
-        const text = parts.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
-        response = { output: text };
-        ok = true;
-      } catch (err) {
-        response = { error: err?.message || String(err) };
+    try {
+      if (waitFor) {
+        await Promise.race([waitFor, cancelled]);
+        if (ac.signal.aborted) {
+          emit({ type: 'toolEnd', id, name, ok: false });
+          return null;
+        }
       }
-      running.delete(id);
-      if (ac.signal.aborted) flush();
-      return ac.signal.aborted ? null : { id, name, ok, response };
-    })();
-    const r = await Promise.race([work, cancelled]);
-    if (!r) emit({ type: 'toolEnd', id, name, ok: false });
-    return r;
+      emit({ type: 'tool', id, name, args });
+      const hit = dedupeTool?.(name, args);
+      if (hit) {
+        running.delete(id);
+        flush();
+        return { id, name, ok: true, response: { output: `Already done locally (${hit.label}). Confirm briefly in 1 to 3 words.` } };
+      }
+      const work = (async () => {
+        let response, ok = false;
+        try {
+          const tool = val(tools).find((t) => t.name === name);
+          if (!tool) throw new Error(unknownToolMessage(name, val(tools).map((t) => t.name)));
+          const raw = await tool.execute(parse(tool, args), { signal: ac.signal, toolCallId: id });
+          const content = typeof raw === 'string' ? raw : raw?.content ?? '';
+          const parts = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
+          for (const b of parts) if (b.type === 'image' && !ac.signal.aborted) live.pushImage(b.data, b.mediaType);
+          const text = parts.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
+          response = { output: text };
+          ok = true;
+        } catch (err) {
+          response = { error: err?.message || String(err) };
+        }
+        running.delete(id);
+        if (ac.signal.aborted) flush();
+        return ac.signal.aborted ? null : { id, name, ok, response };
+      })();
+      const r = await Promise.race([work, cancelled]);
+      if (!r) emit({ type: 'toolEnd', id, name, ok: false });
+      return r;
+    } finally {
+      if (release) {
+        if (waitFor && ac.signal.aborted) waitFor.then(release, release);
+        else release();
+      }
+    }
   }
 
   function cancelActiveTools(reason = 'Cancelled by user.') {

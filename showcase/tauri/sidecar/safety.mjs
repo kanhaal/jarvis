@@ -92,6 +92,7 @@ export function redactArgs(name, args = {}) {
   // text too, and reading them as a list crashed the request before the tool could say what was wrong.
   if (name === 'act_in_app') return { ...args, steps: Array.isArray(args.steps) ? args.steps.map((s) => (['type', 'set', 'fill'].includes(s?.do) ? { ...s, text: len(s.text) } : s)) : args.steps == null ? [] : `[${typeof args.steps}, ${len(typeof args.steps === 'string' ? args.steps : JSON.stringify(args.steps)).slice(1)}` };
   if (name === 'write_file') return { path: args.path, content: len(args.content) };
+  if (name === 'edit_file') return { path: args.path, old_text: len(args.old_text), new_text: len(args.new_text), ...(args.replace_all !== undefined ? { replace_all: args.replace_all } : {}) };
   // What goes to a connected app, a skill's steps and a job's brief can hold their words too.
   if (name === 'use_connection') return { ...args, args: len(args.args) };
   if (name === 'save_skill') return { ...args, steps: len(args.steps) };
@@ -1164,7 +1165,7 @@ export function checkFastPathAction(intent, home = process.env.HOME || process.e
     }
     case 'scroll': {
       const dir = String(intent.direction ?? '');
-      if (dir !== 'up' && dir !== 'down') return verdict(BLOCK, 'Invalid scroll direction.');
+      if (!['up', 'down', 'left', 'right'].includes(dir)) return verdict(BLOCK, 'Invalid scroll direction.');
       return verdict(SAFE, 'scroll screen');
     }
     case 'shortcut': {

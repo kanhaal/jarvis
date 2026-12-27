@@ -1,7 +1,10 @@
 // Tool schemas every provider accepts. Run: npm test
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { resolveToolSchema } from '@kenkaiiii/gg-ai';
-import { createTools, shellFor } from '../tools.mjs';
+import { createTools, searchFilesInNode, shellFor } from '../tools.mjs';
 
 const noop = async () => {};
 const { tools } = createTools({ allowActions: false, ui: () => {}, ask: async () => false, openUrl: noop, onCommitments: noop, showList: noop, fmtWhen: String, commitmentsText: () => '', userName: 'Test', focus: { start: () => 'ok', stop: () => 'ok' }, jobs: { changed: () => {}, run: async () => ({ id: 'a1' }) }, skills: { changed: () => {} } });
@@ -161,4 +164,64 @@ if (process.platform === 'darwin') {
   assert.match(asks[0].placeholder, /Install the skill "zz test skill" from github\.com\/o\/r\/zz\? Only for this test/);
   assert.deepEqual(asks[0].choices, ['Install', "Don't install"]);
   console.log('install_skill asks tests: passed');
+}
+
+// edit_file, read_file offset/limit, and pure-Node searchFilesInNode fallback.
+{
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'jarvis-tools-test-'));
+  try {
+    const roDir = path.join(tmp, 'ro');
+    await fs.mkdir(roDir, { recursive: true });
+    const roFile = path.join(roDir, 'keep.txt');
+    await fs.writeFile(roFile, 'hello world');
+    const envFile = path.join(tmp, '.env');
+    await fs.writeFile(envFile, 'SECRET_KEY=topsecret');
+    const sample = path.join(tmp, 'sample.txt');
+    await fs.writeFile(sample, ['alpha', 'beta foo', 'gamma', 'delta foo', 'epsilon'].join('\n'));
+    const gitDir = path.join(tmp, '.git');
+    const nmDir = path.join(tmp, 'node_modules');
+    await fs.mkdir(gitDir, { recursive: true });
+    await fs.mkdir(nmDir, { recursive: true });
+    await fs.writeFile(path.join(gitDir, 'config'), 'foo in git');
+    await fs.writeFile(path.join(nmDir, 'pkg.js'), 'foo in node_modules');
+
+    const { tools: t } = createTools({
+      allowActions: () => true,
+      ui: () => {},
+      ask: async () => 'Yes',
+      openUrl: noop,
+      onCommitments: noop,
+      showList: noop,
+      fmtWhen: String,
+      commitmentsText: () => '',
+      userName: 'Test',
+      workdir: tmp,
+      readOnly: () => [roDir],
+      skipAllow: () => true,
+    });
+    const readFile = t.find((x) => x.name === 'read_file');
+    const editFile = t.find((x) => x.name === 'edit_file');
+
+    const slice = await readFile.execute({ path: sample, offset: 2, limit: 2 });
+    assert.equal(slice, '[Lines 2–3 of 5]\n2: beta foo\n3: gamma');
+    const past = await readFile.execute({ path: sample, offset: 9, limit: 2 });
+    assert.equal(past, '[Lines 9–9 of 5: past end of file]');
+
+    await assert.rejects(editFile.execute({ path: sample, old_text: 'missing', new_text: 'x' }, {}), /not found/);
+    await assert.rejects(editFile.execute({ path: sample, old_text: 'foo', new_text: 'bar' }, {}), /matched 2 times/);
+    await editFile.execute({ path: sample, old_text: 'gamma', new_text: 'GAMMA $1' }, {});
+    assert.ok((await fs.readFile(sample, 'utf8')).includes('GAMMA $1'), 'literal replacement without $1 expansion');
+    await editFile.execute({ path: sample, old_text: 'foo', new_text: 'baz', replace_all: true }, {});
+    assert.equal(await fs.readFile(sample, 'utf8'), ['alpha', 'beta baz', 'GAMMA $1', 'delta baz', 'epsilon'].join('\n'));
+    await assert.rejects(editFile.execute({ path: envFile, old_text: 'topsecret', new_text: 'nope' }, {}), /Blocked for safety/);
+    await assert.rejects(editFile.execute({ path: roFile, old_text: 'hello', new_text: 'nope' }, {}), /Blocked for safety/);
+
+    const hits = await searchFilesInNode(tmp, 'baz|SECRET_KEY|foo', { home: os.homedir(), maxChars: 12_000 });
+    assert.match(hits, /sample\.txt:2:beta baz/);
+    assert.match(hits, /sample\.txt:4:delta baz/);
+    assert.doesNotMatch(hits, /topsecret|\.env|\.git|node_modules/);
+    console.log('edit_file/read_file/searchFilesInNode tests: passed');
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
 }

@@ -11,7 +11,8 @@ import { z } from 'zod';
 import { ClaudeCodeAgent } from './claudecode.mjs';
 import { CodexAgent } from './codex.mjs';
 import { agentEvents } from './agentstream.mjs';
-import { createTools } from './tools.mjs';
+import { createTools, run } from './tools.mjs';
+import { createHandsClient } from './handsclient.mjs';
 import { guardTools } from './loopguard.mjs';
 import { agentSystem, checkFinish, steersAfterTurn, toolsFor } from './agents.mjs';
 
@@ -32,7 +33,7 @@ function request(msg, signal) {
   });
 }
 
-let allow = true, agent = null, route = 'api', started = false;
+let allow = true, agent = null, route = 'api', started = false, handsClient = null;
 const queued = [];
 function steer(text) {
   const t = `(Message from the user while you work: ${text})`;
@@ -42,7 +43,7 @@ function steer(text) {
 }
 
 process.on('message', (m) => {
-  if (m?.t === 'start' && !started) { started = true; run(m).catch((e) => end(false, String(e?.message ?? e).slice(0, 300))); }
+  if (m?.t === 'start' && !started) { started = true; runAgent(m).catch((e) => end(false, String(e?.message ?? e).slice(0, 300))); }
   else if (m?.t === 'reply') { const r = waiting.get(m.id); waiting.delete(m.id); r?.(m.value ?? null); }
   else if (m?.t === 'steer' && typeof m.text === 'string') steer(m.text.slice(0, 4000));
   else if (m?.t === 'allow') allow = !!m.on;
@@ -50,6 +51,8 @@ process.on('message', (m) => {
 
 function end(ok, error) {
   clearInterval(beat);
+  try { handsClient?.dispose(); } catch {}
+  handsClient = null;
   send({ t: 'end', ok, ...(error ? { error } : {}) }, () => process.exit(0));
 }
 const beat = setInterval(() => send({ t: 'beat' }), 15_000);
@@ -65,14 +68,22 @@ export function trimRun(msgs, budgetChars) {
   return msgs.map((m, i) => (m.role === 'tool' && i > 1 && i < keep ? { ...m, content: m.content.map((r) => ({ ...r, content: short(r.content) })) } : m));
 }
 
-async function run({ agent: a, model: md, content }) {
+async function runAgent({ agent: a, model: md, content }) {
   allow = a.allow !== false;
   route = steersAfterTurn(md.route) ? md.route : 'api';
   let result = null;
+  if (a.type === 'operator' && process.env.JARVIS_HANDS) {
+    const bin = process.env.JARVIS_HANDS;
+    handsClient = createHandsClient({
+      bin,
+      runOneShot: (args, opts) => (bin.endsWith('.mjs') ? run(process.execPath, [bin, ...args], opts) : run(bin, args, opts)),
+    });
+  }
   const { tools: all } = createTools({
     // The overlay hears an operator take the cursor (and where each step lands), as it does for the chat's own act_in_app.
     allowActions: () => allow, ui: (m) => { if (m?.kind === 'hands') send({ t: 'ui', m }); }, openUrl: () => {}, onCommitments: () => {}, showList: () => {}, fmtWhen: (ms) => new Date(ms).toLocaleString(),
     commitmentsText: () => '', userName: a.userName || 'The user', workdir: a.dir, own: a.dir, readOnly: () => a.readOnly ?? [], pointScale: () => pointScale(md.model ?? ''),
+    handsClient, fastActions: () => true,
     // Its whole job is one request (nothing here starts a new one), so a yes covers one risky click, never the rest of the run.
     rememberAllow: false,
     ask: (opts, signal) => request({ t: 'ask', question: String(opts?.placeholder ?? '').slice(0, 300) }, signal).then((yes) => (yes ? 'yes' : null)),

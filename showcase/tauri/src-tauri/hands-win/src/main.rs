@@ -345,7 +345,8 @@ fn dispatch(cmd: &str, args: &[String]) -> Value {
             }
             let (on, off) = tree.scan_text(w.r);
             let note = if items.is_empty() { "This app shares no controls. Use a screenshot plus click at coordinates instead." } else { "" };
-            json!({ "ok": true, "window": win_info(&w), "controls": items, "texts": logic::page_text(on, 5000), "elsewhere": logic::offscreen_text(off, 4000), "note": note })
+            let others = windows().iter().filter(|x| x.app == w.app && x.id != w.id).count();
+            json!({ "ok": true, "window": win_info(&w), "otherWindows": others, "controls": items, "texts": logic::page_text(on, 5000), "elsewhere": logic::offscreen_text(off, 4000), "note": note })
         }
         "locate-control" => {
             let (Some(w), Some(id)) = (arg(1).and_then(resolve), arg(2).and_then(|s| s.parse::<usize>().ok())) else { return err("usage: locate-control <target> <id>") };

@@ -76,6 +76,7 @@ const SCREEN_TOOLS = new Set(['act_in_app', 'read_window', 'take_screenshot', 'l
  *  last (quoted text can hold quotes of its own, 5' 11" tall), and all after a quote left open; the user's name before
  *  "said no"; a window target, password lengths and key names; web addresses, domains, emails and paths. */
 export const errorText = (msg) => String(msg)
+  .replace(/\n(?:Completed so far|Visible controls):[\s\S]*$/i, '')
   .replace(/[“”]/g, '"')
   .replace(/"[\s\S]*"|"[^"]*$/, '"…"')
   .replace(/'[^'\s][^']*?'(?=[\s.,:;)]|$)/g, "'…'")
@@ -130,15 +131,20 @@ export function guardTools(tools, { log = () => {}, request = () => 0, goals = f
         const blind = !err && saysNothing(t.name, raw);
         const sig = err ? `error:${digest(err?.message ?? err)}` : digest(signalOf(raw));
         const prev = blind ? null : lastSig.get(t.name);
+        const changed = !err && !blind && prev != null && sig !== prev;
         const same = !blind && last?.key === key && last.sig === sig ? last.same + 1 : 1;
         last = { key, sig, same, req };
         if (!err && !blind) lastSig.set(t.name, sig);
         const msg = String(err?.message ?? err);
-        log('tool_outcome', { id, name: t.name, ok: !err, changed: err || prev == null ? null : sig !== prev, same, ms: Date.now() - t0, ...(err ? { reason: reasonOf(msg), ...(SCREEN_TOOLS.has(t.name) ? { error: errorText(msg) } : {}) } : {}) });
+        log('tool_outcome', { id, name: t.name, ok: !err, changed: err || prev == null ? null : changed, same, ms: Date.now() - t0, ...(err ? { reason: reasonOf(msg), ...(SCREEN_TOOLS.has(t.name) ? { error: errorText(msg) } : {}) } : {}) });
+        // A goal that worked starts over (every page of a wizard ends in "Next": one goal, many pages). A check that
+        // stopped the call before anything ran (ranNothing: the screenshot was out of date) isn't a try at it, for the first RAN_NOTHING_FREE in a request.
+        // Genuine forward progress before hitting FAIL_LIMIT decays mine.n so recovered errors in long iterative workflows don't stall.
+        if (goals && t.name === 'act_in_app' && !(err?.ranNothing && mine.free++ < RAN_NOTHING_FREE)) {
+          if (err) { mine.n++; if (goal) mine.by.set(goal, (mine.by.get(goal) ?? 0) + 1); }
+          else { if (goal) mine.by.delete(goal); if (changed && mine.n > 0 && mine.n < FAIL_LIMIT) mine.n--; }
+        }
       }
-      // A goal that worked starts over (every page of a wizard ends in "Next": one goal, many pages). A check that
-      // stopped the call before anything ran (ranNothing: the screenshot was out of date) isn't a try at it, for the first RAN_NOTHING_FREE in a request.
-      if (goals && t.name === 'act_in_app' && !ctx?.signal?.aborted && !(err?.ranNothing && mine.free++ < RAN_NOTHING_FREE)) { if (err) { mine.n++; if (goal) mine.by.set(goal, (mine.by.get(goal) ?? 0) + 1); } else if (goal) mine.by.delete(goal); }
       if (err) throw err;
       return raw;
     };
