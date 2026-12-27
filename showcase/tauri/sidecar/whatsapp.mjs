@@ -196,7 +196,7 @@ export function createWhatsappTools({
         else if (client.init) await client.init();
       }
       if (action === 'send' && !client.cloudConfigured()) {
-        throw new Error('WhatsApp Cloud API is not configured yet. Use action "draft" to open a pre-filled WhatsApp chat, or "configure_cloud" to enable direct sending.');
+        throw new Error('WhatsApp Cloud API is not configured yet. To text right now without Cloud API, call open("WhatsApp") and send the message with act_in_app — or use action "draft" to open a pre-filled wa.me link, or "configure_cloud" to enable direct API sending.');
       }
 
       const v = checkWhatsappAction({ mode: action, phone, recipient, message });

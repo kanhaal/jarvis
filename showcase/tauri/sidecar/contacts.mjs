@@ -140,7 +140,7 @@ export function createContacts({ dir } = {}) {
     return { status: 'fuzzy', contact: hits[0].contact, score: hits[0].score, matches: hits.slice(0, 3).map((h) => h.contact) };
   }
 
-  async function add({ name, aliases = [], phone = '', email = '', whatsapp = '', telegram = '', notes = '' } = {}) {
+  async function add({ name, aliases = [], phone = '', email = '', whatsapp = '', telegram = '', discord = '', preferred_app = '', notes = '' } = {}) {
     const cleanName = String(name ?? '').trim();
     if (!cleanName || cleanName.length > 80) throw new Error('Contact name must be 1 to 80 characters.');
     const entry = {
@@ -151,6 +151,8 @@ export function createContacts({ dir } = {}) {
       email: String(email ?? '').trim().slice(0, 120),
       whatsapp: validatePhoneField(whatsapp, 'WhatsApp'),
       telegram: String(telegram ?? '').trim().slice(0, 60),
+      discord: String(discord ?? '').trim().slice(0, 60),
+      preferred_app: String(preferred_app ?? '').trim().slice(0, 40),
       notes: String(notes ?? '').trim().slice(0, 400),
     };
     const all = loadAll();
@@ -185,6 +187,8 @@ export function createContacts({ dir } = {}) {
     if (patch.whatsapp !== undefined) next.whatsapp = validatePhoneField(patch.whatsapp, 'WhatsApp');
     if (patch.email !== undefined) next.email = String(patch.email).trim().slice(0, 120);
     if (patch.telegram !== undefined) next.telegram = String(patch.telegram).trim().slice(0, 60);
+    if (patch.discord !== undefined) next.discord = String(patch.discord).trim().slice(0, 60);
+    if (patch.preferred_app !== undefined) next.preferred_app = String(patch.preferred_app).trim().slice(0, 40);
     if (patch.notes !== undefined) next.notes = String(patch.notes).trim().slice(0, 400);
     all[idx] = next;
     await saveAll(all);
@@ -210,6 +214,8 @@ const fmtContact = (c) => {
   if (c.whatsapp) parts.push(`whatsapp: ${c.whatsapp}`);
   if (c.email) parts.push(`email: ${c.email}`);
   if (c.telegram) parts.push(`telegram: ${c.telegram}`);
+  if (c.discord) parts.push(`discord: ${c.discord}`);
+  if (c.preferred_app) parts.push(`preferred: ${c.preferred_app}`);
   if (c.notes) parts.push(`notes: ${c.notes}`);
   return `- ${parts.join(' | ')}`;
 };
@@ -217,7 +223,7 @@ const fmtContact = (c) => {
 export function createContactsTools({ contacts }) {
   return [{
     name: 'contacts',
-    description: 'Manage local contacts with fuzzy name/alias lookup (list, find, add, update, remove). Used when resolving recipients for WhatsApp or email.',
+    description: 'Manage local contacts with fuzzy name/alias lookup (list, find, add, update, remove). Used when resolving recipients for WhatsApp, Discord, Telegram, or email.',
     parameters: z.object({
       action: z.enum(['list', 'find', 'add', 'update', 'remove']),
       query: z.string().optional(),
@@ -226,10 +232,12 @@ export function createContactsTools({ contacts }) {
       email: z.string().optional(),
       whatsapp: z.string().optional(),
       telegram: z.string().optional(),
+      discord: z.string().optional(),
+      preferred_app: z.string().optional(),
       notes: z.string().optional(),
       aliases: z.array(z.string()).max(10).optional(),
     }),
-    execute: async ({ action, query, name, phone, email, whatsapp, telegram, notes, aliases }) => {
+    execute: async ({ action, query, name, phone, email, whatsapp, telegram, discord, preferred_app, notes, aliases }) => {
       if (action === 'list') {
         const all = contacts.list();
         return all.length ? all.map(fmtContact).join('\n') : 'No contacts saved yet.';
@@ -241,12 +249,12 @@ export function createContactsTools({ contacts }) {
         return fmtContact(r.contact);
       }
       if (action === 'add') {
-        const c = await contacts.add({ name, aliases, phone, email, whatsapp, telegram, notes });
+        const c = await contacts.add({ name, aliases, phone, email, whatsapp, telegram, discord, preferred_app, notes });
         return `Saved contact: ${fmtContact(c)}`;
       }
       if (action === 'update') {
         const patch = {};
-        for (const [k, v] of Object.entries({ name, aliases, phone, email, whatsapp, telegram, notes })) {
+        for (const [k, v] of Object.entries({ name, aliases, phone, email, whatsapp, telegram, discord, preferred_app, notes })) {
           if (v !== undefined) patch[k] = v;
         }
         const c = await contacts.update(query || name || '', patch);

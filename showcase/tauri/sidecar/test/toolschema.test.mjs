@@ -220,6 +220,58 @@ if (process.platform === 'darwin') {
     assert.match(hits, /sample\.txt:2:beta baz/);
     assert.match(hits, /sample\.txt:4:delta baz/);
     assert.doesNotMatch(hits, /topsecret|\.env|\.git|node_modules/);
+
+    // Atomic batch edits: failure on edit 2 leaves file untouched; valid batch writes once.
+    const batchFile = path.join(tmp, 'batch.txt');
+    await fs.writeFile(batchFile, 'one\ntwo\nthree\n');
+    await assert.rejects(
+      editFile.execute({ path: batchFile, edits: [{ old_text: 'one', new_text: 'ONE' }, { old_text: 'missing', new_text: 'X' }] }, {}),
+      /\(edit 2\).*not found/,
+    );
+    assert.equal(await fs.readFile(batchFile, 'utf8'), 'one\ntwo\nthree\n', 'failed batch edit does not partially write');
+    await editFile.execute({ path: batchFile, edits: [{ old_text: 'one', new_text: 'ONE' }, { old_text: 'three', new_text: 'THREE' }] }, {});
+    assert.equal(await fs.readFile(batchFile, 'utf8'), 'ONE\ntwo\nTHREE\n');
+
+    // Recursive list_files skips .git, node_modules, and secrets, and honors max_depth.
+    const deepDir = path.join(tmp, 'src', 'nested', 'deep');
+    await fs.mkdir(deepDir, { recursive: true });
+    await fs.writeFile(path.join(tmp, 'src', 'index.js'), 'export default 1;');
+    await fs.writeFile(path.join(deepDir, 'leaf.js'), 'export const x = 1;');
+    const listFiles = t.find((x) => x.name === 'list_files');
+    const tree1 = await listFiles.execute({ dir: tmp, recursive: true, max_depth: 1 });
+    assert.match(tree1, /src\//);
+    assert.doesNotMatch(tree1, /src\/index\.js|\.git|node_modules|\.env/);
+    const tree3 = await listFiles.execute({ dir: tmp, recursive: true, max_depth: 3 });
+    assert.match(tree3, /src\/index\.js/);
+    assert.match(tree3, /src\/nested\/deep\//);
+    assert.doesNotMatch(tree3, /leaf\.js|\.git|node_modules|\.env/);
+
+    // file_ops: mkdir, copy, move, stat, delete, plus safety blocks.
+    const fileOps = t.find((x) => x.name === 'file_ops');
+    const madeDir = path.join(tmp, 'sub');
+    await fileOps.execute({ action: 'mkdir', path: madeDir }, {});
+    const copied = path.join(madeDir, 'copy.txt');
+    await fileOps.execute({ action: 'copy', path: batchFile, dest: copied }, {});
+    assert.match(await fileOps.execute({ action: 'stat', path: copied }, {}), /file, 14 bytes/);
+    const moved = path.join(madeDir, 'moved.txt');
+    await fileOps.execute({ action: 'move', path: copied, dest: moved }, {});
+    assert.equal(await fs.readFile(moved, 'utf8'), 'ONE\ntwo\nTHREE\n');
+    await fileOps.execute({ action: 'delete', path: moved }, {});
+    await assert.rejects(fileOps.execute({ action: 'stat', path: envFile }, {}), /Blocked for safety/);
+    await assert.rejects(fileOps.execute({ action: 'delete', path: roFile }, {}), /Blocked for safety/);
+
+    // run_command honors cwd and blocks secret cwd.
+    const runCmd = t.find((x) => x.name === 'run_command');
+    const outCwd = await runCmd.execute({ command: 'pwd', cwd: path.join(tmp, 'src') }, {});
+    assert.ok(outCwd.includes(path.join(tmp, 'src')), `expected cwd in output: ${outCwd}`);
+    await assert.rejects(runCmd.execute({ command: 'pwd', cwd: path.join(os.homedir(), '.ssh') }, {}), /Blocked for safety/);
+
+    // clipboard tool is registered with flat schema and converts for Live.
+    const clipTool = t.find((x) => x.name === 'clipboard');
+    assert.ok(clipTool, 'clipboard tool exists');
+    const clipSchema = resolveToolSchema(clipTool);
+    assert.ok(!/"(oneOf|anyOf|allOf)"/.test(JSON.stringify(clipSchema)));
+
     console.log('edit_file/read_file/searchFilesInNode tests: passed');
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });

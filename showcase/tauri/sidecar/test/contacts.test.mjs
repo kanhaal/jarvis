@@ -64,6 +64,15 @@ try {
 
   assert.match(await tool.execute({ action: 'remove', query: 'Alex Miller' }), /Removed contact "Alex Miller"/);
   assert.equal(contacts.resolve('Alex').contact.name, 'Alex Morgan');
+
+  // Discord and preferred_app fields persist and update cleanly.
+  await tool.execute({ action: 'add', name: 'Maya Chen', discord: 'maya#1234', preferred_app: 'Discord' });
+  await tool.execute({ action: 'update', query: 'Maya Chen', preferred_app: 'WhatsApp' });
+  const reloaded2 = createContacts({ dir: tmp });
+  const maya = reloaded2.resolve('Maya Chen').contact;
+  assert.equal(maya.discord, 'maya#1234');
+  assert.equal(maya.preferred_app, 'WhatsApp');
+  assert.match(await tool.execute({ action: 'find', query: 'Maya Chen' }), /discord: maya#1234 \| preferred: WhatsApp/);
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

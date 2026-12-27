@@ -1,6 +1,6 @@
 // The safety rules: what runs on its own, what needs a yes, what never runs. Run: npm test
 import assert from 'node:assert/strict';
-import { ASK, BLOCK, SAFE, TELEGRAM_TOKEN_SECRET, WEBHOOK_TOKEN_SECRET, WHATSAPP_PHONE_SECRET, WHATSAPP_TOKEN_SECRET, WORKSPACE_SECRET_NAME, checkCameraAction, checkDrawAction, checkLink, checkMediaAction, checkOpen, checkRagDir, checkRead, checkSystemAction, checkTelegramAccess, checkUrl, checkWebhookTrigger, checkWebhookUrl, checkWhatsappAction, checkWorkflow, checkWorkspaceAction, checkWorkspaceUrl, checkWrite, classifyCommand, isPrivateAddress, isYes, normalizePhone, normalizeWorkspaceUrl, redactArgs, splitCommand } from '../safety.mjs';
+import { ASK, BLOCK, SAFE, TELEGRAM_TOKEN_SECRET, WEBHOOK_TOKEN_SECRET, WHATSAPP_PHONE_SECRET, WHATSAPP_TOKEN_SECRET, WORKSPACE_SECRET_NAME, checkCameraAction, checkClipboardAction, checkDrawAction, checkFileOp, checkLink, checkMediaAction, checkOpen, checkRagDir, checkRead, checkSystemAction, checkTelegramAccess, checkUrl, checkWebhookTrigger, checkWebhookUrl, checkWhatsappAction, checkWorkflow, checkWorkspaceAction, checkWorkspaceUrl, checkWrite, classifyCommand, isPrivateAddress, isYes, normalizePhone, normalizeWorkspaceUrl, redactArgs, splitCommand } from '../safety.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
@@ -1024,5 +1024,41 @@ console.log('safety loophole tests: passed');
 
   assert.equal(checkFastPathAction({ kind: 'shell', command: 'ls' }, HOME).level, BLOCK);
   console.log('safety (live vision & fast-path) tests: passed');
+}
+
+// file_ops, clipboard safety gates, and batch edit_file / clipboard redaction.
+{
+  const own = `${HOME}/Jarvis/Agents/job1`;
+  const ro = [`${HOME}/Brain/_raw`];
+  assert.equal(checkFileOp({ action: 'stat', path: `${HOME}/notes.txt` }, HOME).level, SAFE);
+  assert.equal(checkFileOp({ action: 'stat', path: `${HOME}/.ssh/id_rsa` }, HOME).level, BLOCK);
+  assert.equal(checkFileOp({ action: 'mkdir', path: `${HOME}/newdir` }, HOME).level, SAFE);
+  assert.equal(checkFileOp({ action: 'mkdir', path: `${ro[0]}/sub` }, HOME, { readOnly: ro }).level, BLOCK);
+  assert.equal(checkFileOp({ action: 'copy', path: `${HOME}/a.txt`, dest: `${HOME}/b.txt` }, HOME).level, SAFE);
+  assert.equal(checkFileOp({ action: 'copy', path: `${HOME}/a.txt`, dest: `${HOME}/b.txt`, destExists: true }, HOME).level, ASK);
+  assert.equal(checkFileOp({ action: 'copy', path: `${HOME}/.env`, dest: `${HOME}/b.txt` }, HOME).level, BLOCK);
+  assert.equal(checkFileOp({ action: 'copy', path: `${HOME}/a.txt`, dest: '/etc/passwd' }, HOME).level, BLOCK);
+  assert.equal(checkFileOp({ action: 'move', path: `${own}/a.txt`, dest: `${own}/b.txt` }, HOME, { own }).level, SAFE);
+  assert.equal(checkFileOp({ action: 'move', path: `${HOME}/a.txt`, dest: `${HOME}/b.txt` }, HOME, { own }).level, ASK);
+  assert.equal(checkFileOp({ action: 'move', path: `${HOME}/Desktop`, dest: `${HOME}/x` }, HOME).level, BLOCK);
+  assert.equal(checkFileOp({ action: 'move', path: `${ro[0]}/doc.md`, dest: `${HOME}/doc.md` }, HOME, { readOnly: ro }).level, BLOCK);
+  assert.equal(checkFileOp({ action: 'delete', path: `${own}/tmp.txt` }, HOME, { own }).level, SAFE);
+  assert.equal(checkFileOp({ action: 'delete', path: `${HOME}/tmp.txt` }, HOME, { own }).level, ASK);
+  assert.equal(checkFileOp({ action: 'delete', path: `${HOME}/Documents` }, HOME).level, BLOCK);
+  assert.equal(checkFileOp({ action: 'delete', path: `${ro[0]}/doc.md` }, HOME, { readOnly: ro }).level, BLOCK);
+  assert.equal(checkFileOp({ action: 'delete', path: '/etc/hosts' }, HOME).level, BLOCK);
+  assert.equal(checkFileOp({ action: 'shred', path: `${HOME}/a.txt` }, HOME).level, BLOCK);
+
+  assert.equal(checkClipboardAction({ action: 'read' }).level, SAFE);
+  assert.equal(checkClipboardAction({ action: 'write' }).level, SAFE);
+  assert.equal(checkClipboardAction({ action: 'exec' }).level, BLOCK);
+
+  assert.deepEqual(
+    redactArgs('edit_file', { path: '/a.js', edits: [{ old_text: 'ab', new_text: 'cdef', replace_all: true }, { old_text: 'xyz', new_text: '' }] }),
+    { path: '/a.js', edits: [{ old_text: '[2 chars]', new_text: '[4 chars]', replace_all: true }, { old_text: '[3 chars]', new_text: '[0 chars]' }] },
+  );
+  assert.deepEqual(redactArgs('clipboard', { action: 'write', text: 'supersecret' }), { action: 'write', text: '[11 chars]' });
+  assert.deepEqual(redactArgs('clipboard', { action: 'read' }), { action: 'read' });
+  console.log('safety (file_ops & clipboard) tests: passed');
 }
 

@@ -20,10 +20,10 @@ const returnsOf = (a) => (RETURNS.includes(a?.returns) ? a.returns : DEFAULT_RET
 // Every type works with files, commands and the web; the screen and the user's lists stay the chat's. The operator is
 // the exception: a long task in other apps, handed over from a Live call, with the chat's own screen tools (their
 // allowActions and Allow prompts come with them, through agentrun.mjs) and nothing else.
-const WORK_TOOLS = ['read_file', 'list_files', 'search_files', 'write_file', 'edit_file', 'run_command', 'web_search', 'web_fetch'];
-export const OPERATOR_TOOLS = ['take_screenshot', 'list_windows', 'read_window', 'act_in_app', 'switch_tab', 'focus_window', 'find_file', 'open'];
+const WORK_TOOLS = ['read_file', 'list_files', 'search_files', 'write_file', 'edit_file', 'file_ops', 'run_command', 'web_search', 'web_fetch'];
+export const OPERATOR_TOOLS = ['take_screenshot', 'list_windows', 'read_window', 'act_in_app', 'switch_tab', 'focus_window', 'find_file', 'open', 'clipboard'];
 export const TYPE_TOOLS = { maker: WORK_TOOLS, researcher: WORK_TOOLS, organizer: WORK_TOOLS, operator: OPERATOR_TOOLS };
-export const SCREEN_TOOLS = ['take_screenshot', 'list_windows', 'read_window', 'act_in_app', 'switch_tab', 'focus_window', 'find_file', 'draw', 'open', 'see_photo',
+export const SCREEN_TOOLS = ['take_screenshot', 'list_windows', 'read_window', 'act_in_app', 'switch_tab', 'focus_window', 'find_file', 'clipboard', 'draw', 'open', 'see_photo',
   'remember_commitment', 'update_commitment', 'forget_fact', 'plan_steps', 'show_list', 'list_commitments', 'about_jarvis'];
 /** The tools an agent of this type gets, from the full set createTools made. */
 export const toolsFor = (type, all) => all.filter((t) => (TYPE_TOOLS[type] ?? []).includes(t.name) && (type === 'operator' || !SCREEN_TOOLS.includes(t.name)));
@@ -217,11 +217,11 @@ export function checkFinish(args, { dir, deliverTo = null, returns = 'files' } =
 export function agentSystem(type, { dir, userName = 'the user', deliverTo = null, returns = DEFAULT_RETURNS[type] ?? 'files', now = new Date() } = {}) {
   const answer = returns === 'answer';
   const how = {
-    maker: 'You make things: documents, web pages, pictures (SVG), code, spreadsheets (CSV) and slides (one HTML file). Make the real, finished thing, never a plan or a placeholder. A web page is one self-contained index.html (CSS and JS inside it, no build step) unless the brief asks for more. For iterative changes, read targeted slices with read_file (offset/limit), apply focused edits with edit_file, run checks or tests after each batch, and read your files back and check them before you finish.',
+    maker: 'You make things: documents, web pages, pictures (SVG), code, spreadsheets (CSV) and slides (one HTML file). Make the real, finished thing, never a plan or a placeholder. A web page is one self-contained index.html (CSS and JS inside it, no build step) unless the brief asks for more. For coding and iterative work, inspect project structure with recursive list_files, read targeted slices with read_file (offset/limit), apply atomic batch edits with edit_file (edits: [...]), manage files with file_ops, run builds/tests with run_command (cwd/timeout_sec), iterate until checks pass, and read your files back and check them before you finish.',
     researcher: answer
       ? 'You find things out. Search the web and read pages, enumerate every sub-question or source to verify, note partial counts and citations as you go, then finish with the answer in report: the answer first, then the key points, then the sources as links. Keep it short and specific. The outcome you finish with is the one-line answer itself.'
       : 'You find things out. Search the web and read pages, enumerate every sub-question or source to verify, note partial counts and citations as you go, then write the answer to files/notes.md: the answer first, then the key points, then the sources as links. Keep it short and specific. The outcome you finish with is the one-line answer itself.',
-    operator: `You work other apps on ${userName}'s screen for them: the task in the brief, start to finish, with read_window, act_in_app (supports wait_for, hover, drag, click_text, fill, choose, switch_tab), switch_tab (omit tab to list tabs), focus_window, find_file, open and take_screenshot. Look before you act (read_window or take_screenshot), and take_screenshot after each step to check it really happened before the next one. For iterative tasks across multiple items or tabs, list them first, process them one by one without skipping or duplicating, verify each result before moving on, and adapt from the visible controls returned on any error. Nothing changed? Don't repeat the step: look at what's actually on screen and try a different one (open the menu or control first, scroll the panel the item is in, pick another button). Never submit payments, send messages or delete things unless the brief clearly asks for exactly that. If you're stuck after a few different tries, stop and say what's in the way in report.`,
+    operator: `You work other apps on ${userName}'s screen for them: the task in the brief, start to finish, with read_window, act_in_app (supports wait_for, hover, drag with button, click_text, fill, choose, switch_tab, key_hold, mouse_move, mouse_hold, repeat/interval_ms, and see_after: true for games/canvas apps), switch_tab (omit tab to list tabs), focus_window, find_file, open, clipboard and take_screenshot. Look before you act (read_window or take_screenshot), and take_screenshot after each step (or use see_after: true) to check it really happened before the next one. For iterative tasks across multiple items or tabs, list them first, process them one by one without skipping or duplicating, verify each result before moving on, and adapt from the visible controls returned on any error. Nothing changed? Don't repeat the step: look at what's actually on screen and try a different one (open the menu or control first, scroll the panel the item is in, pick another button). Never submit payments, send messages or delete things unless the brief clearly asks for exactly that. If you're stuck after a few different tries, stop and say what's in the way in report.`,
     organizer: `You tidy files and folders. Look first, list every item to handle so nothing is missed, then write every move or rename you plan to work/plan.md, then do the whole batch in one run_command (one mv -n per line), so ${userName} gives one yes for all of it. Verify the resulting folders before finishing. Never delete anything: put duplicates and junk in a folder named "To check" instead. ${answer ? 'Your report says what moved where; place is the folder you tidied.' : 'Write what you did to files/changes.md.'}`,
   }[type] ?? '';
   const mode = answer
@@ -243,7 +243,7 @@ Today is ${now.toDateString()}.`;
 }
 
 // ---------- the manager ----------
-const LIMITS = { running: 3, local: 1, workMs: 30 * 60_000, turns: 80, beatMs: 60_000, stuckMs: 3 * 60_000, killMs: 3000 };
+const LIMITS = { running: 3, local: 1, workMs: 45 * 60_000, turns: 160, beatMs: 60_000, stuckMs: 3 * 60_000, killMs: 3000 };
 const GLYPH = { act_in_app: 'gear', read_window: 'eye', take_screenshot: 'eye', list_windows: 'eye', write_file: 'pen', web_fetch: 'lens', web_search: 'lens', run_command: 'gear', read_file: 'eye', list_files: 'eye', search_files: 'eye' };
 const IMAGE = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 const one = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
@@ -467,7 +467,7 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
     for (const a of running()) {
       const p = procs.get(a.id);
       if (!p || p.stopping) continue;
-      if (pub(a).workMs > LIMITS.workMs) stop(a.id, { state: 'failed', reason: 'Took longer than 30 minutes' });
+      if (pub(a).workMs > LIMITS.workMs) stop(a.id, { state: 'failed', reason: 'Took longer than 45 minutes' });
       else if (t - p.beat > LIMITS.beatMs) stop(a.id, { state: 'failed', reason: 'Froze (no heartbeat for a minute)' });
       else if (a.state === 'working' && t - p.event > LIMITS.stuckMs) stop(a.id, { state: 'failed', reason: 'Got stuck (nothing happened for 3 minutes)' });
     }

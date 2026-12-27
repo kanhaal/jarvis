@@ -127,6 +127,27 @@ pub fn click(x: f64, y: f64) {
     ms(gap);
 }
 
+fn mouse_button_flags(btn: &str) -> (MOUSE_EVENT_FLAGS, MOUSE_EVENT_FLAGS) {
+    match btn {
+        "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+        _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+    }
+}
+
+fn mouse_move_rel(dx: i32, dy: i32) {
+    send(&[INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT { dx, dy, dwFlags: MOUSEEVENTF_MOVE, ..Default::default() },
+        },
+    }]);
+    let mut p = POINT::default();
+    if unsafe { GetCursorPos(&mut p) }.is_ok() {
+        B.lock().unwrap().last_cursor = Some((p.x, p.y));
+    }
+}
+
 pub fn click_btn(x: f64, y: f64, btn: &str) {
     let gap = if B.lock().unwrap().fast { 8 } else { 40 };
     match btn {
@@ -136,6 +157,14 @@ pub fn click_btn(x: f64, y: f64, btn: &str) {
             send(&[mouse_input(MOUSEEVENTF_RIGHTDOWN, 0)]);
             ms(gap);
             send(&[mouse_input(MOUSEEVENTF_RIGHTUP, 0)]);
+            ms(gap);
+        }
+        "middle" => {
+            move_to(x, y);
+            ms(gap);
+            send(&[mouse_input(MOUSEEVENTF_MIDDLEDOWN, 0)]);
+            ms(gap);
+            send(&[mouse_input(MOUSEEVENTF_MIDDLEUP, 0)]);
             ms(gap);
         }
         "double" => {
@@ -1243,24 +1272,45 @@ impl Ctx {
             }
             "key" => {
                 let key = s_str(s, "key").unwrap_or("");
+                let repeat = s.get("repeat").and_then(Value::as_u64).unwrap_or(1).clamp(1, 30);
+                let interval_ms = s.get("interval_ms").and_then(Value::as_u64).unwrap_or(30).clamp(10, 2000);
                 self.emit_step("key", None, None, key, None);
-                if !press_key(key) {
-                    return Err(format!("Step {n}: unknown key {key}"));
+                for k in 0..repeat {
+                    if k > 0 {
+                        if check_user_override() {
+                            return Err("Stopped because you moved the mouse.".into());
+                        }
+                        ms(interval_ms);
+                    }
+                    if !press_key(key) {
+                        return Err(format!("Step {n}: unknown key {key}"));
+                    }
                 }
                 self.invalidate_tree();
-                self.done.push(format!("pressed {key}"));
+                self.done.push(if repeat > 1 { format!("pressed {key} ({repeat}x)") } else { format!("pressed {key}") });
             }
             "click_at" => {
                 let (Some(x), Some(y)) = (s.get("x").and_then(Value::as_f64), s.get("y").and_then(Value::as_f64)) else {
                     return Err(format!("Step {n}: click_at needs x and y"));
                 };
                 let btn = s_str(s, "button").unwrap_or("left").to_lowercase();
+                let repeat = s.get("repeat").and_then(Value::as_u64).unwrap_or(1).clamp(1, 30);
+                let interval_ms = s.get("interval_ms").and_then(Value::as_u64).unwrap_or(30).clamp(10, 2000);
                 let global = s.get("global").and_then(Value::as_bool) == Some(true);
                 let (gx, gy) = if global { (x, y) } else { (self.w.r.x + x, self.w.r.y + y) };
                 self.emit_step("click_at", None, Some((gx, gy)), "", None);
-                click_btn(gx, gy, &btn);
+                for k in 0..repeat {
+                    if k > 0 {
+                        if check_user_override() {
+                            return Err("Stopped because you moved the mouse.".into());
+                        }
+                        ms(interval_ms);
+                    }
+                    click_btn(gx, gy, &btn);
+                }
                 self.invalidate_tree();
-                self.done.push(if btn == "left" { format!("clicked at {},{}", x as i64, y as i64) } else { format!("{btn}-clicked at {},{}", x as i64, y as i64) });
+                let base = if btn == "left" { format!("clicked at {},{}", x as i64, y as i64) } else { format!("{btn}-clicked at {},{}", x as i64, y as i64) };
+                self.done.push(if repeat > 1 { format!("{base} ({repeat}x)") } else { base });
                 self.clicked_spot = true;
             }
             "wait" => {
@@ -1395,6 +1445,8 @@ impl Ctx {
                 ) else {
                     return Err(format!("Step {n}: drag needs x, y, to_x, and to_y."));
                 };
+                let btn = s_str(s, "button").unwrap_or("left").to_lowercase();
+                let (down_flag, up_flag) = mouse_button_flags(&btn);
                 let global = s.get("global").and_then(Value::as_bool) == Some(true);
                 let (gx1, gy1) = if global { (x1, y1) } else { (self.w.r.x + x1, self.w.r.y + y1) };
                 let (gx2, gy2) = if global { (x2, y2) } else { (self.w.r.x + x2, self.w.r.y + y2) };
@@ -1409,23 +1461,170 @@ impl Ctx {
                 self.real()?;
                 move_to(gx1, gy1);
                 ms(15);
-                send(&[mouse_input(MOUSEEVENTF_LEFTDOWN, 0)]);
+                send(&[mouse_input(down_flag, 0)]);
                 ms(15);
                 let steps = 10u64;
                 let step_ms = (dur / steps).max(4);
                 for k in 1..=steps {
                     if check_user_override() {
-                        send(&[mouse_input(MOUSEEVENTF_LEFTUP, 0)]);
+                        send(&[mouse_input(up_flag, 0)]);
                         return Err("Stopped because you moved the mouse.".into());
                     }
                     let frac = k as f64 / steps as f64;
                     move_to(gx1 + (gx2 - gx1) * frac, gy1 + (gy2 - gy1) * frac);
                     ms(step_ms);
                 }
-                send(&[mouse_input(MOUSEEVENTF_LEFTUP, 0)]);
+                send(&[mouse_input(up_flag, 0)]);
                 ms(20);
                 self.invalidate_tree();
                 self.done.push(format!("dragged from {},{} to {},{}", gx1 as i64, gy1 as i64, gx2 as i64, gy2 as i64));
+            }
+            "key_hold" => {
+                let spec = if let Some(k) = s_str(s, "key").filter(|k| !k.trim().is_empty()) {
+                    k.trim().to_string()
+                } else if let Some(arr) = s.get("keys").and_then(Value::as_array) {
+                    arr.iter().filter_map(Value::as_str).map(str::trim).filter(|k| !k.is_empty()).collect::<Vec<_>>().join("+")
+                } else {
+                    String::new()
+                };
+                let Some(vks) = parse_hold_keys(&spec) else {
+                    return Err(format!("Step {n}: key_hold needs valid key or keys (max 6), got \"{spec}\"."));
+                };
+                let dur = s.get("duration_ms").and_then(Value::as_u64).unwrap_or(300).clamp(20, 5000);
+                self.emit_step("key_hold", None, None, &spec, None);
+                self.real()?;
+                let downs: Vec<INPUT> = vks
+                    .iter()
+                    .map(|&vk| {
+                        let ext = if is_extended(vk) { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
+                        key_input(vk, 0, ext)
+                    })
+                    .collect();
+                let ups: Vec<INPUT> = vks
+                    .iter()
+                    .rev()
+                    .map(|&vk| {
+                        let ext = if is_extended(vk) { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
+                        key_input(vk, 0, ext | KEYEVENTF_KEYUP)
+                    })
+                    .collect();
+                send(&downs);
+                let deadline = Instant::now() + Duration::from_millis(dur);
+                let mut overridden = false;
+                while Instant::now() < deadline {
+                    if check_user_override() {
+                        overridden = true;
+                        break;
+                    }
+                    let rem = deadline.saturating_duration_since(Instant::now());
+                    sleep(rem.min(Duration::from_millis(20)));
+                }
+                send(&ups);
+                if overridden {
+                    return Err("Stopped because you moved the mouse.".into());
+                }
+                self.invalidate_tree();
+                self.done.push(format!("held \"{spec}\" for {dur}ms"));
+            }
+            "mouse_move" => {
+                let dur = s.get("duration_ms").and_then(Value::as_u64).unwrap_or(0).clamp(0, 1000);
+                if s.get("dx").is_some() || s.get("dy").is_some() {
+                    let dx = s.get("dx").and_then(Value::as_f64).unwrap_or(0.0).clamp(-4000.0, 4000.0) as i32;
+                    let dy = s.get("dy").and_then(Value::as_f64).unwrap_or(0.0).clamp(-4000.0, 4000.0) as i32;
+                    if let Some(name) = front_hands_off() {
+                        return Err(format!("Blocked for safety: {name} is in front, and I never move the mouse in it."));
+                    }
+                    self.emit_step("mouse_move", None, None, "", None);
+                    self.real()?;
+                    if dur >= 40 {
+                        let steps = 8i32;
+                        let step_ms = (dur / steps as u64).max(4);
+                        let (mut prev_x, mut prev_y) = (0i32, 0i32);
+                        for k in 1..=steps {
+                            if check_user_override() {
+                                return Err("Stopped because you moved the mouse.".into());
+                            }
+                            let tx = (dx as i64 * k as i64 / steps as i64) as i32;
+                            let ty = (dy as i64 * k as i64 / steps as i64) as i32;
+                            mouse_move_rel(tx - prev_x, ty - prev_y);
+                            prev_x = tx;
+                            prev_y = ty;
+                            ms(step_ms);
+                        }
+                    } else {
+                        mouse_move_rel(dx, dy);
+                    }
+                    self.done.push(format!("moved mouse by {dx},{dy}"));
+                } else if let (Some(x), Some(y)) = (s.get("x").and_then(Value::as_f64), s.get("y").and_then(Value::as_f64)) {
+                    let global = s.get("global").and_then(Value::as_bool) == Some(true);
+                    let (gx, gy) = if global { (x, y) } else { (self.w.r.x + x, self.w.r.y + y) };
+                    if let Some(name) = window_at(gx, gy).and_then(|u| hands_off(&u.exe)) {
+                        return Err(format!("Blocked for safety: that spot is on {name}, and I never move the mouse in it."));
+                    }
+                    self.emit_step("mouse_move", None, Some((gx, gy)), "", None);
+                    self.real()?;
+                    let (tx, ty) = pt_to_px(gx, gy);
+                    let mut start = POINT::default();
+                    if dur >= 40 && unsafe { GetCursorPos(&mut start) }.is_ok() {
+                        let steps = 10u64;
+                        let step_ms = (dur / steps).max(4);
+                        for k in 1..=steps {
+                            if check_user_override() {
+                                return Err("Stopped because you moved the mouse.".into());
+                            }
+                            let frac = k as f64 / steps as f64;
+                            let cx = start.x + ((tx - start.x) as f64 * frac).round() as i32;
+                            let cy = start.y + ((ty - start.y) as f64 * frac).round() as i32;
+                            let _ = unsafe { SetCursorPos(cx, cy) };
+                            B.lock().unwrap().last_cursor = Some((cx, cy));
+                            ms(step_ms);
+                        }
+                    } else {
+                        move_to(gx, gy);
+                    }
+                    self.done.push(format!("moved mouse to {},{}", gx as i64, gy as i64));
+                } else {
+                    return Err(format!("Step {n}: mouse_move needs dx/dy or x/y."));
+                }
+            }
+            "mouse_hold" => {
+                let btn = s_str(s, "button").unwrap_or("left").to_lowercase();
+                let (down_flag, up_flag) = mouse_button_flags(&btn);
+                let dur = s.get("duration_ms").and_then(Value::as_u64).unwrap_or(300).clamp(20, 5000);
+                if let (Some(x), Some(y)) = (s.get("x").and_then(Value::as_f64), s.get("y").and_then(Value::as_f64)) {
+                    let global = s.get("global").and_then(Value::as_bool) == Some(true);
+                    let (gx, gy) = if global { (x, y) } else { (self.w.r.x + x, self.w.r.y + y) };
+                    if let Some(name) = window_at(gx, gy).and_then(|u| hands_off(&u.exe)) {
+                        return Err(format!("Blocked for safety: that spot is on {name}, and I never hold the mouse in it."));
+                    }
+                    self.emit_step("mouse_hold", None, Some((gx, gy)), &btn, None);
+                    self.real()?;
+                    move_to(gx, gy);
+                    ms(10);
+                } else {
+                    if let Some(name) = front_hands_off() {
+                        return Err(format!("Blocked for safety: {name} is in front, and I never hold the mouse in it."));
+                    }
+                    self.emit_step("mouse_hold", None, None, &btn, None);
+                    self.real()?;
+                }
+                send(&[mouse_input(down_flag, 0)]);
+                let deadline = Instant::now() + Duration::from_millis(dur);
+                let mut overridden = false;
+                while Instant::now() < deadline {
+                    if check_user_override() {
+                        overridden = true;
+                        break;
+                    }
+                    let rem = deadline.saturating_duration_since(Instant::now());
+                    sleep(rem.min(Duration::from_millis(20)));
+                }
+                send(&[mouse_input(up_flag, 0)]);
+                if overridden {
+                    return Err("Stopped because you moved the mouse.".into());
+                }
+                self.invalidate_tree();
+                self.done.push(format!("held {btn} mouse button for {dur}ms"));
             }
             "wait_for" => {
                 let q = s_str(s, "text").unwrap_or("").trim().to_string();
@@ -1698,10 +1897,18 @@ pub fn run_act(arg: &str) -> Value {
                     return c.stop_json(format!("Blocked for safety: that spot is on {name}, and I never drag in it."));
                 }
             }
+        } else if what == "mouse_move" || what == "mouse_hold" {
+            if let (Some(x), Some(y)) = (s.get("x").and_then(Value::as_f64), s.get("y").and_then(Value::as_f64)) {
+                let global = s.get("global").and_then(Value::as_bool) == Some(true);
+                let (gx, gy) = if global { (x, y) } else { (c.w.r.x + x, c.w.r.y + y) };
+                if let Some(name) = window_at(gx, gy).and_then(|u| hands_off(&u.exe)) {
+                    return c.stop_json(format!("Blocked for safety: that spot is on {name}, and I never click or move the mouse in it."));
+                }
+            }
         }
         // Raw keys and typing land in the front app: take the cursor and keyboard, and if another app is in front
         // stop instead of typing into it.
-        if ["key", "type", "click_at", "drag"].contains(&what) {
+        if ["key", "type", "click_at", "drag", "key_hold", "mouse_move", "mouse_hold"].contains(&what) {
             if !take_real() {
                 let msg = c.busy();
                 return c.stop_json(msg);
@@ -1727,7 +1934,7 @@ pub fn run_act(arg: &str) -> Value {
         return json!({ "ok": true, "done": c.done, "window": win_info(&c.w), "controls": now, "texts": texts });
     }
     // A click or key may have changed the page: hand back what's there now, so no read_window round trip is needed.
-    let changing = dos.iter().any(|d| ["click", "click_text", "press_button", "key", "click_at", "fill", "choose", "scroll", "set", "switch_tab", "drag", "hover"].contains(d));
+    let changing = dos.iter().any(|d| ["click", "click_text", "press_button", "key", "key_hold", "click_at", "mouse_hold", "fill", "choose", "scroll", "set", "switch_tab", "drag", "hover"].contains(d));
     if changing && !skip_read {
         // After a switch to a window the plan opened, show that one while it is still open.
         let w2 = c.switched.then(|| windows().into_iter().find(|x| x.id == c.w.id)).flatten().or_else(|| resolve(&c.target)).unwrap_or_else(|| c.w.clone());

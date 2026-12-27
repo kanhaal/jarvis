@@ -92,7 +92,21 @@ export function redactArgs(name, args = {}) {
   // text too, and reading them as a list crashed the request before the tool could say what was wrong.
   if (name === 'act_in_app') return { ...args, steps: Array.isArray(args.steps) ? args.steps.map((s) => (['type', 'set', 'fill'].includes(s?.do) ? { ...s, text: len(s.text) } : s)) : args.steps == null ? [] : `[${typeof args.steps}, ${len(typeof args.steps === 'string' ? args.steps : JSON.stringify(args.steps)).slice(1)}` };
   if (name === 'write_file') return { path: args.path, content: len(args.content) };
-  if (name === 'edit_file') return { path: args.path, old_text: len(args.old_text), new_text: len(args.new_text), ...(args.replace_all !== undefined ? { replace_all: args.replace_all } : {}) };
+  if (name === 'edit_file') {
+    const out = { path: args.path };
+    if (args.old_text !== undefined) out.old_text = len(args.old_text);
+    if (args.new_text !== undefined) out.new_text = len(args.new_text);
+    if (args.replace_all !== undefined) out.replace_all = args.replace_all;
+    if (Array.isArray(args.edits)) {
+      out.edits = args.edits.map((e) => ({
+        old_text: len(e?.old_text),
+        new_text: len(e?.new_text),
+        ...(e?.replace_all !== undefined ? { replace_all: e.replace_all } : {}),
+      }));
+    }
+    return out;
+  }
+  if (name === 'clipboard') return { action: args.action, ...(args.text !== undefined ? { text: len(args.text) } : {}) };
   // What goes to a connected app, a skill's steps and a job's brief can hold their words too.
   if (name === 'use_connection') return { ...args, args: len(args.args) };
   if (name === 'save_skill') return { ...args, steps: len(args.steps) };
@@ -1240,4 +1254,71 @@ export function checkFastPathAction(intent, home = process.env.HOME || process.e
     default:
       return verdict(BLOCK, 'Not allowed on speculative fast-path.');
   }
+}
+
+const isBroadDir = (abs, h) => abs === '/'
+  || abs === h
+  || path.dirname(abs) === '/'
+  || /^[a-z]:\/?$/i.test(abs)
+  || abs === path.join(h, 'Library')
+  || abs === path.join(h, 'Desktop')
+  || abs === path.join(h, 'Documents')
+  || abs === path.join(h, 'Downloads');
+
+const inOwnDir = (abs, h, own) => {
+  if (!own) return false;
+  const o = norm(own, h);
+  const ro = realOf(o);
+  const within = (a) => [o, ro].some((d) => a === d || a.startsWith(d + '/'));
+  return bothOf(abs).every(within);
+};
+
+/** file_ops safety gate: mkdir, move, copy, delete, stat. */
+export function checkFileOp({ action, path: p, dest = '', destExists = false } = {}, home, { own = null, readOnly = [] } = {}) {
+  const act = String(action ?? '').trim().toLowerCase();
+  if (!['mkdir', 'move', 'copy', 'delete', 'stat'].includes(act)) {
+    return verdict(BLOCK, `Unknown file action "${act}".`);
+  }
+  if (!String(p ?? '').trim()) return verdict(BLOCK, 'A file path is required.');
+  const h = slash(home);
+  if (act === 'stat') return checkRead(p, home);
+  if (act === 'mkdir') return checkWrite(p, home, { exists: false, own, readOnly });
+  if (act === 'copy') {
+    if (!String(dest ?? '').trim()) return verdict(BLOCK, 'Destination path is required for copy.');
+    const r = checkRead(p, home);
+    if (r.level === BLOCK) return r;
+    const w = checkWrite(dest, home, { exists: !!destExists, own, readOnly });
+    return { ...w, src: r.path, dest: w.path };
+  }
+  if (act === 'move') {
+    if (!String(dest ?? '').trim()) return verdict(BLOCK, 'Destination path is required for move.');
+    const absSrc = norm(p, h);
+    if (isBroadDir(absSrc, h)) return verdict(BLOCK, 'Moving a whole folder like your home, Desktop or Documents is blocked.');
+    if (inReadOnly(absSrc, home, readOnly)) return verdict(BLOCK, READ_ONLY_REASON);
+    const r = checkRead(p, home);
+    if (r.level === BLOCK) return r;
+    const w = checkWrite(dest, home, { exists: !!destExists, own, readOnly });
+    if (w.level === BLOCK) return w;
+    if (inOwnDir(absSrc, h, own) && inOwnDir(w.path, h, own)) {
+      return { ...verdict(SAFE), src: r.path, dest: w.path };
+    }
+    const reason = w.level === ASK ? w.reason : `Move ${rel(r.path, h) || r.path} to ${rel(w.path, h) || w.path}?`;
+    return { ...verdict(ASK, reason), src: r.path, dest: w.path };
+  }
+  // delete
+  const abs = norm(p, h);
+  if (isBroadDir(abs, h)) return verdict(BLOCK, 'Deleting a whole folder like your home, Desktop or Documents is blocked.');
+  const r = checkRead(p, home);
+  if (r.level === BLOCK) return r;
+  const w = checkWrite(p, home, { exists: true, own, readOnly });
+  if (w.level === BLOCK) return w;
+  if (inOwnDir(abs, h, own)) return { ...verdict(SAFE), path: w.path };
+  return { ...verdict(ASK, `Delete ${rel(w.path, h) || w.path}?`), path: w.path };
+}
+
+/** clipboard safety gate: only read and write are allowed. */
+export function checkClipboardAction({ action } = {}) {
+  const act = String(action ?? '').trim().toLowerCase();
+  if (act === 'read' || act === 'write') return verdict(SAFE);
+  return verdict(BLOCK, `Unknown clipboard action "${act}".`);
 }

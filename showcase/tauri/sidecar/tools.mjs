@@ -8,7 +8,7 @@ import path from 'node:path';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
 import { z } from 'zod';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
-import { ASK, BLOCK, SAFE, checkDrawAction, checkFetch, checkOpen, checkRead, checkWrite, classifyCommand, isRiskyClick, isYes, riskyKind } from './safety.mjs';
+import { ASK, BLOCK, SAFE, checkClipboardAction, checkDrawAction, checkFetch, checkFileOp, checkOpen, checkRead, checkWrite, classifyCommand, isRiskyClick, isYes, riskyKind } from './safety.mjs';
 import { CARDS, DrawArgs, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, faviconFor, pickTextMatch, quizNote, resolveTargets, wholeLines } from './draw.mjs';
 import { plain } from './intro.mjs';
 import { linuxSession, seesPointer } from './platform.mjs';
@@ -655,7 +655,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     ink.watch.unref?.();
   }
   // Steps that change what a window shows: the agent doing one is the screen changing under a drawing.
-  const CHANGING = new Set(['click', 'click_text', 'press_button', 'key', 'click_at', 'choose', 'switch_tab', 'drag']);
+  const CHANGING = new Set(['click', 'click_text', 'press_button', 'key', 'key_hold', 'click_at', 'mouse_move', 'mouse_hold', 'choose', 'switch_tab', 'drag']);
   const agentChangesScreen = () => { if (windowBound() && !ink.active) screenChanged('agent'); };
   const toClipboard = async (text) => {
     if (process.platform === 'win32' && winWorker) {
@@ -663,6 +663,23 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       if (r?.ok) return true;
     }
     return copyText(text, askShell);
+  };
+  const readClipboard = async () => {
+    if (process.platform === 'win32') {
+      if (winWorker) {
+        const r = await winWorker.call('get_clipboard', {}).catch(() => null);
+        if (r?.ok) return String(r.text ?? '');
+      }
+      const r = await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', 'Get-Clipboard -Raw']);
+      return r.err ? '' : String(r.stdout ?? '');
+    }
+    if (process.platform === 'darwin') {
+      const r = await run('pbpaste', []);
+      return r.err ? '' : String(r.stdout ?? '');
+    }
+    let r = await run('wl-paste', ['-n']);
+    if (r.err) r = await run('xclip', ['-o', '-selection', 'clipboard']);
+    return r.err ? '' : String(r.stdout ?? '');
   };
   // Words read off a window's pixels (ocr-find): text in canvases and images too, which accessibility never sees.
   // Exact boxes in screen points; [] when it isn't there (or the helper can't read it).
@@ -1038,22 +1055,28 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       },
       {
         name: 'act_in_app',
-        description: "Do things in another app for the user: click, switch tabs, hover, drag, wait for elements, fill in forms, pick from dropdowns and date pickers, scroll, press keys. Steps run in order; put a whole task in one call. {do:'click_text', text, button?:'left'|'right'|'double'} clicks a link, button or tab by its visible words (no read_window needed; ranks interactive controls first, with automatic OCR fallback). {do:'switch_tab', text?, index?} switches a browser or app tab by title, number, ordinal, or 'last'. {do:'hover', text?|id?|x?,y?} moves the mouse over an element to reveal menus or tooltips. {do:'drag', x, y, to_x, to_y} drags from screenshot pixels (x, y) to (to_x, to_y). {do:'wait_for', text, timeout?} waits until text appears (up to 15s, default 5s) instead of guessing fixed waits. {do:'fill', field, text} fills one text field: field is its label or placeholder as shown (or id), it replaces the text and checks it took; use one fill per field, never click a label and type. {do:'choose', field, option} picks an option in a dropdown, select menu, type-to-search box or picker: it opens it, types or scrolls through the list (hundreds of options, even lists that only load rows as they scroll) and picks; field is its label or id. Never scroll a dropdown list yourself. To go to a web address, use the open tool (instant), not the address bar. To search a site that has a search page (YouTube, Google, Amazon, Wikipedia…), open its search URL (e.g. https://www.youtube.com/results?search_query=…) instead of typing into its search box, unless the user asks you to use the box: then fill it (fill replaces any old search) and press return. Many identical buttons or fields (a Reply under every post): add near, words from that item (author or first words of the post), to click_text or fill and it uses the one belonging to that item, scrolling to it. {do:'scroll', direction:'down'|'up'|'left'|'right', amount, text or id} scrolls the page, or the list or panel under that text or control; needed only for content that loads as you scroll: {do:'scroll', direction:'down', to_end:true} keeps going until the feed stops loading more, in one step; then read_window lists everything that loaded. Things already on the page don't need scrolling: click_text, fill and draw find them anywhere on it and scroll there themselves. {do:'click', id, button?}; {do:'key', key} e.g. 'return', 'tab', 'escape'; {do:'type', text} only when the cursor is already in a text field; {do:'click_at', x, y, button?} pixels in your latest screenshot, last resort; {do:'wait', seconds}. Dates: fill the date field with the date as the page shows dates (e.g. 10/30/2026); if a calendar opens instead, choose the month and year, then click_text the day (its label often reads like 'Choose Friday, October 30th, 2026'). After the steps the result lists the window's controls and text as they are now (after scrolls too), with fresh ids and field values, so check them there instead of calling read_window again. Failures return visible controls for immediate recovery. Every item on a long page ('reply to each post'): scroll with to_end if it loads more, one read_window, then one act_in_app call doing every item with near. Never survey a page by scrolling and screenshotting, and never stop at the first screenful. Never submit payments, send messages or delete things unless the user clearly asked for exactly that; showing or pointing at a button is not a request to click it. Clicks on delete, pay, send or sign-out buttons always ask the user first, so when they asked you to click one, call act_in_app right away instead of asking in your reply; the app asks them. After a click that sends (Reply, Send, Post, Comment, Submit), take_screenshot to check it went through before saying so.",
+        description: "Do things in another app or game for the user: click, switch tabs, hover, drag, hold keys/mouse buttons, move the mouse, wait for elements, fill in forms, pick from dropdowns and date pickers, scroll, press keys. Steps run in order; put a whole task in one call (up to 80 steps). Pass see_after: true for games or canvas apps to receive a fresh screenshot right after acting. {do:'click_text', text, button?:'left'|'right'|'middle'|'double'} clicks a link, button or tab by its visible words (no read_window needed; ranks interactive controls first, with automatic OCR fallback). {do:'switch_tab', text?, index?} switches a browser or app tab by title, number, ordinal, or 'last'. {do:'hover', text?|id?|x?,y?} moves the mouse over an element to reveal menus or tooltips. {do:'drag', x, y, to_x, to_y, button?, duration_ms?} drags from screenshot pixels (x, y) to (to_x, to_y). {do:'key_hold', key|keys, duration_ms?} holds one or up to 6 keys simultaneously (e.g. 'shift+w+d') for 20-5000ms. {do:'mouse_move', x,y | dx,dy, duration_ms?} moves to screenshot pixels (x, y) or shifts relatively (dx, dy) for 3D/game cameras. {do:'mouse_hold', button?:'left'|'right'|'middle', x?,y?, duration_ms?} holds a mouse button for 20-5000ms. {do:'wait_for', text, timeout?} waits until text appears (up to 15s, default 5s) instead of guessing fixed waits. {do:'fill', field, text} fills one text field: field is its label or placeholder as shown (or id), it replaces the text and checks it took; use one fill per field, never click a label and type. {do:'choose', field, option} picks an option in a dropdown, select menu, type-to-search box or picker: it opens it, types or scrolls through the list (hundreds of options, even lists that only load rows as they scroll) and picks; field is its label or id. Never scroll a dropdown list yourself. To go to a web address, use the open tool (instant), not the address bar. To search a site that has a search page (YouTube, Google, Amazon, Wikipedia…), open its search URL (e.g. https://www.youtube.com/results?search_query=…) instead of typing into its search box, unless the user asks you to use the box: then fill it (fill replaces any old search) and press return. Many identical buttons or fields (a Reply under every post): add near, words from that item (author or first words of the post), to click_text or fill and it uses the one belonging to that item, scrolling to it. {do:'scroll', direction:'down'|'up'|'left'|'right', amount, text or id} scrolls the page, or the list or panel under that text or control; needed only for content that loads as you scroll: {do:'scroll', direction:'down', to_end:true} keeps going until the feed stops loading more, in one step; then read_window lists everything that loaded. Things already on the page don't need scrolling: click_text, fill and draw find them anywhere on it and scroll there themselves. {do:'click', id, button?}; {do:'key', key, repeat?, interval_ms?} e.g. 'return', 'tab', 'escape'; {do:'type', text} only when the cursor is already in a text field; {do:'click_at', x, y, button?, repeat?, interval_ms?} pixels in your latest screenshot, last resort; {do:'wait', seconds}. Dates: fill the date field with the date as the page shows dates (e.g. 10/30/2026); if a calendar opens instead, choose the month and year, then click_text the day (its label often reads like 'Choose Friday, October 30th, 2026'). After the steps the result lists the window's controls and text as they are now (after scrolls too), with fresh ids and field values, so check them there instead of calling read_window again. Failures return visible controls for immediate recovery. Every item on a long page ('reply to each post'): scroll with to_end if it loads more, one read_window, then one act_in_app call doing every item with near. Never survey a page by scrolling and screenshotting, and never stop at the first screenful. Never submit payments, send messages or delete things unless the user clearly asked for exactly that; showing or pointing at a button is not a request to click it. Clicks on delete, pay, send or sign-out buttons always ask the user first, so when they asked you to click one, call act_in_app right away instead of asking in your reply; the app asks them. After a click that sends (Reply, Send, Post, Comment, Submit), take_screenshot to check it went through before saying so.",
         parameters: z.object({
           target: z.string().optional(),
+          see_after: z.boolean().optional(),
           steps: z.array(z.object({
             // read_window and take_screenshot aren't steps (the result already shows the window), but models put them
             // in anyway; they're dropped instead of failing the whole call.
-            do: z.enum(['click_text', 'switch_tab', 'fill', 'choose', 'scroll', 'set', 'focus', 'click', 'type', 'key', 'click_at', 'hover', 'drag', 'wait_for', 'wait', 'read_window', 'take_screenshot', 'screenshot']),
-            id: z.number().int().optional(), index: z.number().int().optional(), button: z.enum(['left', 'right', 'double']).optional(),
+            do: z.enum(['click_text', 'switch_tab', 'fill', 'choose', 'scroll', 'set', 'focus', 'click', 'type', 'key', 'key_hold', 'click_at', 'mouse_move', 'mouse_hold', 'hover', 'drag', 'wait_for', 'wait', 'read_window', 'take_screenshot', 'screenshot']),
+            id: z.number().int().optional(), index: z.number().int().optional(), button: z.enum(['left', 'right', 'middle', 'double']).optional(),
             field: z.string().optional(), text: z.string().optional(), option: z.string().optional(), near: z.string().optional(),
-            key: z.string().optional(), direction: z.enum(['down', 'up', 'left', 'right']).optional(), amount: z.number().int().optional(), to_end: z.boolean().optional(),
+            key: z.string().optional(), keys: z.array(z.string()).max(6).optional(),
+            direction: z.enum(['down', 'up', 'left', 'right']).optional(), amount: z.number().int().optional(), to_end: z.boolean().optional(),
             x: z.number().optional(), y: z.number().optional(), to_x: z.number().optional(), to_y: z.number().optional(),
+            dx: z.number().optional(), dy: z.number().optional(),
+            duration_ms: z.number().int().min(10).max(5000).optional(),
+            repeat: z.number().int().min(1).max(30).optional(),
+            interval_ms: z.number().int().min(10).max(2000).optional(),
             seconds: z.number().optional(), timeout: z.number().optional(),
-          })).min(1).max(40),
+          })).min(1).max(80),
         }),
         executionMode: 'sequential',
-        execute: async ({ target = 'front', steps: given }, ctx) => {
+        execute: async ({ target = 'front', see_after = false, steps: given }, ctx) => {
           const asked = String(target || 'front');
           const steps = given.filter((s) => !['read_window', 'take_screenshot', 'screenshot'].includes(s.do));
           // Only reading steps (models sometimes send read_window here): read the window instead of failing the call.
@@ -1085,7 +1108,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
               const [x, y] = await shotPoint(s.x, s.y);
               const [to_x, to_y] = await shotPoint(s.to_x, s.to_y);
               mapped.push({ ...s, x, y, to_x, to_y, global: true });
-            } else if (s.do === 'hover' && s.x != null && s.y != null) {
+            } else if ((s.do === 'hover' || s.do === 'mouse_move' || s.do === 'mouse_hold') && s.x != null && s.y != null) {
               const [x, y] = await shotPoint(s.x, s.y);
               mapped.push({ ...s, x, y, global: true });
             } else if (live && i < upTo && s.id != null) { const c = live(s.id); mapped.push({ ...s, id: c.id, label: c.label }); }
@@ -1118,8 +1141,8 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
             }
             delete s.label;
           }
-          const pureNav = mapped.every((s) => ['scroll', 'key', 'switch_tab', 'wait'].includes(s.do));
-          const canSkipRead = fastActions() && (pureNav || (liveVision() && mapped.every((s) => ['click_at', 'scroll', 'key', 'type', 'switch_tab', 'wait'].includes(s.do))));
+          const pureNav = mapped.every((s) => ['scroll', 'key', 'key_hold', 'mouse_move', 'mouse_hold', 'switch_tab', 'wait'].includes(s.do));
+          const canSkipRead = !!see_after || (fastActions() && (pureNav || (liveVision() && mapped.every((s) => ['click_at', 'scroll', 'key', 'key_hold', 'mouse_move', 'mouse_hold', 'type', 'switch_tab', 'wait'].includes(s.do)))));
           const plan = { steps: mapped, ...(fastActions() ? { fast: true } : {}), ...(canSkipRead ? { skip_read: true } : {}), ...(rememberAllow ? { keep_front: true } : {}), ...(t === 'front' ? {} : t.startsWith('window:') ? { window: +t.slice(7) } : { app: t }) };
           const act = () => runAct(plan, ctx);
           let res;
@@ -1129,7 +1152,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
             catch (err) {
               if (err?.partial) throw err; // steps of it already ran: running it again would repeat them
               // The app isn't open yet: open it (the same check as the open tool) and go on, instead of a round trip.
-              if (plan.app && /No matching window/.test(String(err?.message ?? err)) && await launchApp(plan.app, hands, winWorker)) { res = await act(); return finish(res); }
+              if (plan.app && /No matching window/.test(String(err?.message ?? err)) && await launchApp(plan.app, hands, winWorker)) { res = await act(); return withSeeAfter(res); }
               // The window read earlier closed (a date picker or popup): use the app's front window instead.
               if (!plan.window || !/No matching window/.test(String(err?.message ?? err))) throw err;
               delete plan.window;
@@ -1142,7 +1165,15 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
             if (mapped.some((s) => CHANGING.has(s.do))) { try { onScreenAction(); } catch {} }
           }
           if (res?.userOverride) return 'Stopped because you moved the mouse.';
-          return finish(res);
+          return withSeeAfter(res);
+          async function withSeeAfter(r) {
+            const text = finish(r);
+            if (!see_after) return text;
+            const shot = await screenshot({ target: r.window?.id != null ? `window:${r.window.id}` : asked }, ctx).catch(() => null);
+            if (!shot?.content?.length) return text;
+            const caption = [text, shot.content[0]?.text ?? ''].filter(Boolean).join('\n');
+            return { content: [{ type: 'text', text: caption }, ...shot.content.slice(1)] };
+          }
           function finish(res) {
             // Typing the helper couldn't read back (a field with no value to check, hands/main.swift TYPED_UNCONFIRMED):
             // it may not have landed, so the model looks before saying anything was sent.
@@ -1261,11 +1292,45 @@ A drawing stays until the user clears it or the window changes; your next drawin
       },
     },
     {
-      name: 'list_files', description: 'List the files and folders in a directory.',
-      parameters: z.object({ dir: z.string() }),
-      execute: async ({ dir }) => {
-        const ents = await fs.readdir(allowed(checkRead(at(dir), HOME)), { withFileTypes: true });
-        return ents.slice(0, 300).map((e) => (e.isDirectory() ? e.name + '/' : e.name)).join('\n') + (ents.length > 300 ? `\n…and ${ents.length - 300} more` : '');
+      name: 'list_files', description: 'List the files and folders in a directory. Pass recursive: true and optional max_depth (1..6) to inspect a project tree (skips .git, node_modules, target, dist, build, __pycache__, .venv).',
+      parameters: z.object({
+        dir: z.string(),
+        recursive: z.boolean().optional(),
+        max_depth: z.number().int().min(1).max(6).optional(),
+      }),
+      execute: async ({ dir, recursive = false, max_depth = 3 }) => {
+        if (!recursive) {
+          const ents = await fs.readdir(allowed(checkRead(at(dir), HOME)), { withFileTypes: true });
+          return ents.slice(0, 300).map((e) => (e.isDirectory() ? e.name + '/' : e.name)).join('\n') + (ents.length > 300 ? `\n…and ${ents.length - 300} more` : '');
+        }
+        const root = allowed(checkRead(at(dir), HOME, { recursive: true }));
+        const skip = new Set(['.git', 'node_modules', 'target', 'dist', '.next', 'build', '__pycache__', '.venv']);
+        const depthCap = Math.min(6, Math.max(1, max_depth ?? 3));
+        const out = [];
+        let capped = false;
+        const walk = async (cur, depth) => {
+          if (capped || depth > depthCap) return;
+          let ents;
+          try { ents = await fs.readdir(cur, { withFileTypes: true }); } catch { return; }
+          ents.sort((a, b) => a.name.localeCompare(b.name));
+          for (const e of ents) {
+            if (out.length >= 400) { capped = true; return; }
+            const full = path.join(cur, e.name);
+            if (e.isDirectory()) {
+              if (skip.has(e.name)) continue;
+              if (checkRead(full, HOME).level === BLOCK) continue;
+              const rel = path.relative(root, full).split(path.sep).join('/') + '/';
+              out.push(rel);
+              if (depth < depthCap) await walk(full, depth + 1);
+            } else {
+              if (checkRead(full, HOME).level === BLOCK) continue;
+              out.push(path.relative(root, full).split(path.sep).join('/'));
+            }
+          }
+        };
+        await walk(root, 1);
+        out.sort();
+        return out.join('\n') + (capped ? '\n…(capped at 400 entries)' : '');
       },
     },
     {
@@ -1330,51 +1395,152 @@ A drawing stays until the user clears it or the window changes; your next drawin
       },
     },
     {
-      name: 'edit_file', description: 'Edit an existing text file by replacing an exact snippet (old_text) with new_text. Set replace_all: true to replace every occurrence. Prefer this over write_file for targeted changes so unrelated content stays untouched.',
+      name: 'edit_file', description: 'Edit an existing text file by replacing an exact snippet (old_text) with new_text, or pass edits: [{old_text, new_text, replace_all?}] to apply multiple atomic replacements in one write. Set replace_all: true to replace every occurrence. Prefer this over write_file for targeted changes so unrelated content stays untouched.',
       parameters: z.object({
         path: z.string(),
-        old_text: z.string().min(1),
-        new_text: z.string(),
+        old_text: z.string().min(1).optional(),
+        new_text: z.string().optional(),
         replace_all: z.boolean().optional(),
+        edits: z.array(z.object({
+          old_text: z.string().min(1),
+          new_text: z.string(),
+          replace_all: z.boolean().optional(),
+        })).min(1).max(30).optional(),
       }),
       executionMode: 'sequential',
-      execute: async ({ path: p, old_text, new_text, replace_all = false }, ctx) => {
+      execute: async ({ path: p, old_text, new_text, replace_all = false, edits }, ctx) => {
         if (!allowActions()) throw new Error(actionsOff);
+        const ops = Array.isArray(edits) && edits.length
+          ? edits
+          : (old_text != null && new_text !== undefined ? [{ old_text, new_text, replace_all }] : null);
+        if (!ops) throw new Error('edit_file needs either old_text + new_text or a non-empty edits array.');
         p = at(p);
         const readable = allowed(checkRead(p, HOME));
         const v = checkWrite(p, HOME, { exists: true, own, readOnly: readOnly() });
         const f = allowed(v);
         if (v.level === ASK && !(await confirm(v.reason, ctx))) throw new Error(`${userName} said no, so I didn't edit ${p}.`);
         const raw = await fs.readFile(readable, 'utf8');
-        let needle = old_text;
-        let repl = new_text;
-        let count = raw.split(needle).length - 1;
-        if (count === 0 && raw.includes('\r\n') && !old_text.includes('\r\n')) {
-          needle = old_text.replace(/\n/g, '\r\n');
-          repl = new_text.replace(/\r\n/g, '\n').replace(/\n/g, '\r\n');
-          count = raw.split(needle).length - 1;
+        let updated = raw;
+        let total = 0;
+        for (const [idx, op] of ops.entries()) {
+          const all = !!op.replace_all;
+          let needle = op.old_text;
+          let repl = op.new_text;
+          let count = updated.split(needle).length - 1;
+          if (count === 0 && updated.includes('\r\n') && !needle.includes('\r\n')) {
+            needle = needle.replace(/\n/g, '\r\n');
+            repl = repl.replace(/\r\n/g, '\n').replace(/\n/g, '\r\n');
+            count = updated.split(needle).length - 1;
+          }
+          const tag = ops.length > 1 ? ` (edit ${idx + 1})` : '';
+          if (count === 0) throw new Error(`old_text${tag} was not found in ${f}. Read the file with read_file to copy the exact text.`);
+          if (count > 1 && !all) throw new Error(`old_text${tag} matched ${count} times in ${f}. Include more surrounding context to make it unique, or set replace_all: true.`);
+          updated = all ? updated.split(needle).join(repl) : updated.replace(needle, () => repl);
+          total += all ? count : 1;
         }
-        if (count === 0) throw new Error(`old_text was not found in ${f}. Read the file with read_file to copy the exact text.`);
-        if (count > 1 && !replace_all) throw new Error(`old_text matched ${count} times in ${f}. Include more surrounding context to make it unique, or set replace_all: true.`);
-        const updated = replace_all ? raw.split(needle).join(repl) : raw.replace(needle, () => repl);
         await fs.writeFile(f, updated);
         const delta = updated.length - raw.length;
-        return `Edited ${f}: replaced ${replace_all ? count : 1} occurrence${(replace_all ? count : 1) === 1 ? '' : 's'} (${delta >= 0 ? '+' : ''}${delta} chars).`;
+        return `Edited ${f}: replaced ${total} occurrence${total === 1 ? '' : 's'} (${delta >= 0 ? '+' : ''}${delta} chars).`;
       },
     },
     {
-      name: 'run_command', description: `Run a shell command in ${where} (in the user's second brain instead, when one is set) and return its output. Use it for what the other tools can't do (counting, sorting, wc, mdfind, git, moving or copying); to open a file, folder, app or link use the open tool, which needs no yes. Prefer write_file for creating or editing files (several files: one write_file call each, in the same turn); never edit with sed -i or tee, and never make files in a shell loop (for/while), which always needs a yes. A > redirect into a new file is fine; overwriting an existing file, and commands that change things, make the user confirm first, which is slow.`,
-      parameters: z.object({ command: z.string() }), executionMode: 'sequential', timeoutMs: 190_000, // up to 2 min to answer, then the 60 s run
-      execute: async ({ command }, ctx) => {
+      name: 'file_ops',
+      description: 'Cross-platform file operations: mkdir, move, copy, delete, or stat (type, size, mtime). For copy/move, pass dest; pass recursive: true when copying or deleting non-empty directories.',
+      parameters: z.object({
+        action: z.enum(['mkdir', 'move', 'copy', 'delete', 'stat']),
+        path: z.string(),
+        dest: z.string().optional(),
+        recursive: z.boolean().optional(),
+      }),
+      executionMode: 'sequential',
+      execute: async ({ action, path: rawPath, dest = '', recursive = false }, ctx) => {
+        if (action !== 'stat' && !allowActions()) throw new Error(actionsOff);
+        const p = at(rawPath);
+        const d = dest ? at(dest) : '';
+        const destExists = d ? await fs.stat(expand(d)).then(() => true, () => false) : false;
+        const v = checkFileOp({ action, path: p, dest: d, destExists }, HOME, { own, readOnly: readOnly() });
+        if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
+        if (v.level === ASK && !(await confirm(v.reason, ctx))) {
+          throw new Error(`${userName} said no, so I didn't ${action} ${rawPath}.`);
+        }
+        if (action === 'stat') {
+          const st = await fs.stat(v.path);
+          const kind = st.isDirectory() ? 'directory' : st.isFile() ? 'file' : 'other';
+          return `${v.path}: ${kind}, ${st.size} bytes, modified ${st.mtime.toISOString()}`;
+        }
+        if (action === 'mkdir') {
+          await fs.mkdir(v.path, { recursive: true });
+          return `Created directory ${v.path}.`;
+        }
+        if (action === 'copy') {
+          await fs.mkdir(path.dirname(v.dest), { recursive: true });
+          await fs.cp(v.src, v.dest, { recursive: !!recursive, force: true });
+          return `Copied ${v.src} to ${v.dest}.`;
+        }
+        if (action === 'move') {
+          await fs.mkdir(path.dirname(v.dest), { recursive: true });
+          try {
+            await fs.rename(v.src, v.dest);
+          } catch (e) {
+            if (e?.code !== 'EXDEV') throw e;
+            await fs.cp(v.src, v.dest, { recursive: true, force: true });
+            await fs.rm(v.src, { recursive: true });
+          }
+          return `Moved ${v.src} to ${v.dest}.`;
+        }
+        const st = await fs.stat(v.path);
+        if (st.isDirectory() && !recursive) {
+          throw new Error(`${v.path} is a directory. Pass recursive: true to delete it.`);
+        }
+        await fs.rm(v.path, { recursive: !!recursive });
+        return `Deleted ${v.path}.`;
+      },
+    },
+    {
+      name: 'clipboard',
+      description: 'Read ("read") or write ("write" with text) the system clipboard. Useful for pasting long messages, code snippets, or copying text between apps.',
+      parameters: z.object({
+        action: z.enum(['read', 'write']),
+        text: z.string().optional(),
+      }),
+      executionMode: 'sequential',
+      execute: async ({ action, text = '' }) => {
         if (!allowActions()) throw new Error(actionsOff);
-        const cwd = fileDir() || workdir;
+        allowed(checkClipboardAction({ action }));
+        if (action === 'read') {
+          const val = await readClipboard();
+          return val ? clip(val, 30_000) : '(clipboard is empty)';
+        }
+        const s = String(text ?? '');
+        const ok = await toClipboard(s);
+        if (!ok) throw new Error("Couldn't write to the clipboard.");
+        return `Copied ${s.length} characters to the clipboard.`;
+      },
+    },
+    {
+      name: 'run_command', description: `Run a shell command in ${where} (in the user's second brain instead, when one is set, or in optional cwd) and return its output. Pass optional timeout_sec (5..300, default 60) for longer builds/tests. Use it for what the other tools can't do (counting, sorting, wc, mdfind, git, builds, tests); to open a file, folder, app or link use the open tool, which needs no yes. Prefer write_file/edit_file for creating or editing files (never edit with sed -i or tee, and never make files in a shell loop for/while).`,
+      parameters: z.object({
+        command: z.string(),
+        cwd: z.string().optional(),
+        timeout_sec: z.number().int().min(5).max(300).optional(),
+      }),
+      executionMode: 'sequential',
+      timeoutMs: 360_000,
+      execute: async ({ command, cwd: rawCwd, timeout_sec = 60 }, ctx) => {
+        if (!allowActions()) throw new Error(actionsOff);
+        let cwd = fileDir() || workdir;
+        if (rawCwd) {
+          cwd = allowed(checkRead(at(rawCwd), HOME));
+          const st = await fs.stat(cwd).catch(() => null);
+          if (!st || !st.isDirectory()) throw new Error(`cwd is not an existing directory: ${rawCwd}`);
+        }
         const v = classifyCommand(command, HOME, { exists: existsSync, cwd, own, readOnly: readOnly() });
         if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason} Don't try to get around this; tell ${userName} what you wanted to do instead.`);
         if (v.level === ASK && !(await confirm(`Run \`${command.length > 70 ? command.slice(0, 67) + '…' : command}\`?${v.reason ? ' ' + v.reason : ''}`, ctx))) {
           throw new Error(`${userName} said no, so the command didn't run.`);
         }
         const [sh, shArgs, shOpts] = shellFor(command);
-        const r = await run(sh, shArgs, { ...shOpts, cwd, env: { ...process.env, ...GIT_SAFE } });
+        const r = await run(sh, shArgs, { ...shOpts, cwd, timeout: Math.min(300, Math.max(5, timeout_sec ?? 60)) * 1000, env: { ...process.env, ...GIT_SAFE } });
         const out = clip((r.stdout + (r.stderr ? `\n[stderr]\n${r.stderr}` : '')).trim() || '(no output)', 12_000);
         if (r.err && r.err.code !== 0) throw new Error(`Exit ${r.err.code ?? r.err.signal}\n${out}`);
         return out;
@@ -1541,7 +1707,7 @@ A drawing stays until the user clears it or the window changes; your next drawin
       name: 'plan_steps',
       description: 'Shows the user a checklist of the parts of a request with 3 or more separate parts (do x, then y, then z). First call: steps, a few words each, in order, in the same turn as your first action. After that, in the same turn as the tool calls that do a part, call it with now: [that part\'s number(s), from 1]; it ticks off by itself when those calls succeed. A part you skip or can\'t do: skipped: [{step, why}], why in a few plain words, in the same turn as your next tool call. Never call it in a turn on its own, and never for one- or two-part requests.',
       parameters: z.object({
-        steps: z.array(z.string()).min(2).max(15).optional(),
+        steps: z.array(z.string()).min(2).max(25).optional(),
         now: z.array(z.number().int()).optional(),
         skipped: z.array(z.object({ step: z.number().int(), why: z.string() })).optional(),
       }),

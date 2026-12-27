@@ -39,9 +39,14 @@ assert.ok(!jobKinds('what is an agent?').includes('agents'));
 
 // Tools that mean a job is under way
 assert.equal(kindOfTool('run_command'), 'code');
+assert.equal(kindOfTool('file_ops'), 'code');
 assert.equal(kindOfTool('act_in_app'), 'computer');
+assert.equal(kindOfTool('clipboard'), 'computer');
 assert.equal(kindOfTool('web_search'), 'web');
 assert.equal(kindOfTool('remember_commitment'), null);
+assert.deepEqual(kinds('play this puzzle game for me'), ['computer']);
+assert.deepEqual(kinds('open WhatsApp'), ['computer']);
+assert.deepEqual(kinds('launch Steam'), ['computer']);
 
 // 'provider:model' specs (model ids may hold colons)
 assert.deepEqual(parseSpec('anthropic:claude-opus-5-5'), { provider: 'anthropic', model: 'claude-opus-5-5', spec: 'anthropic:claude-opus-5-5' });

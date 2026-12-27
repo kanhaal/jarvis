@@ -610,6 +610,42 @@ pub fn parse_combo(combo: &str) -> Option<(u8, u16)> {
     key.map(|k| (mods, k))
 }
 
+/// Parses one or more keys to hold simultaneously (e.g. "w", "shift", "shift+w+d", "up,right").
+/// Deduplicates while preserving order, caps at 6 keys, and rejects unknown tokens.
+pub fn parse_hold_keys(spec: &str) -> Option<Vec<u16>> {
+    let mut out: Vec<u16> = Vec::new();
+    for raw in spec.split(|c| c == '+' || c == ',') {
+        let tok = raw.trim().to_lowercase();
+        if tok.is_empty() {
+            continue;
+        }
+        let expanded = key_alias(&tok).unwrap_or(tok.as_str());
+        for part in expanded.split('+') {
+            let p = part.trim();
+            if p.is_empty() {
+                continue;
+            }
+            let code = match p {
+                "shift" | "lshift" => 0x10,
+                "rshift" => 0xA1,
+                "ctrl" | "control" | "lctrl" | "cmd" | "command" => 0x11,
+                "rctrl" => 0xA3,
+                "alt" | "opt" | "option" | "lalt" => 0x12,
+                "ralt" => 0xA5,
+                "win" | "windows" | "meta" | "super" => 0x5B,
+                other => vk(other)?,
+            };
+            if !out.contains(&code) {
+                out.push(code);
+            }
+        }
+    }
+    if out.is_empty() || out.len() > 6 {
+        return None;
+    }
+    Some(out)
+}
+
 // ---------- precise places: a guess fitted to the pixels ----------
 
 /// Grows `m` by `r` pixels (square), so nearby ink counts as one piece: a word's letters, an icon's strokes.
@@ -1042,6 +1078,24 @@ pub fn self_test() -> Vec<(&'static str, bool)> {
                 && !plan_needs_controls(&h_xy)
                 && !plan_needs_controls(&drag)
                 && !plan_needs_controls(&wf)
+        }),
+        ("parse_hold_keys parses single, modifier, combo, and comma-separated keys and rejects invalid input", {
+            parse_hold_keys("w") == Some(vec![b'W' as u16])
+                && parse_hold_keys("shift") == Some(vec![0x10])
+                && parse_hold_keys("shift+w+d") == Some(vec![0x10, b'W' as u16, b'D' as u16])
+                && parse_hold_keys("up,right") == Some(vec![0x26, 0x27])
+                && parse_hold_keys("w+w+d") == Some(vec![b'W' as u16, b'D' as u16])
+                && parse_hold_keys("banana").is_none()
+                && parse_hold_keys("").is_none()
+                && parse_hold_keys("a+b+c+d+e+f+g").is_none()
+        }),
+        ("plan_needs_controls returns false for key_hold, mouse_move, and mouse_hold", {
+            let s = vec![
+                serde_json::json!({"do":"key_hold","key":"w","duration_ms":300}),
+                serde_json::json!({"do":"mouse_move","dx":50,"dy":-10}),
+                serde_json::json!({"do":"mouse_hold","button":"left","duration_ms":200}),
+            ];
+            !plan_needs_controls(&s)
         }),
     ]
 }

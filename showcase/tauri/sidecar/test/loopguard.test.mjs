@@ -395,4 +395,25 @@ assert.equal(LOOP_LIMIT, 3);
   assert.equal(await go([{ do: 'click_text', text: 'stall-blocked' }]), 'stuck', '3 failures without progress trigger STUCK_MESSAGE');
 }
 
+// Games/canvas (see_after: true): changing image frames count as progress (never false-trip LOOP_LIMIT),
+// while 3 identical image frames still trip LOOP_MESSAGE.
+{
+  let frame = 0;
+  let freeze = false;
+  const [act] = guardTools([{
+    name: 'act_in_app',
+    execute: async () => {
+      if (!freeze) frame++;
+      return { content: [{ type: 'text', text: 'In Game: held "w" for 300ms.' }, { type: 'image', data: `FRAME_${frame}` }] };
+    },
+  }], { request: () => 1, goals: true });
+  const call = () => act.execute({ target: 'Game', see_after: true, steps: [{ do: 'key_hold', key: 'w', duration_ms: 300 }] }, {});
+  for (let i = 0; i < 5; i++) await call();
+  freeze = true;
+  // Call 5 already emitted FRAME_5 (same=1); two more identical calls hit LOOP_LIMIT (same=2, same=3), then the next is refused.
+  await call();
+  await call();
+  await assert.rejects(call(), /nothing changed after 3 tries/);
+}
+
 console.log('loop guard tests: passed');

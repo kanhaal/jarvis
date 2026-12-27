@@ -21,8 +21,9 @@ export const JOB_PATTERNS = {
   computer: [
     /\b(click|double.?click|right.?click|scroll|drag)\b/i,
     /\b(type|enter|paste|fill)\b[^.?!]{0,30}\b(into|in the|on the|in this|on this)\b/i,
-    /\b(open|launch|switch to|quit|close)\s+(?:the\s+|my\s+)?[\w .]{0,25}\b(app|application|window|tab|browser|finder|safari|chrome|firefox|excel|word|powerpoint|photoshop|figma|slack|mail|messages|notes|xcode|terminal|spotify|zoom|obsidian|notion|calendar|system settings|preferences)\b/i,
+    /\b(open|launch|switch to|quit|close)\s+(?:the\s+|my\s+)?[\w .]{0,25}\b(app|application|window|tab|browser|finder|safari|chrome|firefox|excel|word|powerpoint|photoshop|figma|slack|mail|messages|notes|xcode|terminal|spotify|zoom|obsidian|notion|calendar|system settings|preferences|discord|whatsapp|telegram|teams|steam|minecraft|roblox|blender|capcut|obs)\b/i,
     /\b(on|in|at) my (screen|desktop|mac|computer)\b|\bscreenshot\b|\blook at (this|my|the) (window|screen|page|tab)\b|\b(control|use|take over) my (mac|computer|screen)\b/i,
+    /\bplay\s+(?:a\s+|this\s+|the\s+)?(?:[\w-]+\s+){0,2}game\b/i,
   ],
   code: [
     /\b(write|create|make|build|edit|fix|debug|refactor|rewrite|implement|add|change|update)\b[^.?!]{0,50}\b(code|script|function|program|app|website|web ?page|file|bug|class|component|tests?|endpoint|api|feature|repo|module|query|css|html|sql|regex|config)\b/i,
@@ -55,8 +56,8 @@ export function jobKinds(text, { agentCheck = wantsAgent } = {}) {
 
 // The tools that mean a job of that kind is under way (so a follow-up shortly after stays on the same model).
 const TOOL_KIND = {
-  act_in_app: 'computer', read_window: 'computer', list_windows: 'computer', take_screenshot: 'computer', switch_tab: 'computer', focus_window: 'computer',
-  write_file: 'code', edit_file: 'code', run_command: 'code',
+  act_in_app: 'computer', read_window: 'computer', list_windows: 'computer', take_screenshot: 'computer', switch_tab: 'computer', focus_window: 'computer', clipboard: 'computer',
+  write_file: 'code', edit_file: 'code', file_ops: 'code', run_command: 'code',
   send_agent: 'agents', draw: 'draw', web_search: 'web', web_fetch: 'web',
 };
 export const kindOfTool = (name) => TOOL_KIND[name] ?? null;
