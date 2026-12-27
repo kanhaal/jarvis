@@ -21,7 +21,8 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_MENU};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumChildWindows, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, SW_RESTORE, WS_EX_TOOLWINDOW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+    WS_EX_TOOLWINDOW,
 };
 
 pub fn hwnd(id: i64) -> HWND {
@@ -452,4 +453,115 @@ pub fn window_at(x: f64, y: f64) -> Option<Win> {
 
 pub fn front_title() -> String {
     text_of(front_hwnd())
+}
+
+/// Applies focus, maximize, minimize, or restore directly in Rust without spawning PowerShell.
+pub fn window_action(w: &Win, action: &str) -> bool {
+    let h = hwnd(w.id);
+    match action {
+        "focus" => bring_to_front(w),
+        "maximize" => {
+            unsafe {
+                let _ = ShowWindow(h, SW_MAXIMIZE);
+            }
+            force_front(h);
+            true
+        }
+        "minimize" => {
+            unsafe {
+                let _ = ShowWindow(h, SW_MINIMIZE);
+            }
+            true
+        }
+        "restore" => {
+            unsafe {
+                let _ = ShowWindow(h, SW_RESTORE);
+            }
+            force_front(h);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// O(1) foreground window summary (app, exe, title) with no EnumWindows, DWM, or DPI calls.
+pub fn front_summary() -> Option<(String, String, String)> {
+    let h = front_hwnd();
+    if h.0.is_null() {
+        return None;
+    }
+    let mut pid = pid_of(h);
+    if class_of(h) == "ApplicationFrameWindow" {
+        pid = real_pid(h, pid);
+    }
+    let (mut app, exe) = proc_names(pid);
+    if is_jarvis(pid, &exe) {
+        return None;
+    }
+    let title = text_of(h);
+    if exe.eq_ignore_ascii_case("ApplicationFrameHost") && !title.is_empty() {
+        app = title.clone();
+    }
+    Some((app, exe, title))
+}
+
+#[repr(C)]
+struct SystemPowerStatus {
+    ac_line_status: u8,
+    battery_flag: u8,
+    battery_life_percent: u8,
+    system_status_flag: u8,
+    battery_life_time: u32,
+    battery_full_life_time: u32,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetSystemPowerStatus(lp: *mut SystemPowerStatus) -> i32;
+}
+
+/// Native Win32 battery status without spawning PowerShell/WMI.
+pub fn battery_status() -> Value {
+    let mut st = SystemPowerStatus {
+        ac_line_status: 255,
+        battery_flag: 255,
+        battery_life_percent: 255,
+        system_status_flag: 0,
+        battery_life_time: u32::MAX,
+        battery_full_life_time: u32::MAX,
+    };
+    if unsafe { GetSystemPowerStatus(&mut st) } == 0 {
+        return json!({ "ok": false, "error": "GetSystemPowerStatus failed" });
+    }
+    let no_battery = (st.battery_flag != 255 && (st.battery_flag & 128) != 0) || st.battery_life_percent > 100;
+    if no_battery {
+        return json!({
+            "ok": true,
+            "hasBattery": false,
+            "percent": Value::Null,
+            "charging": Value::Null,
+            "status": "ac",
+            "minutesRemaining": Value::Null
+        });
+    }
+    let percent = st.battery_life_percent.min(100);
+    let charging = st.ac_line_status == 1 || (st.battery_flag != 255 && (st.battery_flag & 8) != 0);
+    let status = if charging {
+        if percent >= 100 { "full" } else { "charging" }
+    } else {
+        "discharging"
+    };
+    let minutes_remaining = if !charging && st.battery_life_time != u32::MAX && st.battery_life_time > 0 {
+        Value::from((st.battery_life_time / 60).max(1))
+    } else {
+        Value::Null
+    };
+    json!({
+        "ok": true,
+        "hasBattery": true,
+        "percent": percent,
+        "charging": charging,
+        "status": status,
+        "minutesRemaining": minutes_remaining
+    })
 }

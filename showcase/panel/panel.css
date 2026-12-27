@@ -19,7 +19,7 @@ html, body { height: 100%; background: transparent; }
     radial-gradient(560px 260px at 14% -10%, var(--accent-soft), transparent 65%),
     radial-gradient(320px 200px at 92% 0%, var(--solar-soft), transparent 70%),
     linear-gradient(180deg, rgba(13, 17, 25, 0.96), rgba(8, 10, 15, 0.98));
-  backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   color: var(--ink);
   transform-origin: 50% 0;
@@ -37,7 +37,7 @@ html, body { height: 100%; background: transparent; }
   from { opacity: 1; transform: none; }
   to { opacity: 0; transform: translateY(-4px) scale(0.985); }
 }
-.frame.shut { opacity: 0; }
+.frame.shut { opacity: 0; backdrop-filter: none; -webkit-backdrop-filter: none; }
 
 /* Subtle staggered fade-in for panes and list items */
 .pane.enter > *, .pane.enter .list > li { animation: row-in 200ms var(--ease) both; animation-delay: calc(var(--i, 0) * 18ms); }
@@ -349,7 +349,7 @@ html, body { height: 100%; background: transparent; }
 .tip {
   position: fixed; z-index: 20; width: max-content; max-width: 280px; padding: 7px 11px;
   border-radius: 8px; --bc: var(--line-hi); --fill: rgba(13, 17, 25, 0.96);
-  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5);
   font-size: 11px; line-height: 1.45; color: var(--ink);
 }

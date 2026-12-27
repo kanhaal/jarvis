@@ -493,6 +493,7 @@ export function createWinWorker({
   spawnFn,
   platform = process.platform,
   timeoutMs = 8000,
+  idleTimeoutMs = spawnFn ? 0 : 90_000,
 } = {}) {
   const active = platform === 'win32' || typeof spawnFn === 'function';
   const doSpawn = spawnFn ?? spawn;
@@ -502,10 +503,22 @@ export function createWinWorker({
   let disposed = false;
   let current = null;
   let restartTimer = null;
+  let idleTimer = null;
   const queue = [];
   const MAX_QUEUE = 32;
 
   const clearRestart = () => { if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; } };
+  const clearIdle = () => { if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; } };
+  const scheduleIdle = () => {
+    clearIdle();
+    if (idleTimeoutMs > 0 && !disposed && child && !current && !queue.length) {
+      idleTimer = setTimeout(() => {
+        idleTimer = null;
+        if (!current && !queue.length) teardown();
+      }, idleTimeoutMs);
+      idleTimer.unref?.();
+    }
+  };
 
   function failQueue() {
     while (queue.length) {
@@ -538,6 +551,7 @@ export function createWinWorker({
 
   function teardown() {
     clearRestart();
+    clearIdle();
     if (rl) { try { rl.close(); } catch {} rl = null; }
     if (child) {
       const c = child;
@@ -572,7 +586,8 @@ export function createWinWorker({
       current = null;
       clearTimeout(entry.timer);
       entry.resolve(msg);
-      pump();
+      if (queue.length) pump();
+      else scheduleIdle();
     });
     c.on('error', () => {
       if (child === c) {
@@ -584,6 +599,7 @@ export function createWinWorker({
     c.on('close', () => {
       if (child === c) {
         child = null;
+        clearIdle();
         if (rl) { try { rl.close(); } catch {} rl = null; }
         failAll(disposed);
         if (!disposed && queue.length) schedulePump();
@@ -601,6 +617,7 @@ export function createWinWorker({
 
   function pump() {
     if (current || !active || disposed || !queue.length) return;
+    clearIdle();
     const c = ensureWorker();
     if (!c) {
       failQueue();
@@ -635,6 +652,7 @@ export function createWinWorker({
   function call(op, params = {}, opts = {}) {
     if (!active || disposed) return Promise.resolve(null);
     if (queue.length >= MAX_QUEUE) return Promise.resolve(null);
+    clearIdle();
     return new Promise((resolve) => {
       let settled = false;
       const done = (v) => {

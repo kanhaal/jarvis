@@ -16,7 +16,7 @@
   let state = null, tab = 'home', deferred = false;
   // What's open in the panel itself: a key field (provider id, 'fish' or 'gemini'), the row action waiting for its
   // Confirm, each long list's page (pg) and how many rows fit on one (per, measured), Memory's tab and its search.
-  const ui = { key: null, kind: {}, arm: null, add: { label: '', url: '', key: '', images: false }, addSent: null, pg: {}, per: {}, base: {}, rec: null, mtab: 'facts', tabs: {}, q: '', bindShown: new Set() };
+  const ui = { key: null, kind: {}, arm: null, add: { label: '', url: '', key: '', images: false }, addSent: null, pg: {}, per: {}, base: {}, rec: null, mtab: 'facts', tabs: {}, q: '', bindShown: new Set(), wsOpen: false, wsUrl: '' };
   let armTimer = 0;
   const disarm = () => { clearTimeout(armTimer); if (ui.arm) { ui.arm = null; return true; } return false; };
 
@@ -351,14 +351,28 @@
     live.add({ me, canvas });
     return me;
   }
-  let lastFrame = 0;
-  function loop(now) {
-    requestAnimationFrame(loop);
-    const dt = Math.min(1 / 30, (now - (lastFrame || now)) / 1000); lastFrame = now;
-    if (document.hidden || $('frame').classList.contains('shut')) return;
-    for (const { me, canvas } of live) if (canvas.isConnected && canvas.offsetParent) me.step(dt);
+  let lastFrame = 0, rafId = 0, shutTimer = 0;
+  function stopLoop() {
+    if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
   }
-  requestAnimationFrame(loop);
+  function startLoop() {
+    if (rafId || document.hidden || $('frame')?.classList.contains('shut')) return;
+    rafId = requestAnimationFrame(loop);
+  }
+  function loop(now) {
+    rafId = 0;
+    if (document.hidden || $('frame')?.classList.contains('shut')) return;
+    if (!lastFrame || now - lastFrame >= 32) {
+      const dt = Math.min(1 / 20, (now - (lastFrame || now)) / 1000); lastFrame = now;
+      for (const { me, canvas } of live) if (canvas.isConnected && canvas.offsetParent) me.step(dt);
+    }
+    rafId = requestAnimationFrame(loop);
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopLoop();
+    else { lastFrame = 0; startLoop(); }
+  });
+  startLoop();
 
   // The header's Jarvis: your look, reacting to what's going on. A short line beside it when something changes.
   // The same size and detail as the look tiles (fewer dots than that and the faces turn to noise).
@@ -1100,9 +1114,34 @@
       extra.push(group('Built-in integrations', 'Apps Script bridge, messaging, and webhooks.', null,
         el('div', { className: 'setting' },
           el('span', {}, 'Google Workspace', el('small', { className: ws.connected ? 'ok' : '', textContent: ws.connected ? 'Connected via Apps Script' : 'Not connected (Gmail, Calendar, Drive, Sheets, Tasks)' })),
-          el('span', { className: 'links' }, ws.connected
-            ? link('Disconnect', () => act('int:workspace:disconnect'), { k: 'int:workspace:disconnect', danger: true })
-            : link('Connect', () => act('int:workspace:connect', true), { k: 'int:workspace:connect' }))),
+          el('span', { className: 'links' },
+            ws.connected ? link('Setup', () => { ui.wsOpen = !ui.wsOpen; render(); }, { k: 'int:workspace:connect' }) : null,
+            ws.connected
+              ? link('Disconnect', () => act('int:workspace:disconnect'), { k: 'int:workspace:disconnect', danger: true })
+              : link(ui.wsOpen ? 'Close' : 'Connect', () => { ui.wsOpen = !ui.wsOpen; render(); }, { k: 'int:workspace:connect' }))),
+        ui.wsOpen ? (() => {
+          const urlInput = el('input', {
+            type: 'url', id: 'ws-url', autocomplete: 'off', spellcheck: false,
+            value: ui.wsUrl, placeholder: 'https://script.google.com/macros/s/…/exec',
+            'aria-label': 'Google Apps Script Web App URL',
+            on: {
+              input: (e) => { ui.wsUrl = e.target.value; },
+              keydown: (e) => {
+                if (e.key === 'Enter') { e.preventDefault(); send({ type: 'workspace_connect', url: ui.wsUrl }); }
+                else if (e.key === 'Escape') { e.stopPropagation(); ui.wsOpen = false; render(); }
+              },
+            },
+          });
+          return el('div', { className: 'keykinds', 'data-anim': 'ws-setup' },
+            el('small', { className: 'muted', textContent: '1. Copy the bridge script and open Apps Script.  2. Paste into Code.gs, click Deploy → New deployment → Web app, set Execute as: Me and Who has access: Anyone, then authorize.  3. Paste the /exec Web App URL below.' }),
+            el('div', { className: 'row-btns' },
+              btn('Copy script', () => act('int:workspace:copy'), { kind: 'ghost mini', k: 'int:workspace:copy' }),
+              btn('Open Apps Script', () => act('int:workspace:open'), { kind: 'ghost mini', k: 'int:workspace:open' })),
+            el('div', { className: 'keyform' },
+              el('span', { className: 'px field' }, urlInput),
+              btn('Save & Test', () => send({ type: 'workspace_connect', url: urlInput.value || ui.wsUrl }), { k: 'int:workspace:save' }),
+              link('Cancel', () => { ui.wsOpen = false; render(); }, { k: 'int:workspace:cancel' })));
+        })() : null,
         el('div', { className: 'setting' },
           el('span', {}, 'Telegram remote bot', el('small', { className: tg.running ? 'ok' : '', textContent: !tg.configured ? 'Not configured' : `${tg.botUsername ? `@${tg.botUsername} · ` : ''}${tg.running ? 'Running' : 'Stopped'} · ${tg.allowedCount ?? 0} allowed chat${tg.allowedCount === 1 ? '' : 's'}` })),
           el('span', { className: 'links' },
@@ -1440,11 +1479,17 @@
   const body = $('frame');
   body.addEventListener('animationend', (e) => {
     if (e.target !== body) return;
-    if (e.animationName === 'crt-on' && body.classList.contains('opening')) body.classList.remove('opening');
-    else if (e.animationName === 'crt-off' && body.classList.contains('shutting')) { body.classList.remove('shutting'); body.classList.add('shut'); }
+    if ((e.animationName === 'vq-in' || e.animationName === 'crt-on') && body.classList.contains('opening')) body.classList.remove('opening');
+    else if ((e.animationName === 'vq-out' || e.animationName === 'crt-off') && body.classList.contains('shutting')) {
+      clearTimeout(shutTimer); shutTimer = 0;
+      body.classList.remove('shutting'); body.classList.add('shut');
+      stopLoop();
+    }
   });
   window.__panelOpen = (fromBottom = false) => {
+    clearTimeout(shutTimer); shutTimer = 0;
     body.classList.remove('shut', 'shutting', 'opening');
+    lastFrame = 0; startLoop();
     // Jarvis switches on with the panel, and waves if it's been a while.
     if (avatar) { avatar.kit.vanish(null, true); setTimeout(() => { avatar.appear(); if (Date.now() - seen.opened > 10 * 60e3) setTimeout(() => avatar.act('wave'), 500); seen.opened = Date.now(); }, REDUCED.matches ? 0 : 120); }
     body.classList.toggle('from-bottom', !!fromBottom);
@@ -1454,10 +1499,15 @@
     render(null, true);
   };
   window.__panelShut = () => {
-    disarm(); ui.key = null; unarmQuit();
+    disarm(); ui.key = null; ui.wsOpen = false; unarmQuit();
+    clearTimeout(shutTimer); shutTimer = 0;
     body.classList.remove('opening');
-    if (REDUCED.matches) { body.classList.add('shut'); return; }
+    if (REDUCED.matches) { body.classList.add('shut'); stopLoop(); return; }
     body.classList.add('shutting');
+    shutTimer = setTimeout(() => {
+      shutTimer = 0;
+      if (body.classList.contains('shutting')) { body.classList.remove('shutting'); body.classList.add('shut'); stopLoop(); }
+    }, 240);
   };
   // A click anywhere else puts an armed Confirm back.
   document.addEventListener('pointerdown', (e) => {

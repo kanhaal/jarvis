@@ -148,4 +148,32 @@ assert.match(WORKSPACE_SECRET, /^[a-z0-9-]{1,40}$/);
   assert.equal(client.configured(), false);
 }
 
+// URL normalization, actionable HTML diagnostics, and bridge script verbatim sync.
+{
+  const fs = await import('node:fs');
+  const { WORKSPACE_BRIDGE_SCRIPT } = await import('../workspace.mjs');
+  const gs = fs.readFileSync(new URL('../../../../docs/apps_script/jarvis_workspace_bridge.gs', import.meta.url), 'utf8');
+  assert.equal(WORKSPACE_BRIDGE_SCRIPT.trim(), gs.trim(), 'WORKSPACE_BRIDGE_SCRIPT matches docs/apps_script/jarvis_workspace_bridge.gs verbatim');
+  assert.match(WORKSPACE_BRIDGE_SCRIPT, /function doGet\(\)/, 'bridge script includes doGet health check');
+
+  const secrets = memSecrets();
+  let nextRes = { ok: true, status: 200, url: VALID_URL, text: async () => JSON.stringify({ status: 'success', data: { message: 'ok' } }) };
+  const client = createWorkspaceClient({
+    secrets,
+    guard: async () => ({ level: 'safe' }),
+    fetch: async () => nextRes,
+  });
+  await client.setUrl('  "https://script.google.com/macros/u/0/s/AKfycbzTestDeployment_123/exec/?foo=1"  ');
+  assert.equal(secrets.map.get(WORKSPACE_SECRET), VALID_URL, 'multi-account /u/0 and trailing slash normalized on save');
+
+  nextRes = { ok: true, status: 200, url: 'https://accounts.google.com/ServiceLogin', text: async () => '<html>Google Sign in</html>' };
+  await assert.rejects(client.call('test'), /non-JSON response.*Who has access: Anyone/i);
+
+  nextRes = { ok: true, status: 200, url: VALID_URL, text: async () => '<div>Script function not found: doPost</div>' };
+  await assert.rejects(client.call('test'), /non-JSON response.*doPost\(\) was not found/i);
+
+  nextRes = { ok: false, status: 404, url: VALID_URL, text: async () => '<html>Page Not Found</html>' };
+  await assert.rejects(client.call('test'), /non-JSON response.*404/i);
+}
+
 console.log('workspace tests: passed');

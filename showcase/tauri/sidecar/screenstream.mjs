@@ -27,6 +27,7 @@ export function createScreenStream({
   onPrivacyPause = () => {},
   log = () => {},
   intervalMs = 1000,
+  maxIntervalMs = intervalMs,
   heartbeatMs = 10_000,
   minBurstGapMs = 120,
   diffThreshold = 0.025,
@@ -36,6 +37,7 @@ export function createScreenStream({
   let timer = null;
   let inFlight = false;
   let actionBusy = false;
+  let unchangedStreak = 0;
   let lastSig = null;
   let lastSigB64 = '';
   let lastFrame = null;
@@ -44,6 +46,11 @@ export function createScreenStream({
   let pausedReason = '';
   let framesSent = 0;
   let framesSkipped = 0;
+
+  function nextDelay() {
+    if (unchangedStreak < 3 || maxIntervalMs <= intervalMs) return intervalMs;
+    return Math.min(maxIntervalMs, Math.round(intervalMs * Math.pow(1.4, unchangedStreak - 2)));
+  }
 
   function schedule(delayMs) {
     if (!running || actionBusy) return;
@@ -75,12 +82,14 @@ export function createScreenStream({
       if (res.skipped === 'hands_off') {
         setPaused(`hands_off:${res.app || 'sensitive'}`);
         framesSkipped++;
+        unchangedStreak++;
         return;
       }
       const privacy = isSensitiveScreenWindow(res.front ?? res.window ?? {});
       if (privacy.sensitive) {
         setPaused(privacy.reason);
         framesSkipped++;
+        unchangedStreak++;
         return;
       }
       setPaused('');
@@ -91,6 +100,7 @@ export function createScreenStream({
         }
         if (lastFrame) lastFrame = { ...lastFrame, at: now() };
         framesSkipped++;
+        unchangedStreak++;
         return;
       }
       if (!res.data) return;
@@ -113,6 +123,7 @@ export function createScreenStream({
         lastSig = sig;
         lastSentAt = t;
         framesSent++;
+        unchangedStreak = 0;
         if (Array.isArray(res.pixels) && Array.isArray(res.bounds)) {
           onShot({ pixels: res.pixels, bounds: res.bounds });
         }
@@ -120,12 +131,13 @@ export function createScreenStream({
         log('screenstream_frame', { sent: framesSent, skipped: framesSkipped, forced });
       } else {
         framesSkipped++;
+        unchangedStreak++;
       }
     } catch {
       // Capture glitches never break an active voice call.
     } finally {
       inFlight = false;
-      if (running && !actionBusy) schedule(intervalMs);
+      if (running && !actionBusy) schedule(nextDelay());
     }
   }
 
@@ -139,6 +151,7 @@ export function createScreenStream({
     if (running || !enabled()) return false;
     running = true;
     pausedReason = '';
+    unchangedStreak = 0;
     if (!inFlight && lastFrame && now() - lastFrame.at <= 1500) {
       const t = now();
       lastSentAt = t;
@@ -161,6 +174,7 @@ export function createScreenStream({
   function stop() {
     running = false;
     actionBusy = false;
+    unchangedStreak = 0;
     if (timer) { clearTimeout(timer); timer = null; }
     lastSig = null;
     lastSigB64 = '';
@@ -170,10 +184,18 @@ export function createScreenStream({
 
   function notifyActionDone() {
     if (!running || actionBusy || !enabled()) return;
+    unchangedStreak = 0;
     const elapsed = now() - lastCaptureAt;
     const wait = Math.max(40, minBurstGapMs - elapsed);
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => { timer = null; tick(true); }, wait);
+  }
+
+  function notifyActivity() {
+    unchangedStreak = 0;
+    if (running && !actionBusy && !inFlight && timer) {
+      schedule(intervalMs);
+    }
   }
 
   function setActionBusy(on) {
@@ -202,11 +224,12 @@ export function createScreenStream({
     start,
     stop,
     notifyActionDone,
+    notifyActivity,
     setActionBusy,
     latestFrame,
     preCapture,
     get running() { return running; },
     get pausedReason() { return pausedReason; },
-    get stats() { return { sent: framesSent, skipped: framesSkipped }; },
+    get stats() { return { sent: framesSent, skipped: framesSkipped, unchangedStreak }; },
   };
 }

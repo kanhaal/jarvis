@@ -77,12 +77,23 @@ const loadPanel = async (search, extraState) => {
 
   w.document.querySelector('[data-k="mcp:preset:github"]').dispatchEvent(new page.Event('click'));
   w.document.querySelector('[data-k="int:workspace:connect"]').dispatchEvent(new page.Event('click'));
+  await tick(10);
+  const wsInput = w.document.querySelector('#ws-url');
+  assert.ok(wsInput, 'inline Google Workspace URL input opens without hiding panel');
+  w.document.querySelector('[data-k="int:workspace:copy"]').dispatchEvent(new page.Event('click'));
+  w.document.querySelector('[data-k="int:workspace:open"]').dispatchEvent(new page.Event('click'));
+  wsInput.value = 'https://script.google.com/macros/s/AKfycbxTest/exec';
+  wsInput.dispatchEvent(new page.Event('input'));
+  w.document.querySelector('[data-k="int:workspace:save"]').dispatchEvent(new page.Event('click'));
   w.document.querySelector('[data-k="int:telegram:toggle"]').dispatchEvent(new page.Event('click'));
   w.document.querySelector('[data-k="int:webhook:copy"]').dispatchEvent(new page.Event('click'));
   w.document.querySelector('[data-k="int:webhook:toggle"]').dispatchEvent(new page.Event('click'));
   const menuIds = sent.filter((m) => m.type === 'menu').map((m) => m.id);
   assert.ok(menuIds.includes('mcp:preset:github'));
-  assert.ok(menuIds.includes('int:workspace:connect'));
+  assert.ok(!menuIds.includes('int:workspace:connect'), 'Workspace connect opens inline card instead of hiding panel');
+  assert.ok(menuIds.includes('int:workspace:copy'));
+  assert.ok(menuIds.includes('int:workspace:open'));
+  assert.ok(sent.some((m) => m.type === 'workspace_connect' && m.url === 'https://script.google.com/macros/s/AKfycbxTest/exec'));
   assert.ok(menuIds.includes('int:telegram:toggle'));
   assert.ok(menuIds.includes('int:webhook:copy'));
   assert.ok(menuIds.includes('int:webhook:toggle'));

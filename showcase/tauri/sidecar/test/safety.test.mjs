@@ -1,6 +1,6 @@
 // The safety rules: what runs on its own, what needs a yes, what never runs. Run: npm test
 import assert from 'node:assert/strict';
-import { ASK, BLOCK, SAFE, TELEGRAM_TOKEN_SECRET, WEBHOOK_TOKEN_SECRET, WHATSAPP_PHONE_SECRET, WHATSAPP_TOKEN_SECRET, WORKSPACE_SECRET_NAME, checkCameraAction, checkDrawAction, checkLink, checkMediaAction, checkOpen, checkRagDir, checkRead, checkSystemAction, checkTelegramAccess, checkUrl, checkWebhookTrigger, checkWebhookUrl, checkWhatsappAction, checkWorkflow, checkWorkspaceAction, checkWorkspaceUrl, checkWrite, classifyCommand, isPrivateAddress, isYes, normalizePhone, redactArgs, splitCommand } from '../safety.mjs';
+import { ASK, BLOCK, SAFE, TELEGRAM_TOKEN_SECRET, WEBHOOK_TOKEN_SECRET, WHATSAPP_PHONE_SECRET, WHATSAPP_TOKEN_SECRET, WORKSPACE_SECRET_NAME, checkCameraAction, checkDrawAction, checkLink, checkMediaAction, checkOpen, checkRagDir, checkRead, checkSystemAction, checkTelegramAccess, checkUrl, checkWebhookTrigger, checkWebhookUrl, checkWhatsappAction, checkWorkflow, checkWorkspaceAction, checkWorkspaceUrl, checkWrite, classifyCommand, isPrivateAddress, isYes, normalizePhone, normalizeWorkspaceUrl, redactArgs, splitCommand } from '../safety.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
@@ -726,14 +726,22 @@ console.log('safety loophole tests: passed');
   assert.match(WORKSPACE_SECRET_NAME, /^[a-z0-9-]{1,40}$/, 'secret key matches secrets.mjs NAME pattern');
   cases('workspace url', checkWorkspaceUrl, [
     ['https://script.google.com/macros/s/AKfycbx123_abc-def/exec', SAFE],
+    ['https://script.google.com/macros/u/0/s/AKfycbx123_abc-def/exec', SAFE],
+    ['https://script.google.com/macros/s/AKfycbx123_abc-def/exec/', SAFE],
     ['https://script.google.com/a/macros/example.com/s/AKfycbx123/exec', SAFE],
+    ['https://script.google.com/a/macros/example.com/u/1/s/AKfycbx123/exec', SAFE],
     ['http://script.google.com/macros/s/AKfycbx123/exec', BLOCK],
     ['https://user:pass@script.google.com/macros/s/AKfycbx123/exec', BLOCK],
     ['https://evil.com/macros/s/AKfycbx123/exec', BLOCK],
     ['https://script.google.com/macros/s/AKfycbx123/dev', BLOCK],
+    ['https://script.google.com/home/projects/12345/edit', BLOCK],
     ['http://127.0.0.1:8080/exec', BLOCK],
     ['not-a-url', BLOCK],
   ]);
+  assert.equal(normalizeWorkspaceUrl(' "https://script.google.com/macros/u/0/s/AKfycbx123/exec/?a=1#h" '), 'https://script.google.com/macros/s/AKfycbx123/exec');
+  assert.equal(normalizeWorkspaceUrl('https://script.google.com/a/macros/corp.com/u/2/s/AKfycbx123/exec/'), 'https://script.google.com/a/macros/corp.com/s/AKfycbx123/exec');
+  assert.match(checkWorkspaceUrl('https://script.google.com/macros/s/AKfycbx123/dev').reason, /\/dev test deployment/i);
+  assert.match(checkWorkspaceUrl('https://script.google.com/home/projects/12345/edit').reason, /editor link/i);
   cases('workspace action', checkWorkspaceAction, [
     [{ action: 'test' }, SAFE],
     [{ action: 'gmail_list_unread' }, SAFE],
@@ -946,6 +954,15 @@ console.log('safety loophole tests: passed');
   assert.equal(checkFastPathAction({ kind: 'shortcut', key: 'win+down' }, HOME).level, SAFE);
   assert.equal(checkFastPathAction({ kind: 'shortcut', key: 'win+left' }, HOME).level, SAFE);
   assert.equal(checkFastPathAction({ kind: 'shortcut', key: 'win+right' }, HOME).level, SAFE);
+  for (let i = 1; i <= 9; i++) {
+    assert.equal(checkFastPathAction({ kind: 'shortcut', key: `ctrl+${i}` }, HOME).level, SAFE, `ctrl+${i}`);
+    assert.equal(checkFastPathAction({ kind: 'shortcut', key: `cmd+${i}` }, HOME).level, SAFE, `cmd+${i}`);
+  }
+  assert.equal(checkFastPathAction({ kind: 'switch_tab', query: 'youtube' }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'switch_tab', query: 'GitHub PR' }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'switch_tab', query: '' }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'switch_tab', query: 'foo; rm -rf' }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'switch_tab', query: 'a'.repeat(61) }, HOME).level, BLOCK);
   assert.equal(checkFastPathAction({ kind: 'open', target: 'https://claude.ai/' }, HOME).level, SAFE);
   assert.equal(checkFastPathAction({ kind: 'open', target: 'https://web.whatsapp.com/' }, HOME).level, SAFE);
 

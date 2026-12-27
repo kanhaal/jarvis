@@ -24,7 +24,7 @@
 .ab { --ink: #f3f6fb; --ink-2: #a9b4c8; --ink-3: #6e7b94; --accent: #67e8f9; --accent-glow: rgba(103, 232, 249, 0.28); --border: rgba(103, 232, 249, 0.36);
   position: fixed; left: 0; top: 0; z-index: 6; width: 340px; max-width: calc(100vw - 16px); box-sizing: border-box;
   border-radius: 12px; border: 1px solid var(--border);
-  background: rgba(10, 14, 22, .94); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+  background: rgba(10, 14, 22, .94); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
   box-shadow: 0 18px 48px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .04) inset, 0 0 24px var(--accent-glow);
   color: var(--ink); cursor: text; will-change: transform, opacity;
   opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .16s cubic-bezier(.22, 1, .36, 1), visibility 0s .16s; }

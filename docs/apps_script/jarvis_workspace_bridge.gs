@@ -1,17 +1,18 @@
 /*
  * Jarvis Google Workspace Apps Script Bridge
  *
- * Adapted (MIT License) from pranithvelar/Jarvis (apps_script/velar_bridge.gs)
- * and pranithvelar/jarvis_experiment (apps_script/workspace_bridge.gs).
- *
  * Deploy as a Web App at https://script.google.com:
  *   - Execute as: Me
  *   - Who has access: Anyone (required so Jarvis can POST JSON without an OAuth server)
  *   - Optional: enable the Google Tasks API Advanced Service for tasks_list / tasks_create
  *
  * Paste the resulting https://script.google.com/macros/s/.../exec URL into Jarvis
- * when prompted by google_workspace (action: "configure").
+ * under Abilities → Connections → Google Workspace.
  */
+
+function doGet() {
+  return jsonResponse({ status: "success", action: "test", data: testConnection() });
+}
 
 function doPost(e) {
   try {

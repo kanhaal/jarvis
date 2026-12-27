@@ -384,6 +384,24 @@ export function matchFastIntent(rawText, { platform = process.platform, allowAct
         return { kind: 'shortcut', key, label, ack: `${label}.`, debounceMs: 0 };
       }
     }
+    const ordMap = { first: 1, '1st': 1, one: 1, second: 2, '2nd': 2, two: 2, third: 3, '3rd': 3, three: 3, fourth: 4, '4th': 4, four: 4, fifth: 5, '5th': 5, five: 5, sixth: 6, '6th': 6, six: 6, seventh: 7, '7th': 7, seven: 7, eighth: 8, '8th': 8, eight: 8, ninth: 9, '9th': 9, nine: 9, last: 9, final: 9 };
+    if ((m = /^(?:(?:switch|go|jump)\s+to\s+(?:the\s+)?)?tab\s+([1-9])$/.exec(s))) {
+      const n = Number(m[1]);
+      return { kind: 'shortcut', key: `${mod}+${n}`, label: `Tab ${n}`, ack: `Switched to tab ${n}.`, debounceMs: 0 };
+    }
+    if ((m = /^(?:(?:switch|go|jump)\s+to\s+)?(?:the\s+)?(first|1st|one|second|2nd|two|third|3rd|three|fourth|4th|four|fifth|5th|five|sixth|6th|six|seventh|7th|seven|eighth|8th|eight|ninth|9th|nine|last|final)\s+tab$/.exec(s))) {
+      const n = ordMap[m[1]];
+      if (n) {
+        const lbl = m[1] === 'last' || m[1] === 'final' ? 'Last tab' : `Tab ${n}`;
+        return { kind: 'shortcut', key: `${mod}+${n}`, label: lbl, ack: `Switched to ${lbl.toLowerCase()}.`, debounceMs: 0 };
+      }
+    }
+    if ((m = /^(?:switch\s+to|go\s+to|jump\s+to|open)\s+(?:the\s+)?([a-z0-9][a-z0-9 ._-]{1,40})\s+tab$/.exec(s))) {
+      const q = m[1].trim();
+      if (!/^(?:new|next|prev|previous|close|reopen|last|final|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|1st|2nd|3rd|4th|5th|6th|7th|8th|9th|\d+)$/.test(q)) {
+        return { kind: 'switch_tab', key: `tab:${q}`, query: q, label: `Switching to ${q} tab`, ack: `Switched to ${q} tab.`, debounceMs: 180 };
+      }
+    }
   }
 
   const appFor = (key) => {
@@ -530,6 +548,18 @@ function matchesToolCall(intent, name, args) {
       return raw.includes(intent.query.toLowerCase());
     }
   }
+  if (name === 'switch_tab') {
+    const q = String(args?.tab ?? '').trim().toLowerCase();
+    if (intent.kind === 'switch_tab') {
+      return !!q && (q === intent.query.toLowerCase() || q.includes(intent.query.toLowerCase()) || intent.query.toLowerCase().includes(q));
+    }
+    if (intent.kind === 'shortcut' && /^(?:ctrl|cmd)\+([1-9])$/.test(intent.key.toLowerCase())) {
+      const n = intent.key.slice(-1);
+      const ordToNum = { first: '1', '1st': '1', second: '2', '2nd': '2', third: '3', '3rd': '3', fourth: '4', '4th': '4', fifth: '5', '5th': '5', sixth: '6', '6th': '6', seventh: '7', '7th': '7', eighth: '8', '8th': '8', ninth: '9', '9th': '9', last: '9', final: '9' };
+      return q === n || ordToNum[q] === n;
+    }
+    return false;
+  }
   if (name === 'act_in_app' && Array.isArray(args?.steps) && args.steps.length === 1) {
     const step = args.steps[0];
     if (step?.do === 'scroll' && intent.kind === 'scroll') {
@@ -537,6 +567,10 @@ function matchesToolCall(intent, name, args) {
     }
     if (step?.do === 'key' && intent.kind === 'shortcut') {
       return String(step.key || '').toLowerCase() === intent.key.toLowerCase();
+    }
+    if (step?.do === 'switch_tab' && intent.kind === 'switch_tab') {
+      const q = String(step.text ?? step.field ?? '').trim().toLowerCase();
+      return !!q && (q === intent.query.toLowerCase() || q.includes(intent.query.toLowerCase()) || intent.query.toLowerCase().includes(q));
     }
   }
   return false;

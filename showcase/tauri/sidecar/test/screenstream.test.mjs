@@ -208,4 +208,33 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   s.stop();
 }
 
+{ // Adaptive backoff increases delay after repeated unchanged captures and resets on notifyActivity().
+  let t = 20_000;
+  let calls = 0;
+  let first = true;
+  const s = createScreenStream({
+    enabled: () => true,
+    intervalMs: 25,
+    maxIntervalMs: 120,
+    heartbeatMs: 10_000,
+    now: () => t,
+    sendFrame: () => {},
+    capture: async () => {
+      calls++;
+      if (first) { first = false; return frame(55); }
+      return { ok: true, unchanged: true, sig: sig(55), front: { app: 'Google Chrome', exe: 'chrome', title: 'Docs' } };
+    },
+  });
+  s.start();
+  await wait(190);
+  assert.ok(s.stats.unchangedStreak >= 3, 'unchangedStreak climbs on idle desktop');
+  const callsAfterBackoff = calls;
+  // With backoff active (>50ms delay), a short 30ms window should trigger fewer captures than tight 25ms polling.
+  await wait(30);
+  assert.ok(calls - callsAfterBackoff <= 1, 'adaptive backoff slows idle polling');
+  s.notifyActivity();
+  assert.equal(s.stats.unchangedStreak, 0, 'notifyActivity resets unchangedStreak immediately');
+  s.stop();
+}
+
 console.log('screenstream tests: passed');

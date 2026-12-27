@@ -239,11 +239,14 @@ impl Tree {
         }
         Tree { nodes }
     }
-    pub fn of_window(w: &Win) -> Tree {
+    pub fn of_window_cap(w: &Win, max: usize) -> Tree {
         match unsafe { uia().a.ElementFromHandle(hwnd(w.id)) } {
-            Ok(root) => Tree::read(&root, 12000),
+            Ok(root) => Tree::read(&root, max),
             Err(_) => Tree::empty(),
         }
+    }
+    pub fn of_window(w: &Win) -> Tree {
+        Tree::of_window_cap(w, 5000)
     }
 
     /// A field with no label of its own: the text just before it in its row.
@@ -474,6 +477,32 @@ pub fn editable_now(el: &IUIAutomationElement, ct: i32) -> bool {
         return true;
     }
     unsafe { el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).and_then(|p| p.CurrentIsReadOnly()) }.is_ok_and(|ro| !ro.as_bool())
+}
+
+/// Fast shallow lookup of browser/app tabs without walking the full DOM tree.
+pub fn list_tabs(w: &Win) -> Vec<(IUIAutomationElement, String, bool, Option<Rect>)> {
+    let mut out = vec![];
+    unsafe {
+        let Ok(root) = uia().a.ElementFromHandle(hwnd(w.id)) else { return out };
+        let Ok(cond) = uia().a.CreatePropertyCondition(UIA_ControlTypePropertyId, &i4(CT_TABITEM)) else { return out };
+        let Ok(arr) = root.FindAll(TreeScope_Descendants, &cond) else { return out };
+        let u = Units::now();
+        let len = arr.Length().unwrap_or(0).min(100);
+        for i in 0..len {
+            let Ok(el) = arr.GetElement(i) else { continue };
+            let title = el.CurrentName().map(|n| n.to_string()).unwrap_or_default().trim().to_string();
+            let selected = el
+                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+                .and_then(|p| p.CurrentIsSelected())
+                .is_ok_and(|b| b.as_bool());
+            let rect = el.CurrentBoundingRectangle().ok().and_then(|r| u.pt(r));
+            if title.is_empty() && rect.is_none() {
+                continue;
+            }
+            out.push((el, title, selected, rect));
+        }
+    }
+    out
 }
 
 /// A browser's address: the first text box in its window is the address bar (Chromium browsers and Firefox).

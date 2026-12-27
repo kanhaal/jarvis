@@ -82,7 +82,7 @@ import { createAudioDucker, createSystemController, createSystemTools } from './
 import { createWeatherTools } from './weather.mjs';
 import { createMediaController, createMediaTools } from './media.mjs';
 import { createWorkflows, createWorkflowTools } from './workflows.mjs';
-import { createWorkspaceClient, createWorkspaceTools } from './workspace.mjs';
+import { WORKSPACE_BRIDGE_SCRIPT, createWorkspaceClient, createWorkspaceTools } from './workspace.mjs';
 import { createBackgroundMonitor, createMonitorTools } from './monitor.mjs';
 import { createConnectivityMonitor, isNetworkError } from './connectivity.mjs';
 import { createFeedbackLoop } from './feedback.mjs';
@@ -850,7 +850,7 @@ const winWorker = process.platform === 'win32' ? createWinWorker() : null;
 const fileIndex = createFileIndex({ home: HOME, secondBrainDir: brainDir });
 const fastHands = process.platform === 'win32' && HANDS_OK && handsClient ? (args) => handsClient.callJson(args, { timeout: 3000, priority: 'high' }) : null;
 let screenStream = null;
-const { tools, hands, focusWindow, whereNow, frontNow: frontData, frontBounds, ink, nextTurn, syncLiveShot } = createTools({
+const { tools, hands, focusWindow, whereNow, frontNow: frontData, frontLite, frontBounds, ink, nextTurn, syncLiveShot } = createTools({
   focus: HANDS_OK ? { start: (m, t) => startFocus(m, t), stop: () => stopFocus() } : null,
   firedReminders: () => firedReminders,
   allowActions: () => config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow, ask, openUrl, userName,
@@ -986,7 +986,8 @@ const monitor = createBackgroundMonitor({
   },
   system: systemCtrl,
   workspace,
-  frontNow: HANDS_OK ? frontData : null,
+  frontNow: HANDS_OK ? frontLite : null,
+  intervals: { battery: 180_000, calendar: 180_000, email: 300_000, window: 60_000 },
 });
 onLiveClosed = () => { if (!busy) monitor.flushDeferred(); };
 tools.push(...createWorkspaceTools({
@@ -1207,7 +1208,7 @@ let frontNow = ''; // set just before each request (whereNow)
 const crewLine = () => { const t = crewText(crewNow(), (sp) => modelName(sp.model), config.delegate); return t ? `${t}\n` : ''; };
 // live: for a Live call, with its own Voice line, and the facts the last Classic request used are left alone.
 // Other apps in a call: one-shot actions stay here; a long task goes to an operator agent on Classic's model (agents.mjs).
-const LIVE_VOICE_LINE = () => `- Voice: this is a Live call: ${userName} just talks, with nothing to hold, and you hear when they stop${HOTKEYS_OK ? `; a tap of ${talkWords()} hangs up` : ''}${MAC && keys().highlight ? `; holding ${highlightWords()} and circling something shows it to you` : ''}.${HANDS_OK ? `\n- Other apps in this call: ${config.liveVision !== false ? "do one click, one scroll or opening a link yourself — Live screen vision already shows the updated screen after each step, so don't call take_screenshot after acting unless tiny text needs a closer look" : 'do one click, one scroll or opening a link yourself, then take_screenshot after each step to check it worked before the next (nothing changed: try a different step, never the same one again)'}. Filling in a few fields from what you know about them is the exception: do it yourself, as the fill-in rule says, since an operator doesn't know the values. A task with many steps across apps or windows (filling a long form, copying things from one app into another, several clicks in a row) is too long for a call: call send_agent with type operator and a complete brief (every app, page, name and value), and only once it has started say one short line ("My operator's on it, I'll tell you when it's done"); if it fails, say plainly that it didn't start and why. Then keep talking with ${userName}. While an operator works, don't use act_in_app yourself; when its news comes, tell them briefly.` : ''}`;
+const LIVE_VOICE_LINE = () => `- Voice: this is a Live call: ${userName} just talks, with nothing to hold, and you hear when they stop${HOTKEYS_OK ? `; a tap of ${talkWords()} hangs up` : ''}${MAC && keys().highlight ? `; holding ${highlightWords()} and circling something shows it to you` : ''}.${HANDS_OK ? `\n- Other apps in this call: switch tabs directly with switch_tab (by title, number, ordinal, or "last"). Do single AND multi-step tasks (clicking buttons, searching, filling forms, picking dropdowns, scrolling) yourself in ONE act_in_app call with ordered steps — click_text finds elements via UIA plus automatic OCR fallback and supports button:'right'|'double'. ${config.liveVision !== false ? "Live screen vision already shows the updated screen after each step, so don't call take_screenshot after acting unless tiny text needs a closer look." : 'After acting, inspect the returned controls/text or take_screenshot before claiming a send/submit worked.'}${config.subagents ? ` Only delegate truly huge background jobs across many pages to send_agent with type operator, and only once it has started say one short line ("My operator's on it, I'll tell you when it's done"); if it fails, say plainly that it didn't start and why. While an operator works, don't use act_in_app yourself.` : ''}` : ''}`;
 const livePrompt = (context = '', { live = false } = {}) => {
   const facts = pickFacts(context, 40), total = listFacts().length;
   if (!live) lastFactIds = facts.map((f) => f.id);
@@ -1873,6 +1874,13 @@ const fastPath = createFastPath({
       screenStream?.notifyActionDone();
       return r?.ok !== false;
     }
+    if (intent.kind === 'switch_tab') {
+      if (!handsClient || !config.allowActions) return false;
+      const f = fastHands ? await fastHands(['switch-tab', 'front', intent.query]).catch(() => null) : null;
+      const r = f?.ok ? f : await handsClient.callJson(['switch-tab', 'front', intent.query], { timeout: 3000, priority: 'high' }).catch(() => null);
+      screenStream?.notifyActionDone();
+      return r?.ok === true;
+    }
     if (intent.kind === 'window') {
       if (!config.allowActions) return false;
       const r = await focusWindow('front', intent.action);
@@ -1912,6 +1920,9 @@ const fastPath = createFastPath({
 });
 screenStream = createScreenStream({
   enabled: () => config.liveVision !== false && liveCall.open,
+  intervalMs: 1200,
+  maxIntervalMs: 3500,
+  heartbeatMs: 30_000,
   capture: async ({ prevSig } = {}) => {
     if (!handsClient) return { ok: false };
     if (process.platform === 'win32') {
@@ -1969,8 +1980,8 @@ const liveCall = createLiveCall({
   toClassic: () => switchVoiceMode('classic'),
   hangUpHint: () => (HOTKEYS_OK ? `tap ${talkWords()} or Esc to hang up` : ''),
   newTurn: startRequest,
-  onTurn: () => fastPath.newTurn(),
-  onPartial: (t) => fastPath.feedPartial(t),
+  onTurn: () => { fastPath.newTurn(); screenStream?.notifyActivity?.(); },
+  onPartial: (t) => { fastPath.feedPartial(t); screenStream?.notifyActivity?.(); },
   onOpen: () => { liveMemorizedIdx = 0; fastPath.newTurn(); screenStream.start(); },
   onClose: () => { screenStream.stop(); fastPath.clear(); },
   log: logLine,
@@ -3272,6 +3283,16 @@ async function onMenu(id, via) {
     }
     menu();
   }
+  else if (id === 'int:workspace:copy') {
+    const notify = (text, bad = false) => { if (panelOpen) panelNote(text, bad); else say(text, bad ? 'concerned' : 'happy'); };
+    const ok = await copyText(WORKSPACE_BRIDGE_SCRIPT, shellCall);
+    notify(ok ? 'Copied Google Workspace Apps Script bridge to clipboard.' : 'Could not copy bridge script.', !ok);
+  }
+  else if (id === 'int:workspace:open') {
+    const notify = (text, bad = false) => { if (panelOpen) panelNote(text, bad); else say(text, bad ? 'concerned' : 'happy'); };
+    openUrl('https://script.google.com/home/start');
+    notify('Opened Google Apps Script in your browser.');
+  }
   else if (id === 'int:workspace:disconnect') {
     const notify = (text, bad = false) => { if (panelOpen) panelNote(text, bad); else say(text, bad ? 'concerned' : 'happy'); };
     await workspace.clearUrl();
@@ -3703,6 +3724,21 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   } else if (m.type === 'panel_local_add' && typeof m.label === 'string' && typeof m.baseUrl === 'string') {
     addServer({ label: m.label.slice(0, 200), baseUrl: m.baseUrl.slice(0, 500), key: typeof m.key === 'string' ? m.key.trim().slice(0, 1000) : '', images: m.images === true }).catch((e) => console.error('add server', e));
   } else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));
+  else if (m.type === 'workspace_connect' && typeof m.url === 'string') {
+    const raw = m.url.trim();
+    if (!raw) { panelNote('Paste your Google Apps Script /exec Web App URL first.', true); return; }
+    panelNote('Testing Google Workspace connection…');
+    (async () => {
+      try {
+        await workspace.testUrl(raw);
+        await workspace.setUrl(raw);
+        menu();
+        panelNote('Google Workspace connected.');
+      } catch (e) {
+        panelNote(`Google Workspace failed: ${e?.message || e}`, true);
+      }
+    })();
+  }
   else if (m.type === 'panel_preset_voice' && ['fish', 'gemini', 'voicestudio'].includes(m.provider) && ['jarvis', 'ultron', 'edith'].includes(m.preset)) {
     const id = String(m.voiceId ?? '').trim().slice(0, 128);
     if (!/^[a-zA-Z0-9._:@\- ]*$/.test(id)) return panelNote('Invalid voice ID characters.', true);
@@ -3994,11 +4030,7 @@ setTimeout(() => {
   if (cachedGeminiVoiceKey) warmGenAIClient(cachedGeminiVoiceKey).catch(() => {});
   try { liveDeclarations(tools, SLOW_TOOLS, { compact: config.fastActions !== false }); } catch {}
   handsClient?.warm();
-  winWorker?.warm();
   fileIndex.warm();
-  winWorker?.call('list_start_apps', {}, { timeout: 8000 })
-    .then((r) => { if (r?.ok && Array.isArray(r.apps)) fileIndex.addKnownAppNames(r.apps); })
-    .catch(() => {});
 }, 250).unref?.();
 // Windows 11: the tray icon is shown next to the clock once (wintray.mjs); after that, hiding it again is up to them.
 // Explorer adds its entry a moment after the icon appears, so it's looked for a few times.

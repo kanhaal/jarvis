@@ -901,6 +901,27 @@ pub fn self_test() -> Vec<(&'static str, bool)> {
                 && downsample_bgra_to_rgb(&[], 0, 0, 1, 1).is_empty()
                 && frame_signature_bgra(&[], 0, 0).is_empty()
         }),
+        ("pick_tab_index handles numbers, ordinals, last, browser suffixes, and fuzzy titles", {
+            let tabs = vec![
+                "Inbox - Gmail - Google Chrome".into(),
+                "YouTube - Audio playing - Brave".into(),
+                "kanhaal/jarvis · GitHub - Microsoft Edge".into(),
+                "WhatsApp Web".into(),
+            ];
+            let s = vec![serde_json::json!({"do":"switch_tab","text":"YouTube"})];
+            pick_tab_index(&tabs, "1") == Some(0)
+                && pick_tab_index(&tabs, "second") == Some(1)
+                && pick_tab_index(&tabs, "3rd") == Some(2)
+                && pick_tab_index(&tabs, "last") == Some(3)
+                && pick_tab_index(&tabs, "-1") == Some(3)
+                && pick_tab_index(&tabs, "youtube") == Some(1)
+                && pick_tab_index(&tabs, "gmail") == Some(0)
+                && pick_tab_index(&tabs, "jarvis github") == Some(2)
+                && pick_tab_index(&tabs, "whatsapp") == Some(3)
+                && pick_tab_index(&tabs, "nonexistent").is_none()
+                && pick_tab_index(&[], "1").is_none()
+                && !plan_needs_controls(&s)
+        }),
     ]
 }
 
@@ -1122,6 +1143,94 @@ pub fn parse_daemon_request(line: &str) -> Option<(u64, String, Vec<String>)> {
         Some(_) => return None,
     };
     Some((id, cmd, args))
+}
+
+/// Picks the best tab index from visible tab titles for numeric, ordinal, "last", or fuzzy title queries.
+pub fn pick_tab_index(titles: &[String], query: &str) -> Option<usize> {
+    if titles.is_empty() {
+        return None;
+    }
+    let raw = query.trim().to_lowercase();
+    if raw.is_empty() {
+        return None;
+    }
+    if matches!(raw.as_str(), "last" | "final" | "-1") {
+        return Some(titles.len() - 1);
+    }
+    let ordinal = match raw.as_str() {
+        "first" | "1st" | "one" => Some(1usize),
+        "second" | "2nd" | "two" => Some(2),
+        "third" | "3rd" | "three" => Some(3),
+        "fourth" | "4th" | "four" => Some(4),
+        "fifth" | "5th" | "five" => Some(5),
+        "sixth" | "6th" | "six" => Some(6),
+        "seventh" | "7th" | "seven" => Some(7),
+        "eighth" | "8th" | "eight" => Some(8),
+        "ninth" | "9th" | "nine" => Some(9),
+        _ => raw.parse::<usize>().ok().filter(|&n| (1..=99).contains(&n)),
+    };
+    if let Some(n) = ordinal {
+        return (n >= 1 && n <= titles.len()).then_some(n - 1);
+    }
+    let clean = |s: &str| -> String {
+        let mut t = s.trim().to_string();
+        loop {
+            let before = t.len();
+            for suffix in [
+                " - google chrome",
+                " - brave",
+                " - microsoft edge",
+                " - mozilla firefox",
+                " - audio playing",
+                " - memory saver",
+                " - active",
+                " - high memory usage",
+            ] {
+                if t.len() >= suffix.len() && t.is_char_boundary(t.len() - suffix.len()) {
+                    let cut = t.len() - suffix.len();
+                    if t[cut..].eq_ignore_ascii_case(suffix) {
+                        t.truncate(cut);
+                        t = t.trim().to_string();
+                        break;
+                    }
+                }
+            }
+            if t.len() == before {
+                break;
+            }
+        }
+        fold(&t)
+    };
+    let q = clean(&raw);
+    if q.is_empty() {
+        return None;
+    }
+    let q_words: Vec<&str> = q.split_whitespace().collect();
+    let mut best: Option<(u8, usize, usize)> = None; // (rank lower=better, len, idx)
+    for (idx, title) in titles.iter().enumerate() {
+        let c = clean(title);
+        if c.is_empty() {
+            continue;
+        }
+        let rank = if c == q {
+            0
+        } else if c.starts_with(&q) {
+            1
+        } else if match_score(&c, &q) <= 1 {
+            2
+        } else if c.contains(&q) {
+            3
+        } else if !q_words.is_empty() && q_words.iter().all(|w| c.contains(w)) {
+            4
+        } else {
+            continue;
+        };
+        let cand = (rank, c.len(), idx);
+        if best.is_none_or(|b| cand < b) {
+            best = Some(cand);
+        }
+    }
+    best.map(|b| b.2)
 }
 
 #[cfg(test)]

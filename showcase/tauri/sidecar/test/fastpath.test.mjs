@@ -287,4 +287,31 @@ for (const bad of [
   fpPosix.clear();
 }
 
+// Fast-path tab switching (numbered, ordinal, last, named), safety gating, and dedupe.
+{
+  assert.equal(matchFastIntent('tab 2', { platform: 'win32', allowActions: false }), null, 'tab switch gated by allowActions');
+  assert.deepEqual(matchFastIntent('tab 2', { platform: 'win32', allowActions: true })?.key, 'ctrl+2');
+  assert.deepEqual(matchFastIntent('go to tab 5', { platform: 'darwin', allowActions: true })?.key, 'cmd+5');
+  assert.deepEqual(matchFastIntent('switch to the third tab', { platform: 'win32', allowActions: true })?.key, 'ctrl+3');
+  assert.deepEqual(matchFastIntent('last tab', { platform: 'win32', allowActions: true })?.key, 'ctrl+9');
+  assert.deepEqual(matchFastIntent('first tab', { platform: 'darwin', allowActions: true })?.key, 'cmd+1');
+  const named = matchFastIntent('switch to the youtube tab', { platform: 'win32', allowActions: true });
+  assert.equal(named?.kind, 'switch_tab');
+  assert.equal(named?.query, 'youtube');
+  assert.equal(matchFastIntent('switch to new tab', { platform: 'win32', allowActions: true }), null, 'reserved "new" excluded from switch_tab');
+  assert.equal(matchFastIntent('new tab', { platform: 'win32', allowActions: true })?.kind, 'shortcut');
+
+  const fp = createFastPath({ platform: 'win32', allowActions: () => true, home: '/tmp/u', execute: async () => true });
+  fp.newTurn();
+  assert.equal(fp.feedPartial('go to tab 3'), true);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fp.consumeToolCall('switch_tab', { tab: '3' })?.key, 'ctrl+3');
+
+  fp.newTurn();
+  assert.equal(fp.feedPartial('switch to github tab'), true);
+  await new Promise((r) => setTimeout(r, 210));
+  assert.equal(fp.consumeToolCall('act_in_app', { steps: [{ do: 'switch_tab', text: 'GitHub' }] })?.key, 'tab:github');
+  fp.clear();
+}
+
 console.log('fastpath tests: passed');

@@ -228,6 +228,7 @@ pub(crate) fn set_esc(app: &AppHandle, label: &str, on: bool) {
         up.retain(|l| app.get_webview_window(l).is_some());
         !up.is_empty()
     });
+    OVERLAY_UP.store(any, Ordering::Relaxed);
     HOTKEYS.with(|h| {
         let mut h = h.borrow_mut();
         let Some((manager, _)) = h.as_mut() else { return };

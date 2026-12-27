@@ -12,9 +12,10 @@
   // Points spread evenly over a sphere (golden spiral). Enough to read as a globe at the default size.
   const sphere = (n) => Array.from({ length: n }, (_, i) => {
     const y = 1 - (2 * (i + 0.5)) / n, r = Math.sqrt(1 - y * y), a = i * 2.39996;
-    return [Math.cos(a) * r, y, Math.sin(a) * r];
+    const x = Math.cos(a) * r, z = Math.sin(a) * r;
+    return [x, y, z, Math.atan2(z, x) * 5];
   });
-  const DOTS = { default: sphere(520), small: sphere(260) };
+  const DOTS = { default: sphere(360), small: sphere(200) };
 
   // HUD glyphs for the blob's moments, drawn as read-outs beside the globe: heart, bolt, alarm, anger, flame.
   const GLYPH = {
@@ -57,7 +58,7 @@
       const wavy = mode === 'talk' || mode === 'listen' ? v : A === 'hype' ? 0.7 : 0.12;
       for (const p of dots) {
         // Ripples run over the surface: the voice raises them, a sound wave bulging the points outward.
-        const band = Math.sin(p[1] * 7 - t * (mode === 'talk' ? 9 : 3)) * 0.5 + Math.sin(Math.atan2(p[2], p[0]) * 5 + t * 4) * 0.5;
+        const band = Math.sin(p[1] * 7 - t * (mode === 'talk' ? 9 : 3)) * 0.5 + Math.sin(p[3] + t * 4) * 0.5;
         const r = rad * breath * (1 + wavy * 0.16 * band);
         let x = p[0] * cyw + p[2] * syw, z = -p[0] * syw + p[2] * cyw;
         const y = p[1] * cp - z * sp; z = p[1] * sp + z * cp;

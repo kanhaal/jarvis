@@ -482,6 +482,18 @@ export function createSystemController({
 
   async function battery() {
     if (platform === 'win32') {
+      const f = fastHands ? await fastHands(['battery']).catch(() => null) : null;
+      if (f?.ok && typeof f.hasBattery === 'boolean') {
+        if (!f.hasBattery) {
+          return { hasBattery: false, percent: null, charging: null, status: 'ac', minutesRemaining: null, text: 'No battery detected (running on AC power).' };
+        }
+        const percent = clamp(Number(f.percent));
+        const charging = !!f.charging;
+        const status = f.status || (charging ? 'charging' : 'discharging');
+        const minutesRemaining = typeof f.minutesRemaining === 'number' && Number.isFinite(f.minutesRemaining) ? Math.round(f.minutesRemaining) : null;
+        const tail = minutesRemaining != null ? `, about ${minutesRemaining} min remaining` : '';
+        return { hasBattery: true, percent, charging, status, minutesRemaining, text: `Battery is at ${percent}% (${status}${tail}).` };
+      }
       let parsed;
       const w = winWorker ? await winWorker.call('battery').catch(() => null) : null;
       if (w?.ok) {

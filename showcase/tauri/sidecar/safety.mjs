@@ -851,13 +851,45 @@ function parseRecipients(raw) {
   return parts;
 }
 
+/** Normalizes pasted Google Apps Script Web App URLs (strips quotes, multi-account /u/N, trailing /exec/, query/hash). */
+export function normalizeWorkspaceUrl(raw) {
+  let s = String(raw ?? '').trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")) || (s.startsWith('`') && s.endsWith('`'))) {
+    s = s.slice(1, -1).trim();
+  }
+  if (!s) return '';
+  let u;
+  try { u = new URL(s); } catch { return s; }
+  if (u.hostname.toLowerCase() === 'script.google.com') {
+    u.pathname = u.pathname
+      .replace(/^\/macros\/u\/\d+\/s\//, '/macros/s/')
+      .replace(/^\/a\/macros\/([^/]+)\/u\/\d+\/s\//, '/a/macros/$1/s/')
+      .replace(/\/+$/, '');
+    if (u.pathname.endsWith('/exec')) {
+      u.search = '';
+      u.hash = '';
+    }
+  }
+  return u.toString();
+}
+
 /** Google Apps Script Web App URL check: must be https://script.google.com/macros/s/.../exec (or domain /a/macros/.../exec) with no credentials. */
 export function checkWorkspaceUrl(url) {
+  const normalized = normalizeWorkspaceUrl(url);
   let u;
-  try { u = new URL(String(url ?? '').trim()); } catch {
+  try { u = new URL(normalized); } catch {
     return verdict(BLOCK, 'Google Workspace URL must be an https://script.google.com/macros/s/.../exec Web App deployment URL.');
   }
-  if (u.protocol !== 'https:' || u.username || u.password || u.hostname.toLowerCase() !== 'script.google.com' || !WORKSPACE_PATH_RE.test(u.pathname)) {
+  if (u.protocol !== 'https:' || u.username || u.password || u.hostname.toLowerCase() !== 'script.google.com') {
+    return verdict(BLOCK, 'Google Workspace URL must be an https://script.google.com/macros/s/.../exec Web App deployment URL.');
+  }
+  if (!WORKSPACE_PATH_RE.test(u.pathname)) {
+    if (u.pathname.endsWith('/dev')) {
+      return verdict(BLOCK, 'That is a /dev test deployment link. In Apps Script, open Deploy → New deployment → Web app and copy the production /exec URL.');
+    }
+    if (/^\/(?:home\/projects\/|d\/|u\/\d+\/home\/projects\/)/.test(u.pathname)) {
+      return verdict(BLOCK, 'That is the Apps Script editor link, not the Web App URL. Click Deploy → New deployment → Web app and copy the /exec URL.');
+    }
     return verdict(BLOCK, 'Google Workspace URL must be an https://script.google.com/macros/s/.../exec Web App deployment URL.');
   }
   return verdict(SAFE);
@@ -1050,6 +1082,8 @@ export function isSensitiveScreenWindow({ app = '', exe = '', title = '' } = {})
 
 export const FAST_SAFE_SHORTCUTS = new Set([
   'ctrl+t', 'cmd+t', 'ctrl+tab', 'ctrl+shift+tab', 'ctrl+shift+t', 'cmd+shift+t',
+  'ctrl+1', 'ctrl+2', 'ctrl+3', 'ctrl+4', 'ctrl+5', 'ctrl+6', 'ctrl+7', 'ctrl+8', 'ctrl+9',
+  'cmd+1', 'cmd+2', 'cmd+3', 'cmd+4', 'cmd+5', 'cmd+6', 'cmd+7', 'cmd+8', 'cmd+9',
   'ctrl+r', 'cmd+r', 'alt+left', 'cmd+[', 'alt+right', 'cmd+]',
   'ctrl+=', 'cmd+=', 'ctrl+-', 'cmd+-', 'ctrl+0', 'cmd+0', 'f11', 'ctrl+cmd+f',
   'ctrl+f', 'cmd+f', 'ctrl+l', 'cmd+l', 'win+d',
@@ -1137,6 +1171,13 @@ export function checkFastPathAction(intent, home = process.env.HOME || process.e
       const key = String(intent.key ?? '').trim().toLowerCase();
       if (!FAST_SAFE_SHORTCUTS.has(key)) return verdict(BLOCK, 'Shortcut not allowed on speculative fast-path.');
       return verdict(SAFE, 'safe navigation shortcut');
+    }
+    case 'switch_tab': {
+      const q = String(intent.query ?? '').trim();
+      if (!q || q.length > 60 || /[\x00-\x1f\x7f;&|`$<>/\\]/.test(q)) {
+        return verdict(BLOCK, 'Invalid tab name for fast-path switch.');
+      }
+      return verdict(SAFE, 'safe tab switch');
     }
     case 'window': {
       const action = String(intent.action ?? '').trim().toLowerCase();

@@ -143,6 +143,17 @@ fn dispatch(cmd: &str, args: &[String]) -> Value {
         }
         // Where the user is right now: the app in front (never Jarvis), its window's title, and a browser's address.
         "front" => {
+            if arg(1) == Some("lite") {
+                let mut o = json!({ "ok": true });
+                if let Some((app, exe, title)) = win::front_summary() {
+                    o["app"] = app.into();
+                    o["exe"] = exe.into();
+                    if !title.is_empty() {
+                        o["title"] = title.into();
+                    }
+                }
+                return o;
+            }
             let mut o = json!({ "ok": true });
             let Some(w) = resolve("front") else { return o };
             o["app"] = w.app.clone().into();
@@ -158,6 +169,42 @@ fn dispatch(cmd: &str, args: &[String]) -> Value {
             }
             o
         }
+        "battery" => win::battery_status(),
+        "tabs" => {
+            let t = arg(1).unwrap_or("front");
+            let mut w = resolve(t);
+            let mut list = w.as_ref().map(uia::list_tabs).unwrap_or_default();
+            if list.is_empty() && t == "front" {
+                if let Some(bw) = resolve("app:browser") {
+                    let bt = uia::list_tabs(&bw);
+                    if !bt.is_empty() {
+                        w = Some(bw);
+                        list = bt;
+                    }
+                }
+            }
+            let Some(win_ref) = w else { return err(&no_window(t)) };
+            let tabs: Vec<Value> = list
+                .into_iter()
+                .enumerate()
+                .map(|(i, (_, title, selected, _))| json!({ "index": i + 1, "title": title, "selected": selected }))
+                .collect();
+            json!({ "ok": true, "window": win_info(&win_ref), "tabs": tabs })
+        }
+        "switch-tab" => {
+            let (Some(t), Some(query)) = (arg(1), arg(2)) else { return err("usage: switch-tab <target> <query>") };
+            let mut target_win = resolve(t);
+            if t == "front" {
+                let has_tabs = target_win.as_ref().is_some_and(|w| logic::is_browser(&w.exe) || !uia::list_tabs(w).is_empty());
+                if !has_tabs {
+                    if let Some(bw) = resolve("app:browser") {
+                        target_win = Some(bw);
+                    }
+                }
+            }
+            let Some(w) = target_win else { return err(&no_window(t)) };
+            act::run_switch_tab(&w, query)
+        }
         "locate" => {
             let Some(t) = arg(1) else { return err("usage: locate <target>") };
             if t == "screen" {
@@ -167,10 +214,15 @@ fn dispatch(cmd: &str, args: &[String]) -> Value {
             json!({ "ok": true, "window": win_info(&w) })
         }
         "focus" => {
-            let Some(t) = arg(1) else { return err("usage: focus <target>") };
+            let Some(t) = arg(1) else { return err("usage: focus <target> [focus|maximize|minimize|restore]") };
             let Some(w) = resolve(t) else { return err(&no_window(t)) };
-            let focused = win::bring_to_front(&w);
-            json!({ "ok": true, "focused": focused, "window": win_info(&w) })
+            let action = arg(2).unwrap_or("focus").to_lowercase();
+            let focused = if action == "focus" {
+                win::bring_to_front(&w)
+            } else {
+                win::window_action(&w, &action)
+            };
+            json!({ "ok": true, "focused": focused, "action": action, "window": win_info(&w) })
         }
         "capture" => {
             let (Some(file), Some(target)) = (arg(1), arg(2)) else { return err("usage: capture <out> <target> [max] [thumb thumbMax]") };
@@ -201,35 +253,48 @@ fn dispatch(cmd: &str, args: &[String]) -> Value {
             let quality = arg(3).and_then(|q| q.parse::<u8>().ok()).unwrap_or(72).clamp(30, 95);
             let privacy = arg(4) == Some("privacy");
             let prev_sig = arg(5).and_then(logic::base64_decode).filter(|b| b.len() == 64);
-            let front_win = (target == "screen").then(|| resolve("front")).flatten();
             if privacy && target == "screen" {
                 if let Some(name) = win::front_hands_off() {
                     return json!({ "ok": true, "skipped": "hands_off", "app": name });
                 }
             }
-            let (shot, mut o) = if target == "screen" {
+            if target == "screen" {
+                let front_info = win::front_summary().map(|(app, exe, title)| json!({ "app": app, "exe": exe, "title": title }));
                 let m = win::primary();
-                let Some(s) = capture::grab_screen_bgra(m.px) else { return err("Screen capture failed.") };
-                let mut obj = json!({ "ok": true, "what": "screen", "mime": "image/jpeg", "bounds": m.pt().ints() });
-                if let Some(f) = &front_win {
-                    let title = if win::front_pid() == Some(f.pid) { win::front_title() } else { f.title.clone() };
-                    obj["front"] = json!({ "app": f.app, "exe": f.exe, "title": title });
-                }
-                (s, obj)
-            } else {
-                let Some(w) = resolve(target) else { return err(&no_window(target)) };
-                let Some((s, _)) = capture::grab_window_bgra(win::hwnd(w.id)) else { return err("Window capture failed.") };
-                (s, json!({ "ok": true, "mime": "image/jpeg", "window": win_info(&w) }))
-            };
+                return match capture::capture_screen_mem(m.px, max, quality, prev_sig.as_deref()) {
+                    Ok(capture::CaptureMem::Unchanged { sig }) => {
+                        let mut u = json!({ "ok": true, "unchanged": true, "sig": logic::base64_encode(&sig) });
+                        if let Some(f) = front_info {
+                            u["front"] = f;
+                        }
+                        u
+                    }
+                    Ok(capture::CaptureMem::Frame { jpeg, pixels, sig }) => {
+                        let mut obj = json!({
+                            "ok": true,
+                            "what": "screen",
+                            "mime": "image/jpeg",
+                            "bounds": m.pt().ints(),
+                            "pixels": pixels,
+                            "data": logic::base64_encode(&jpeg),
+                            "sig": logic::base64_encode(&sig)
+                        });
+                        if let Some(f) = front_info {
+                            obj["front"] = f;
+                        }
+                        obj
+                    }
+                    Err(e) => err(&format!("Couldn't encode the screenshot: {e}")),
+                };
+            }
+            let Some(w) = resolve(target) else { return err(&no_window(target)) };
+            let Some((shot, _)) = capture::grab_window_bgra(win::hwnd(w.id)) else { return err("Window capture failed.") };
+            let mut o = json!({ "ok": true, "mime": "image/jpeg", "window": win_info(&w) });
             let sig = logic::frame_signature_bgra(&shot.rgba, shot.w, shot.h);
             let sig_b64 = logic::base64_encode(&sig);
             if let Some(prev) = prev_sig {
                 if logic::signature_diff(&prev, &sig) < 0.025 {
-                    let mut u = json!({ "ok": true, "unchanged": true, "sig": sig_b64 });
-                    if let Some(f) = o.get("front") {
-                        u["front"] = f.clone();
-                    }
-                    return u;
+                    return json!({ "ok": true, "unchanged": true, "sig": sig_b64 });
                 }
             }
             match capture::encode_jpeg_bgra(&shot, max, quality) {

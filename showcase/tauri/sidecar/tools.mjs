@@ -362,9 +362,9 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
         }
         return { ok: false };
       }
-      if (act === 'focus' && HANDS) {
+      if (['focus', 'maximize', 'minimize', 'restore'].includes(act) && HANDS) {
         const spec = t === 'front' || t.startsWith('window:') ? t : `app:${t}`;
-        const h = await hands('focus', spec).catch(() => null);
+        const h = await hands('focus', spec, act).catch(() => null);
         if (h?.ok && h.focused) return { ok: true, focused: true, app: h.window?.app || t, title: h.window?.title || '' };
       }
       if (winWorker) {
@@ -590,7 +590,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     ink.watch.unref?.();
   }
   // Steps that change what a window shows: the agent doing one is the screen changing under a drawing.
-  const CHANGING = new Set(['click', 'click_text', 'press_button', 'key', 'click_at', 'choose']);
+  const CHANGING = new Set(['click', 'click_text', 'press_button', 'key', 'click_at', 'choose', 'switch_tab']);
   const agentChangesScreen = () => { if (windowBound() && !ink.active) screenChanged('agent'); };
   const toClipboard = async (text) => {
     if (process.platform === 'win32' && winWorker) {
@@ -932,14 +932,15 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       },
       {
         name: 'act_in_app',
-        description: "Do things in another app for the user: click, fill in forms, pick from dropdowns and date pickers, scroll, press keys. Steps run in order; put a whole task in one call. {do:'click_text', text} clicks a link, button or tab by its visible words (no read_window needed). {do:'fill', field, text} fills one text field: field is its label or placeholder as shown (or id), it replaces the text and checks it took; use one fill per field, never click a label and type. {do:'choose', field, option} picks an option in a dropdown, select menu, type-to-search box or picker: it opens it, types or scrolls through the list (hundreds of options, even lists that only load rows as they scroll) and picks; field is its label or id. Never scroll a dropdown list yourself. To go to a web address, use the open tool (instant), not the address bar. To search a site that has a search page (YouTube, Google, Amazon, Wikipedia…), open its search URL (e.g. https://www.youtube.com/results?search_query=…) instead of typing into its search box, unless the user asks you to use the box: then fill it (fill replaces any old search) and press return. Many identical buttons or fields (a Reply under every post): add near, words from that item (author or first words of the post), to click_text or fill and it uses the one belonging to that item, scrolling to it. {do:'scroll', direction:'down'|'up'|'left'|'right', amount, text or id} scrolls the page, or the list or panel under that text or control; needed only for content that loads as you scroll: {do:'scroll', direction:'down', to_end:true} keeps going until the feed stops loading more, in one step; then read_window lists everything that loaded. Things already on the page don't need scrolling: click_text, fill and draw find them anywhere on it and scroll there themselves. {do:'click', id}; {do:'key', key} e.g. 'return', 'tab', 'escape'; {do:'type', text} only when the cursor is already in a text field; {do:'click_at', x, y} pixels in your latest screenshot, last resort; {do:'wait', seconds}. Dates: fill the date field with the date as the page shows dates (e.g. 10/30/2026); if a calendar opens instead, choose the month and year, then click_text the day (its label often reads like 'Choose Friday, October 30th, 2026'). After the steps the result lists the window's controls and text as they are now (after scrolls too), with fresh ids and field values, so check them there instead of calling read_window again. Every item on a long page ('reply to each post'): scroll with to_end if it loads more, one read_window, then one act_in_app call doing every item with near. Never survey a page by scrolling and screenshotting, and never stop at the first screenful. Never submit payments, send messages or delete things unless the user clearly asked for exactly that; showing or pointing at a button is not a request to click it. Clicks on delete, pay, send or sign-out buttons always ask the user first, so when they asked you to click one, call act_in_app right away instead of asking in your reply; the app asks them. After a click that sends (Reply, Send, Post, Comment, Submit), take_screenshot to check it went through before saying so.",
+        description: "Do things in another app for the user: click, switch tabs, fill in forms, pick from dropdowns and date pickers, scroll, press keys. Steps run in order; put a whole task in one call. {do:'click_text', text, button?:'left'|'right'|'double'} clicks a link, button or tab by its visible words (no read_window needed; uses UIA + automatic OCR fallback). {do:'switch_tab', text?, index?} switches a browser or app tab by title, number, ordinal, or 'last'. {do:'fill', field, text} fills one text field: field is its label or placeholder as shown (or id), it replaces the text and checks it took; use one fill per field, never click a label and type. {do:'choose', field, option} picks an option in a dropdown, select menu, type-to-search box or picker: it opens it, types or scrolls through the list (hundreds of options, even lists that only load rows as they scroll) and picks; field is its label or id. Never scroll a dropdown list yourself. To go to a web address, use the open tool (instant), not the address bar. To search a site that has a search page (YouTube, Google, Amazon, Wikipedia…), open its search URL (e.g. https://www.youtube.com/results?search_query=…) instead of typing into its search box, unless the user asks you to use the box: then fill it (fill replaces any old search) and press return. Many identical buttons or fields (a Reply under every post): add near, words from that item (author or first words of the post), to click_text or fill and it uses the one belonging to that item, scrolling to it. {do:'scroll', direction:'down'|'up'|'left'|'right', amount, text or id} scrolls the page, or the list or panel under that text or control; needed only for content that loads as you scroll: {do:'scroll', direction:'down', to_end:true} keeps going until the feed stops loading more, in one step; then read_window lists everything that loaded. Things already on the page don't need scrolling: click_text, fill and draw find them anywhere on it and scroll there themselves. {do:'click', id, button?}; {do:'key', key} e.g. 'return', 'tab', 'escape'; {do:'type', text} only when the cursor is already in a text field; {do:'click_at', x, y, button?} pixels in your latest screenshot, last resort; {do:'wait', seconds}. Dates: fill the date field with the date as the page shows dates (e.g. 10/30/2026); if a calendar opens instead, choose the month and year, then click_text the day (its label often reads like 'Choose Friday, October 30th, 2026'). After the steps the result lists the window's controls and text as they are now (after scrolls too), with fresh ids and field values, so check them there instead of calling read_window again. Every item on a long page ('reply to each post'): scroll with to_end if it loads more, one read_window, then one act_in_app call doing every item with near. Never survey a page by scrolling and screenshotting, and never stop at the first screenful. Never submit payments, send messages or delete things unless the user clearly asked for exactly that; showing or pointing at a button is not a request to click it. Clicks on delete, pay, send or sign-out buttons always ask the user first, so when they asked you to click one, call act_in_app right away instead of asking in your reply; the app asks them. After a click that sends (Reply, Send, Post, Comment, Submit), take_screenshot to check it went through before saying so.",
         parameters: z.object({
           target: z.string().optional(),
           steps: z.array(z.object({
             // read_window and take_screenshot aren't steps (the result already shows the window), but models put them
             // in anyway; they're dropped instead of failing the whole call.
-            do: z.enum(['click_text', 'fill', 'choose', 'scroll', 'set', 'focus', 'click', 'type', 'key', 'click_at', 'wait', 'read_window', 'take_screenshot', 'screenshot']),
-            id: z.number().int().optional(), field: z.string().optional(), text: z.string().optional(), option: z.string().optional(), near: z.string().optional(),
+            do: z.enum(['click_text', 'switch_tab', 'fill', 'choose', 'scroll', 'set', 'focus', 'click', 'type', 'key', 'click_at', 'wait', 'read_window', 'take_screenshot', 'screenshot']),
+            id: z.number().int().optional(), index: z.number().int().optional(), button: z.enum(['left', 'right', 'double']).optional(),
+            field: z.string().optional(), text: z.string().optional(), option: z.string().optional(), near: z.string().optional(),
             key: z.string().optional(), direction: z.enum(['down', 'up', 'left', 'right']).optional(), amount: z.number().int().optional(), to_end: z.boolean().optional(),
             x: z.number().optional(), y: z.number().optional(), seconds: z.number().optional(),
           })).min(1).max(40),
@@ -1000,7 +1001,8 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
             }
             delete s.label;
           }
-          const canSkipRead = fastActions() && liveVision() && mapped.every((s) => ['click_at', 'scroll', 'key', 'type', 'wait'].includes(s.do));
+          const pureNav = mapped.every((s) => ['scroll', 'key', 'switch_tab', 'wait'].includes(s.do));
+          const canSkipRead = fastActions() && (pureNav || (liveVision() && mapped.every((s) => ['click_at', 'scroll', 'key', 'type', 'switch_tab', 'wait'].includes(s.do))));
           const plan = { steps: mapped, ...(fastActions() ? { fast: true } : {}), ...(canSkipRead ? { skip_read: true } : {}), ...(rememberAllow ? { keep_front: true } : {}), ...(t === 'front' ? {} : t.startsWith('window:') ? { window: +t.slice(7) } : { app: t }) };
           const act = () => runAct(plan, ctx);
           let res;
@@ -1033,6 +1035,41 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
             lastRead = { win: res.window.id, app: res.window.app, controls: res.controls, turn };
             return `In ${res.window.app}: ${res.done.join(', ')}.${note}\nNow showing: ${res.window.title || res.window.app}\n${controlList(res.controls, res.texts)}`;
           }
+        },
+      },
+      {
+        name: 'switch_tab',
+        description: "Switch directly to a browser or app tab by visible title, number (1..N), ordinal ('first', 'second'), or 'last'. target defaults to 'front' (falls back to open browser).",
+        parameters: z.object({
+          tab: z.string().min(1).max(120),
+          target: z.string().max(120).optional(),
+        }),
+        execute: async ({ tab, target = 'front' }) => {
+          if (!allowActions()) throw new Error(actionsOff);
+          const q = String(tab ?? '').trim();
+          const t = String(target || 'front').trim() || 'front';
+          const spec = t === 'front' || t.startsWith('window:') ? t : `app:${t}`;
+          agentChangesScreen();
+          lastRead = null;
+          if (process.platform === 'win32') {
+            const res = await hands('switch-tab', spec, q);
+            if (lastShot) { lastShot.used = true; lastShot.usedAt = Date.now(); }
+            if (res?.ok === false) throw new Error(res.error || `Couldn't switch to tab "${q}".`);
+            return `Switched to tab "${res?.tab || q}"${res?.window?.app ? ` in ${res.window.app}` : ''}.`;
+          }
+          const ord = { first: '1', '1st': '1', second: '2', '2nd': '2', third: '3', '3rd': '3', fourth: '4', '4th': '4', fifth: '5', '5th': '5', sixth: '6', '6th': '6', seventh: '7', '7th': '7', eighth: '8', '8th': '8', ninth: '9', '9th': '9', last: '9', final: '9' };
+          const n = ord[q.toLowerCase()] ?? (/^[1-9]$/.test(q) ? q : null);
+          if (n) {
+            const key = `${process.platform === 'darwin' ? 'cmd' : 'ctrl'}+${n}`;
+            const res = await hands('act', JSON.stringify({ fast: true, skip_read: true, steps: [{ do: 'key', key }] }));
+            if (lastShot) { lastShot.used = true; lastShot.usedAt = Date.now(); }
+            if (res?.ok === false) throw new Error(res.error || `Couldn't switch to tab ${n}.`);
+            return `Switched to tab ${n}.`;
+          }
+          const res = await hands('act', JSON.stringify({ fast: true, skip_read: true, ...(t === 'front' ? {} : t.startsWith('window:') ? { window: +t.slice(7) } : { app: t }), steps: [{ do: 'click_text', text: q }] }));
+          if (lastShot) { lastShot.used = true; lastShot.usedAt = Date.now(); }
+          if (res?.ok === false) throw new Error(res.error || `No tab matching "${q}".`);
+          return `Switched to tab "${q}".`;
         },
       },
     ] : []),
@@ -1463,6 +1500,13 @@ A drawing stays until the user clears it or the window changes; your next drawin
     const r = await callHands(['front'], { timeout: 900, priority: 'low' }).catch(() => null);
     try { const f = JSON.parse(r?.stdout.trim().split('\n').pop() || '{}'); return f.app ? f : null; } catch { return null; }
   }
+  // O(1) foreground window summary ({ app, exe, title }) without EnumWindows or UIA browser_address.
+  async function frontLite() {
+    if (!HANDS) return null;
+    if (process.platform !== 'win32') return frontNow();
+    const r = await callHands(['front', 'lite'], { timeout: 600, priority: 'low' }).catch(() => null);
+    try { const f = JSON.parse(r?.stdout.trim().split('\n').pop() || '{}'); return f.app ? f : null; } catch { return null; }
+  }
   // The front window's bounds ([x, y, w, h], screen points) for game mode, or null (no helper, no permission, too slow).
   async function frontBounds() {
     if (!HANDS) return null;
@@ -1477,5 +1521,5 @@ A drawing stays until the user clears it or the window changes; your next drawin
     lastShot = { ...shotMap(bounds, ...pixels, scale), bounds, win: null, turn, live: true, at: at ?? Date.now() };
     return true;
   }
-  return { tools, hands, focusWindow, whereNow, frontNow, frontBounds, ink: inkEvents, nextTurn: () => ++turn, syncLiveShot };
+  return { tools, hands, focusWindow, whereNow, frontNow, frontLite, frontBounds, ink: inkEvents, nextTurn: () => ++turn, syncLiveShot };
 }

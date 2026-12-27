@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    CAPTUREBLT, DIB_RGB_COLORS, HDC, SRCCOPY,
+    CAPTUREBLT, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 
@@ -141,21 +141,118 @@ pub fn pixels_of(win: Option<&Win>) -> Option<(Shot, Rect)> {
     }
 }
 
-/// Encodes a raw GDI BGRA picture into memory as JPEG in a single BGRA->RGB downsample pass (never enlarged).
-pub fn encode_jpeg_bgra(s: &Shot, max: Option<u32>, quality: u8) -> Result<(Vec<u8>, [u32; 2]), String> {
-    let long = s.w.max(s.h) as u32;
+struct ScreenScratch {
+    w: i32,
+    h: i32,
+    mem: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u8,
+}
+
+impl Drop for ScreenScratch {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.mem, self.old);
+            let _ = DeleteObject(self.bmp.into());
+            let _ = DeleteDC(self.mem);
+        }
+    }
+}
+
+thread_local! {
+    static SCREEN_SCRATCH: std::cell::RefCell<Option<ScreenScratch>> = const { std::cell::RefCell::new(None) };
+}
+
+pub enum CaptureMem {
+    Unchanged { sig: Vec<u8> },
+    Frame { jpeg: Vec<u8>, pixels: [u32; 2], sig: Vec<u8> },
+}
+
+/// Captures the screen into a reusable per-resolution DIBSection with zero full-frame heap copy.
+pub fn capture_screen_mem(r: RECT, max: Option<u32>, quality: u8, prev_sig: Option<&[u8]>) -> Result<CaptureMem, String> {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if w <= 0 || h <= 0 {
+        return Err("bad screen size".into());
+    }
+    SCREEN_SCRATCH.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.as_ref().is_none_or(|sc| sc.w != w || sc.h != h) {
+            *slot = None;
+            unsafe {
+                let screen = GetDC(None);
+                let mem = CreateCompatibleDC(Some(screen));
+                let bmi = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: w,
+                        biHeight: -h,
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let mut bits: *mut c_void = std::ptr::null_mut();
+                let bmp = CreateDIBSection(Some(mem), &bmi, DIB_RGB_COLORS, &mut bits, None, 0);
+                ReleaseDC(None, screen);
+                let Ok(bmp) = bmp else {
+                    let _ = DeleteDC(mem);
+                    return Err("CreateDIBSection failed".into());
+                };
+                if bits.is_null() {
+                    let _ = DeleteObject(bmp.into());
+                    let _ = DeleteDC(mem);
+                    return Err("CreateDIBSection returned null bits".into());
+                }
+                let old = SelectObject(mem, bmp.into());
+                *slot = Some(ScreenScratch { w, h, mem, bmp, old, bits: bits as *mut u8 });
+            }
+        }
+        let sc = slot.as_ref().unwrap();
+        let ok = unsafe {
+            let screen = GetDC(None);
+            let ok = BitBlt(sc.mem, 0, 0, w, h, Some(screen), r.left, r.top, SRCCOPY | CAPTUREBLT).is_ok();
+            ReleaseDC(None, screen);
+            ok
+        };
+        if !ok {
+            return Err("Screen capture failed.".into());
+        }
+        let n = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+        let bgra = unsafe { std::slice::from_raw_parts(sc.bits, n) };
+        let sig = crate::logic::frame_signature_bgra(bgra, w as usize, h as usize);
+        if let Some(prev) = prev_sig {
+            if crate::logic::signature_diff(prev, &sig) < 0.025 {
+                return Ok(CaptureMem::Unchanged { sig });
+            }
+        }
+        let (jpeg, pixels) = encode_jpeg_bgra_slice(bgra, w as usize, h as usize, max, quality)?;
+        Ok(CaptureMem::Frame { jpeg, pixels, sig })
+    })
+}
+
+/// Encodes a raw GDI BGRA buffer slice into memory as JPEG in a single BGRA->RGB downsample pass (never enlarged).
+pub fn encode_jpeg_bgra_slice(bgra: &[u8], w: usize, h: usize, max: Option<u32>, quality: u8) -> Result<(Vec<u8>, [u32; 2]), String> {
+    let long = w.max(h) as u32;
     let (nw, nh) = match max {
         Some(m) if long > m && m > 0 => {
             let k = m as f64 / long as f64;
-            (((s.w as f64 * k).round() as u32).max(1), ((s.h as f64 * k).round() as u32).max(1))
+            (((w as f64 * k).round() as u32).max(1), ((h as f64 * k).round() as u32).max(1))
         }
-        _ => (s.w as u32, s.h as u32),
+        _ => (w as u32, h as u32),
     };
-    let rgb_bytes = crate::logic::downsample_bgra_to_rgb(&s.rgba, s.w, s.h, nw as usize, nh as usize);
+    let rgb_bytes = crate::logic::downsample_bgra_to_rgb(bgra, w, h, nw as usize, nh as usize);
     let rgb = RgbImage::from_raw(nw, nh, rgb_bytes).ok_or("bad picture")?;
     let mut buf = Vec::with_capacity(48 * 1024);
     JpegEncoder::new_with_quality(&mut buf, quality).encode_image(&rgb).map_err(|e| e.to_string())?;
     Ok((buf, [nw, nh]))
+}
+
+/// Encodes a raw GDI BGRA picture into memory as JPEG in a single BGRA->RGB downsample pass (never enlarged).
+pub fn encode_jpeg_bgra(s: &Shot, max: Option<u32>, quality: u8) -> Result<(Vec<u8>, [u32; 2]), String> {
+    encode_jpeg_bgra_slice(&s.rgba, s.w, s.h, max, quality)
 }
 
 /// Encodes the picture into memory as JPEG in a single RGBA->RGB downsample pass (never enlarged).

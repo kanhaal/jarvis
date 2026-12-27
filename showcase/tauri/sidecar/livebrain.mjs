@@ -11,7 +11,7 @@
 import { resolveToolSchema } from '@kenkaiiii/gg-ai';
 import { unknownToolMessage } from '@kenkaiiii/gg-agent';
 import { createLive, val } from './live.mjs';
-import { createLiveDuplex, liveInteractionTools } from './liveduplex.mjs';
+import { compactDesc, createLiveDuplex, liveInteractionTools } from './liveduplex.mjs';
 import { liveThinkingOf } from './voicemode.mjs';
 import { SLOW_TOOLS } from './tools.mjs';
 
@@ -22,14 +22,7 @@ export const LIVE_GUIDANCE = `You're in a live voice call: everything you say is
 
 const VISION_GUIDANCE = `\nLive screen vision is active: you receive a continuous 1 FPS view of their desktop. Act directly with act_in_app or answer what you see without calling take_screenshot first unless tiny text requires a higher-resolution crop.`;
 const DUPLEX_GUIDANCE = `\nFull-duplex mode is active: start clear actions right away even before the user finishes speaking, keep spoken acknowledgements ultra-brief (a few words), and adapt instantly if they redirect you mid-task.`;
-const SKYDIVE_GUIDANCE = `\nSpeed mode is active: for desktop, system, media, scroll, shortcut, window, file, or open commands, call the tool IMMEDIATELY with ZERO pre-tool spoken filler (do NOT say "On it" or "One sec" first), then confirm in 1 to 4 words. To find or open any user file (PDF, document, image, video, download), call find_file with open: true directly instead of hunting in File Explorer. To switch to or launch an app, call focus_window or open once (never call open or start_app twice for the same app, and never take a screenshot just to confirm an app opened). Follow the user's exact request literally and autonomously without inventing unasked messaging, calling, or detour actions. Only speak a short beat before genuinely slow web searches, shell commands, or background agents.`;
-
-const compactDesc = (desc) => {
-  const s = String(desc ?? '');
-  if (s.length <= 320) return s;
-  const m = /^[^.!?\n]+[.!?]/.exec(s);
-  return m && m[0].length <= 320 ? m[0] : `${s.slice(0, 317).trimEnd()}…`;
-};
+const SKYDIVE_GUIDANCE = `\nSpeed mode is active: for desktop, system, media, scroll, shortcut, tab, window, file, or open commands, call the tool IMMEDIATELY with ZERO pre-tool spoken filler (do NOT say "On it" or "One sec" first), then confirm in 1 to 4 words. To switch browser/app tabs (by name, number, ordinal, or "last"), call switch_tab directly. For multi-step UI tasks (search + click + fill + submit), chain all ordered steps into a single act_in_app call: click_text uses UIA with automatic OCR fallback and supports button:'right'|'double', and switch_tab can be used as a step. To find or open any user file (PDF, document, image, video, download), call find_file with open: true directly instead of hunting in File Explorer. To switch to or launch an app, call focus_window or open once (never call open or start_app twice for the same app, and never take a screenshot just to confirm an app opened). Follow the user's exact request literally and autonomously without inventing unasked messaging, calling, or detour actions. Only speak a short beat before genuinely slow web searches, shell commands, or background agents.`;
 
 const declCache = new WeakMap();
 /** The tools as Live function declarations: [{functionDeclarations}] for the session's config.tools (memoized per tools array). */
@@ -42,7 +35,7 @@ export function liveDeclarations(tools, slow = SLOW_TOOLS, { compact = false } =
   for (const t of tools) {
     let schema;
     try { schema = resolveToolSchema(t); } catch { continue; } // unconvertible schema: left out
-    const description = compact ? compactDesc(t.description) : t.description;
+    const description = compact ? compactDesc(t.name, t.description) : t.description;
     functionDeclarations.push({ name: t.name, description, parametersJsonSchema: schema, ...(slow.has(t.name) ? { behavior: 'NON_BLOCKING' } : {}) });
   }
   const out = [{ functionDeclarations }];
@@ -79,7 +72,7 @@ export function createLiveBrain({
 }) {
   const running = new Map(); // call id → { ac, name }
   const held = []; // agent news waiting for a quiet moment
-  const liveSlow = fastActions ? new Set([...slow].filter((n) => !['system_control', 'media_control', 'list_windows', 'open', 'find_file', 'focus_window', 'list_files', 'read_file'].includes(n))) : slow;
+  const liveSlow = fastActions ? new Set([...slow].filter((n) => !['system_control', 'media_control', 'list_windows', 'open', 'find_file', 'focus_window', 'switch_tab', 'list_files', 'read_file'].includes(n))) : slow;
   const quiet = () => live.state === 'listening' && !running.size;
   const flush = () => { while (held.length && quiet()) live.pushNote(held.shift()); };
   const buildSystem = () => `${val(system) ?? ''}\n\n${LIVE_GUIDANCE}${liveVision ? VISION_GUIDANCE : ''}${duplex ? DUPLEX_GUIDANCE : ''}${fastActions ? SKYDIVE_GUIDANCE : ''}${langLine(val(speechLang))}`;

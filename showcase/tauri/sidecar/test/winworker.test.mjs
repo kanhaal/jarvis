@@ -194,4 +194,32 @@ const writeFake = (name, body) => {
   assert.ok(mainRs.includes('"focus"') && mainRs.includes('bring_to_front'), 'hands-win main.rs exposes focus command');
 }
 
+// Idle auto-teardown frees worker process when idle and transparently respawns on next call.
+{
+  const script = writeFake('idle-worker.mjs', `
+    import { createInterface } from 'node:readline';
+    const rl = createInterface({ input: process.stdin });
+    rl.on('line', (line) => {
+      const m = JSON.parse(line);
+      process.stdout.write(JSON.stringify({ id: m.id, ok: true, pid: process.pid }) + '\\n');
+    });
+  `);
+  let spawns = 0;
+  const w = createWinWorker({
+    platform: 'win32',
+    idleTimeoutMs: 60,
+    spawnFn: (_b, _a, opts) => { spawns++; return spawn(process.execPath, [script], opts); },
+  });
+  const r1 = await w.call('ping');
+  assert.equal(r1?.ok, true);
+  assert.equal(w.alive, true);
+  await new Promise((r) => setTimeout(r, 110));
+  assert.equal(w.alive, false, 'worker tears down after idleTimeoutMs');
+  const r2 = await w.call('ping');
+  assert.equal(r2?.ok, true);
+  assert.equal(spawns, 2, 'worker respawns transparently on next call');
+  assert.notEqual(r1.pid, r2.pid);
+  w.dispose();
+}
+
 console.log('winworker tests: passed');

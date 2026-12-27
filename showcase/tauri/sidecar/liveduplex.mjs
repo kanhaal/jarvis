@@ -25,6 +25,31 @@ function reasonFor(text) {
   return null;
 }
 
+const COMPACT_TOOL_DESCS = {
+  act_in_app: "Perform ordered UI steps in an app in ONE call (target: 'front', app name, or 'browser'). Steps: {do:'click_text', text, near?, button?:'left'|'right'|'double'} (UIA + auto OCR fallback, no read_window needed); {do:'switch_tab', text?, index?} (switch browser/app tab by title, number, or 'last'); {do:'fill', field, text, near?} (replace text & verify); {do:'choose', field, option} (open dropdown/picker & select); {do:'click', id, button?}; {do:'scroll', direction:'down'|'up'|'left'|'right', amount?, to_end?, text?, id?}; {do:'key', key} (e.g. 'return', 'tab', 'escape', 'ctrl+t'); {do:'type', text}; {do:'click_at', x, y, button?}; {do:'wait', seconds}. Put multi-step tasks (search, click, fill, submit) in one call.",
+  switch_tab: "Switch directly to a browser or app tab by visible title, number (1..N), ordinal ('first', 'second'), or 'last'. target defaults to 'front' (auto-falls back to open browser).",
+  read_window: "List visible controls (id, role, label, value), screen text, and offscreen text in a window. Needed before act_in_app steps that use numeric ids; not needed for click_text or switch_tab.",
+  draw: "Draw rings, arrows, boxes, highlights, or text marks on screen to point out buttons, text, or areas. Pass target text, element bounds, or normalized coords.",
+  google_workspace: "Access Gmail, Calendar, Drive, Docs, Sheets, and Tasks via the user's Apps Script Web App bridge. Use action 'configure' to set up once, or 'gmail_list_unread', 'gmail_search', 'calendar_get_events', 'drive_list_files', 'sheets_read', 'tasks_list', etc.",
+  open: "Open a URL, search URL, app, file, or folder directly and bring it to front. Prefer this over typing URLs into a browser address bar.",
+  find_file: "Find files in Downloads, Desktop, Documents, Pictures, Videos, or OneDrive by name, type, or latest. Pass open: true to launch the file immediately.",
+  focus_window: "Bring an open app/window to the front, or maximize, minimize, restore, snap_left, or snap_right it. Launches the app if not open when action is 'focus'.",
+  system_control: "Control volume, mute, brightness, battery status, power/lock, close_app, start_app, or quit_jarvis directly.",
+  media_control: "Control media playback (play_pause, next, previous, stop) or browser navigation shortcuts (browser_new_tab, browser_reload, browser_next_tab, browser_prev_tab, etc.).",
+};
+
+/** Compact tool description for Live modes without stripping step syntax or critical arguments. */
+export function compactDesc(name, desc) {
+  if (name && Object.prototype.hasOwnProperty.call(COMPACT_TOOL_DESCS, name)) {
+    return COMPACT_TOOL_DESCS[name];
+  }
+  const s = String(desc ?? '');
+  if (s.length <= 600) return s;
+  const cut = s.slice(0, 600);
+  const lastEnd = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '), cut.lastIndexOf('\n'));
+  return lastEnd >= 200 ? cut.slice(0, lastEnd + 1).trimEnd() : `${cut.slice(0, 597).trimEnd()}…`;
+}
+
 const duplexToolCache = new WeakMap();
 /** Converts Jarvis tools into Live Interactions API function tool definitions (memoized per tools array). */
 export function liveInteractionTools(tools, { compact = false } = {}) {
@@ -36,11 +61,7 @@ export function liveInteractionTools(tools, { compact = false } = {}) {
   for (const t of tools) {
     let parameters;
     try { parameters = resolveToolSchema(t); } catch { continue; }
-    let description = t.description;
-    if (compact && typeof description === 'string' && description.length > 320) {
-      const m = /^[^.!?\n]+[.!?]/.exec(description);
-      description = m && m[0].length <= 320 ? m[0] : `${description.slice(0, 317).trimEnd()}…`;
-    }
+    const description = compact ? compactDesc(t.name, t.description) : t.description;
     out.push({ type: 'function', name: t.name, description, parameters });
   }
   duplexToolCache.set(tools, { sig, out });

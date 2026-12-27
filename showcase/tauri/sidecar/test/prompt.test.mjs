@@ -128,12 +128,12 @@ assert.match(side, /\nSpeed: [^\n]*fewest, quickest steps[^\n]*same turn \(they 
 assert.ok(side.indexOf('\nSpeed: ') < side.indexOf('\nSeveral things in one request'), 'speed comes before the rules that lean on it');
 assert.ok(!/Be fast:|screenshot just that app/.test(side), 'no second copy of the speed rules');
 console.log('prompt (speed) tests: passed');
-// Live hands long app tasks to Classic's model (an operator agent) and checks each of its own steps with a look.
+// Live executes tab switches and multi-step UI tasks directly, and only delegates huge jobs when subagents is enabled.
 const liveLine = side.slice(side.indexOf('const LIVE_VOICE_LINE'), side.indexOf('\n', side.indexOf('const LIVE_VOICE_LINE')));
-assert.match(liveLine, /take_screenshot after each step/, 'Live checks each step on screen');
-assert.match(liveLine, /send_agent with type operator/, 'Live hands a long app task to an operator');
-assert.match(liveLine, /one click, one scroll or opening a link[^\n]*yourself/, 'one-shot actions stay in Live');
-assert.match(liveLine, /send_agent with type operator[^\n]*only once it has started[^\n]*say[^\n]*didn't start and why/, 'Live says it handed off only after the launch worked');
+assert.match(liveLine, /switch_tab/, 'Live switches tabs directly');
+assert.match(liveLine, /multi-step tasks[^\n]*act_in_app/, 'Live executes multi-step UI tasks directly in act_in_app');
+assert.match(liveLine, /OCR fallback/, 'Live knows click_text has OCR fallback');
+assert.match(liveLine, /config\.subagents\s*\?[^\n]*send_agent with type operator[^\n]*only once it has started[^\n]*say[^\n]*didn't start and why/, 'Live delegates only when subagents enabled and only announces after launch succeeds');
 assert.ok(!/hand that to my operator", I'll tell you when it's done"\), then call send_agent/.test(liveLine), 'no promise said before the launch');
 const agentsSrc = readFileSync(fileURLToPath(new URL('../agents.mjs', import.meta.url)), 'utf8');
 assert.match(agentsSrc, /operator \(works other apps on the screen/, 'send_agent names the operator');
@@ -157,7 +157,7 @@ assert.match(side, /Filling something in from what you know about \$\{userName\}
 // stuck it tried select all, delete and retype the whole doc. Down a line for those, pixels when the words aren't
 // found, and never wipe the doc.
 assert.match(side, /Filling something in[^\n]*the line below its question[^\n]*click_text on the question, key down, key end, then type the value[^\n]*take_screenshot once and click_at[^\n]*Never select all or delete/, 'answers on the line below, pixels as a fallback');
-assert.match(side, /Filling in a few fields from what you know about them is the exception: do it yourself/, 'Live fills in itself');
+assert.match(liveLine, /filling forms[^\n]*yourself in ONE act_in_app call/, 'Live fills in forms itself');
 // v0.2.9 (Live and Classic, 2026-11-27): it clicked a bare "-" (every dash on the page matches), pressed control+a on
 // a Mac, and wrote the name as found in one note while the business card names him differently. Click the question,
 // never the dash; cmd on a Mac; the exact value as found, the business card's name when notes differ.

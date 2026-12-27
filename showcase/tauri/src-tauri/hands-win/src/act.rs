@@ -127,6 +127,29 @@ pub fn click(x: f64, y: f64) {
     ms(gap);
 }
 
+pub fn click_btn(x: f64, y: f64, btn: &str) {
+    let gap = if B.lock().unwrap().fast { 8 } else { 40 };
+    match btn {
+        "right" => {
+            move_to(x, y);
+            ms(gap);
+            send(&[mouse_input(MOUSEEVENTF_RIGHTDOWN, 0)]);
+            ms(gap);
+            send(&[mouse_input(MOUSEEVENTF_RIGHTUP, 0)]);
+            ms(gap);
+        }
+        "double" => {
+            move_to(x, y);
+            ms(gap);
+            send(&[mouse_input(MOUSEEVENTF_LEFTDOWN, 0), mouse_input(MOUSEEVENTF_LEFTUP, 0)]);
+            ms(30);
+            send(&[mouse_input(MOUSEEVENTF_LEFTDOWN, 0), mouse_input(MOUSEEVENTF_LEFTUP, 0)]);
+            ms(gap);
+        }
+        _ => click(x, y),
+    }
+}
+
 /// Turns the wheel at a spot: notches up (positive) or down, and right (positive) or left.
 pub fn wheel(x: f64, y: f64, dy: i32, dx: i32) {
     move_to(x, y);
@@ -283,18 +306,18 @@ fn take_real() -> bool {
     };
     B.lock().unwrap().used_real = true;
     progress(json!({ "ev": "borrow" }));
-    let need_idle = if fast { 150 } else { 1000 };
+    let need_idle = if fast { 60 } else { 1000 };
     if !fast {
         ms(900);
     }
-    let until = Instant::now() + Duration::from_secs(if fast { 3 } else { 8 });
+    let until = Instant::now() + Duration::from_secs(if fast { 2 } else { 8 });
     while idle_ms() < need_idle {
         if Instant::now() > until {
             progress(json!({ "ev": "return" }));
             B.lock().unwrap().user_busy = true;
             return false;
         }
-        ms(if fast { 25 } else { 100 });
+        ms(if fast { 15 } else { 100 });
     }
     let mut p = POINT::default();
     let _ = unsafe { GetCursorPos(&mut p) };
@@ -337,6 +360,7 @@ struct Ctx {
     target: String,
     controls: Vec<(Node, Value)>,
     controls_loaded: bool,
+    tree_cache: Option<Tree>,
     fast: bool,
     done: Vec<String>,
     i: usize,
@@ -364,9 +388,15 @@ fn page_lines(w: &Win, cap: usize) -> Vec<String> {
 }
 
 impl Ctx {
+    fn invalidate_tree(&mut self) {
+        self.tree_cache = None;
+        self.controls_loaded = false;
+    }
     fn ensure_controls(&mut self) {
         if !self.controls_loaded {
-            self.controls = walk(&self.w);
+            let tree = self.tree_cache.take().unwrap_or_else(|| Tree::of_window(&self.w));
+            self.controls = tree.walk(self.w.r, 260);
+            self.tree_cache = Some(tree);
             self.controls_loaded = true;
         }
     }
@@ -396,13 +426,16 @@ impl Ctx {
         }
         Ok(())
     }
-    fn real_click(&self, x: f64, y: f64) -> Result<(), String> {
+    fn real_click_btn(&self, x: f64, y: f64, btn: &str) -> Result<(), String> {
         if let Some(name) = window_at(x, y).and_then(|u| hands_off(&u.exe)) {
             return Err(format!("Blocked for safety: that spot is on {name}, and I never click in it."));
         }
         self.real()?;
-        click(x, y);
+        click_btn(x, y, btn);
         Ok(())
+    }
+    fn real_click(&self, x: f64, y: f64) -> Result<(), String> {
+        self.real_click_btn(x, y, "left")
     }
     /// Presses an element, or clicks its middle if it can't be pressed. Scrolls it into view first.
     fn activate(&self, e: &Node) -> Result<(), String> {
@@ -672,11 +705,9 @@ impl Ctx {
                 self.w = cur;
                 if moved {
                     self.switched = true;
+                    self.invalidate_tree();
                     if need_refresh || matches!(what, "focus" | "click" | "set" | "press_button" | "fill" | "choose" | "click_text") {
-                        self.controls = walk(&self.w);
-                        self.controls_loaded = true;
-                    } else {
-                        self.controls_loaded = false;
+                        self.ensure_controls();
                     }
                 }
             }
@@ -691,6 +722,7 @@ impl Ctx {
                 };
                 let label = label_of(&info);
                 let pressing = what == "click" || what == "press_button";
+                let btn = s_str(s, "button").unwrap_or("left").to_lowercase();
                 self.emit_step(what, Some(&e), None, &label, if what == "set" { s_str(s, "text") } else { None });
                 if pressing && risky(&label) && !confirmed {
                     return Err(format!("Stopped before clicking \"{label}\": it could delete, pay, send or sign out, and the user hasn't said yes to that. Tell them, and let them click it themselves."));
@@ -708,10 +740,27 @@ impl Ctx {
                 } else if what == "focus" {
                     focus(&e.el);
                     self.done.push(format!("focused {}", or("field")));
+                } else if btn != "left" {
+                    scroll_into_view(&e.el);
+                    let Some(f) = live_rect(&e.el).or(e.r) else {
+                        return Err(format!("Step {n}: couldn't find screen bounds for \"{}\".", or("control")));
+                    };
+                    self.real_click_btn(f.mid_x(), f.mid_y(), &btn)?;
+                    self.done.push(format!("{btn}-clicked {}", or("control")));
                 } else if e.is_field() {
                     // "Pressing" a text box doesn't put the cursor in it: focus it so typing lands there.
                     focus(&e.el);
                     self.done.push(format!("clicked {}", or("field")));
+                } else if e.web && [CT_TEXT, CT_GROUP, CT_CUSTOM, CT_IMAGE, CT_LISTITEM, CT_TABITEM].contains(&e.ct) {
+                    scroll_into_view(&e.el);
+                    if let Some(f) = live_rect(&e.el).or(e.r).filter(|r| self.w.r.intersects(r)) {
+                        self.real_click_btn(f.mid_x(), f.mid_y(), "left")?;
+                    } else if !press(&e.el) {
+                        if let Some(f) = live_rect(&e.el).or(e.r) {
+                            self.real_click(f.mid_x(), f.mid_y())?;
+                        }
+                    }
+                    self.done.push(format!("clicked {}", or("control")));
                 } else {
                     if !press(&e.el) {
                         if let Some(f) = live_rect(&e.el).or(e.r) {
@@ -720,27 +769,29 @@ impl Ctx {
                     }
                     self.done.push(format!("clicked {}", or("control")));
                 }
+                if pressing {
+                    self.invalidate_tree();
+                }
                 if need_refresh || !self.fast {
                     ms(if self.fast { 35 } else { 150 });
                     if pressing {
-                        self.controls = walk(&self.w);
-                        self.controls_loaded = true;
+                        self.ensure_controls();
                     }
-                } else if pressing {
-                    self.controls_loaded = false;
                 }
             }
             "click_text" => {
                 self.ensure_controls();
                 let q = s_str(s, "text").unwrap_or("").to_string();
-                let mut tree = self.tree();
+                let btn = s_str(s, "button").unwrap_or("left").to_lowercase();
+                let near_opt = s_str(s, "near").filter(|n| !n.is_empty()).map(str::to_string);
+                let mut tree = self.tree_cache.take().unwrap_or_else(|| Tree::of_window(&self.w));
                 // A checkbox or radio by its label: press the control itself; clicking the words doesn't always tick it.
                 let boxes: Vec<(Node, Value)> = self.controls.iter().filter(|c| [CT_CHECKBOX, CT_RADIO].contains(&c.0.ct) && fold(&label_of(&c.1)) == fold(&q) && c.1["offscreen"].as_bool() != Some(true)).cloned().collect();
                 let mut hit: Option<(Node, String)> = None;
                 let mut opened = String::new();
                 if let Some(b) = boxes.iter().find(|b| b.0.web) {
                     hit = Some((b.0.clone(), label_of(&b.1)));
-                } else if let Some(near) = s_str(s, "near").filter(|n| !n.is_empty()) {
+                } else if let Some(near) = near_opt.as_deref() {
                     // Many matches (a "Reply" under every post): the one that goes with the near text.
                     let Some(a) = self.anchor(&tree, near) else { return Err(format!("Step {n}: no text \"{near}\" on this page to find \"{q}\" near.")) };
                     let all: Vec<(Node, Value)> = tree.find_text(self.w.r, &q, true, 200).into_iter().filter(|m| click_match(m.1["match"].as_str().unwrap_or(""))).collect();
@@ -781,6 +832,33 @@ impl Ctx {
                         }
                     }
                 }
+                if hit.is_none() && !q.is_empty() && near_opt.is_none() {
+                    if let Ok(matches) = crate::ocr::ocr_find(Some(&self.w), &q, false) {
+                        if let Some(m) = matches.first() {
+                            if let Some(b) = m.get("bounds").and_then(Value::as_array).filter(|a| a.len() == 4) {
+                                let x = b[0].as_f64().unwrap_or(0.0);
+                                let y = b[1].as_f64().unwrap_or(0.0);
+                                let w = b[2].as_f64().unwrap_or(0.0);
+                                let h = b[3].as_f64().unwrap_or(0.0);
+                                let text = m.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()).unwrap_or(&q).to_string();
+                                if w > 0.0 && h > 0.0 {
+                                    if (risky(&text) || risky(&q)) && !confirmed {
+                                        return Err(format!("Stopped before clicking \"{text}\": it could delete, pay, send or sign out, and the user hasn't said yes to that. Tell them, and let them click it themselves."));
+                                    }
+                                    self.emit_step("click_text", None, Some((x + w / 2.0, y + h / 2.0)), &text, None);
+                                    self.real_click_btn(x + w / 2.0, y + h / 2.0, &btn)?;
+                                    self.done.push(format!("clicked \"{text}\" (via OCR)"));
+                                    self.invalidate_tree();
+                                    if need_refresh || !self.fast {
+                                        ms(if self.fast { 35 } else { 150 });
+                                        self.ensure_controls();
+                                    }
+                                    return Ok(());
+                                }
+                            }
+                        }
+                    }
+                }
                 let (Some((e, text)), false) = (hit, q.is_empty()) else {
                     return Err(format!("Step {n}: no visible text \"{q}\" in {}. Check the exact words with a screenshot or read_window.", self.w.app));
                 };
@@ -789,21 +867,39 @@ impl Ctx {
                     return Err(format!("Stopped before clicking \"{text}\": it could delete, pay, send or sign out, and the user hasn't said yes to that. Tell them, and let them click it themselves."));
                 }
                 self.emit_step("click_text", Some(&e), None, &text, None);
-                let pressed = match tree.index_of(&e.el) {
-                    Some(k) => tree.press_text(k),
-                    None => press(&e.el),
-                };
-                if !pressed {
-                    let Some(f) = live_rect(&e.el).or(e.r) else { return Err(format!("Step {n}: couldn't click \"{q}\".")) };
-                    self.real_click(f.mid_x(), f.mid_y())?;
+                let prefer_real = btn != "left" || (e.web && [CT_TEXT, CT_GROUP, CT_CUSTOM, CT_IMAGE, CT_LISTITEM, CT_TABITEM].contains(&e.ct));
+                if prefer_real {
+                    scroll_into_view(&e.el);
+                    if let Some(f) = live_rect(&e.el).or(e.r).filter(|r| self.w.r.intersects(r)) {
+                        self.real_click_btn(f.mid_x(), f.mid_y(), &btn)?;
+                    } else if btn != "left" {
+                        let Some(f) = live_rect(&e.el).or(e.r) else { return Err(format!("Step {n}: couldn't click \"{q}\".")) };
+                        self.real_click_btn(f.mid_x(), f.mid_y(), &btn)?;
+                    } else {
+                        let pressed = match tree.index_of(&e.el) {
+                            Some(k) => tree.press_text(k),
+                            None => press(&e.el),
+                        };
+                        if !pressed {
+                            let Some(f) = live_rect(&e.el).or(e.r) else { return Err(format!("Step {n}: couldn't click \"{q}\".")) };
+                            self.real_click(f.mid_x(), f.mid_y())?;
+                        }
+                    }
+                } else {
+                    let pressed = match tree.index_of(&e.el) {
+                        Some(k) => tree.press_text(k),
+                        None => press(&e.el),
+                    };
+                    if !pressed {
+                        let Some(f) = live_rect(&e.el).or(e.r) else { return Err(format!("Step {n}: couldn't click \"{q}\".")) };
+                        self.real_click(f.mid_x(), f.mid_y())?;
+                    }
                 }
                 self.done.push(format!("clicked \"{text}\"{opened}"));
+                self.invalidate_tree();
                 if need_refresh || !self.fast {
                     ms(if self.fast { 35 } else { 150 });
-                    self.controls = walk(&self.w);
-                    self.controls_loaded = true;
-                } else {
-                    self.controls_loaded = false;
+                    self.ensure_controls();
                 }
             }
             "type" => {
@@ -849,8 +945,8 @@ impl Ctx {
                 let name = s_str(&s, "field").unwrap_or("").to_string();
                 if self.el(&s).is_none() && self.field_for(&name, &FIELD_CTS).is_none() {
                     ms(if self.fast { 100 } else { 300 });
-                    self.controls = walk(&self.w);
-                    self.controls_loaded = true;
+                    self.invalidate_tree();
+                    self.ensure_controls();
                 }
                 // Same field under every post ("Write a reply…"): the one that goes with the near text.
                 let mut near_field = None;
@@ -887,11 +983,9 @@ impl Ctx {
                     return Err(format!("Step {n}: typed into \"{label}\" but it shows \"{}\". If a cookie banner or pop-up covers the page, close it first (click_text its button), then fill again; otherwise check the field with read_window.", prefix(&shows, 80)));
                 }
                 self.done.push(format!("{label} = \"{}\"", if e.password { "••••".into() } else { prefix(&shows, 60) }));
+                self.invalidate_tree();
                 if need_refresh || !self.fast {
-                    self.controls = walk(&self.w);
-                    self.controls_loaded = true;
-                } else {
-                    self.controls_loaded = false;
+                    self.ensure_controls();
                 }
             }
             "choose" => {
@@ -974,11 +1068,9 @@ impl Ctx {
                 let took = shows.is_empty() || fold(&shows).contains(&prefix(&fold(&option), 40));
                 let showing = if shows.is_empty() { String::new() } else { format!(" (shows \"{}\")", prefix(&shows, 60)) };
                 self.done.push(if took { format!("chose \"{option}\" in {label}{showing}") } else { format!("tried to choose \"{option}\" in {label}, but it still shows \"{}\"", prefix(&shows, 60)) });
+                self.invalidate_tree();
                 if need_refresh || !self.fast {
-                    self.controls = walk(&self.w);
-                    self.controls_loaded = true;
-                } else {
-                    self.controls_loaded = false;
+                    self.ensure_controls();
                 }
             }
             "scroll" => {
@@ -1039,11 +1131,32 @@ impl Ctx {
                     ms(250);
                     self.done.push(format!("scrolled {dir}"));
                 }
+                self.invalidate_tree();
                 if need_refresh || !self.fast {
-                    self.controls = walk(&self.w);
-                    self.controls_loaded = true;
-                } else {
-                    self.controls_loaded = false;
+                    self.ensure_controls();
+                }
+            }
+            "switch_tab" => {
+                let query = s_str(s, "text")
+                    .or_else(|| s_str(s, "field"))
+                    .map(str::to_string)
+                    .or_else(|| s.get("index").and_then(Value::as_i64).map(|k| k.to_string()))
+                    .unwrap_or_default();
+                if query.trim().is_empty() {
+                    return Err(format!("Step {n}: switch_tab needs text or index."));
+                }
+                self.emit_step("switch_tab", None, None, &query, None);
+                let res = run_switch_tab(&self.w, &query);
+                if res.get("ok").and_then(Value::as_bool) != Some(true) {
+                    let msg = res.get("error").and_then(Value::as_str).unwrap_or("tab not found");
+                    return Err(format!("Step {n}: {msg}"));
+                }
+                let tab_name = res.get("tab").and_then(Value::as_str).unwrap_or(&query);
+                self.done.push(format!("switched to tab \"{tab_name}\""));
+                self.invalidate_tree();
+                if need_refresh {
+                    ms(60);
+                    self.ensure_controls();
                 }
             }
             "key" => {
@@ -1052,17 +1165,20 @@ impl Ctx {
                 if !press_key(key) {
                     return Err(format!("Step {n}: unknown key {key}"));
                 }
+                self.invalidate_tree();
                 self.done.push(format!("pressed {key}"));
             }
             "click_at" => {
                 let (Some(x), Some(y)) = (s.get("x").and_then(Value::as_f64), s.get("y").and_then(Value::as_f64)) else {
                     return Err(format!("Step {n}: click_at needs x and y"));
                 };
+                let btn = s_str(s, "button").unwrap_or("left").to_lowercase();
                 let global = s.get("global").and_then(Value::as_bool) == Some(true);
                 let (gx, gy) = if global { (x, y) } else { (self.w.r.x + x, self.w.r.y + y) };
                 self.emit_step("click_at", None, Some((gx, gy)), "", None);
-                click(gx, gy);
-                self.done.push(format!("clicked at {},{}", x as i64, y as i64));
+                click_btn(gx, gy, &btn);
+                self.invalidate_tree();
+                self.done.push(if btn == "left" { format!("clicked at {},{}", x as i64, y as i64) } else { format!("{btn}-clicked at {},{}", x as i64, y as i64) });
                 self.clicked_spot = true;
             }
             "wait" => {
@@ -1121,12 +1237,95 @@ fn empty_node(el: windows::Win32::UI::Accessibility::IUIAutomationElement, passw
     }
 }
 
+/// Switches a browser/app tab via shallow UIA CT_TABITEM lookup, falling back to Ctrl+1..9 for numeric queries.
+pub fn run_switch_tab(w: &Win, query: &str) -> Value {
+    if let Some(name) = hands_off(&w.exe) {
+        return json!({ "ok": false, "error": format!("Blocked for safety: I never click or send keys in {name}.") });
+    }
+    let tabs = list_tabs(w);
+    let titles: Vec<String> = tabs.iter().map(|t| t.1.clone()).collect();
+    if let Some(idx) = pick_tab_index(&titles, query) {
+        let (el, title, _, rect) = &tabs[idx];
+        let mut ok = select(el);
+        if ok {
+            if front_pid() != Some(w.pid) {
+                let _ = bring_to_front(w);
+            }
+        } else if let Some(r) = rect.filter(|r| r.w > 2.0 && r.h > 2.0) {
+            let (cx, cy) = (r.mid_x(), r.mid_y());
+            if let Some(name) = window_at(cx, cy).and_then(|u| hands_off(&u.exe)) {
+                return json!({ "ok": false, "error": format!("Blocked for safety: that spot is on {name}, and I never click in it.") });
+            }
+            if bring_to_front(w) {
+                let mut saved = POINT::default();
+                let has_saved = unsafe { GetCursorPos(&mut saved) }.is_ok();
+                let (px, py) = pt_to_px(cx, cy);
+                let _ = unsafe { SetCursorPos(px, py) };
+                ms(8);
+                send(&[mouse_input(MOUSEEVENTF_LEFTDOWN, 0)]);
+                ms(8);
+                send(&[mouse_input(MOUSEEVENTF_LEFTUP, 0)]);
+                ms(8);
+                if has_saved {
+                    let mut cur = POINT::default();
+                    if unsafe { GetCursorPos(&mut cur) }.is_ok() && !user_moved_mouse((px, py), (cur.x, cur.y), 40) {
+                        let _ = unsafe { SetCursorPos(saved.x, saved.y) };
+                    }
+                }
+                ok = true;
+            }
+        }
+        if ok {
+            ms(40);
+            return json!({
+                "ok": true,
+                "tab": title,
+                "index": idx + 1,
+                "total": tabs.len(),
+                "window": win_info(w)
+            });
+        }
+    }
+    let raw = query.trim().to_lowercase();
+    let num = match raw.as_str() {
+        "last" | "final" | "-1" => Some(9u8),
+        "first" | "1st" | "one" => Some(1),
+        "second" | "2nd" | "two" => Some(2),
+        "third" | "3rd" | "three" => Some(3),
+        "fourth" | "4th" | "four" => Some(4),
+        "fifth" | "5th" | "five" => Some(5),
+        "sixth" | "6th" | "six" => Some(6),
+        "seventh" | "7th" | "seven" => Some(7),
+        "eighth" | "8th" | "eight" => Some(8),
+        "ninth" | "9th" | "nine" => Some(9),
+        _ => raw.parse::<u8>().ok().filter(|&n| (1..=9).contains(&n)),
+    };
+    if let Some(n) = num {
+        if bring_to_front(w) {
+            if let Some(name) = front_hands_off() {
+                return json!({ "ok": false, "error": format!("Blocked for safety: {name} is in front, and I never send keys in it.") });
+            }
+            send_combo_raw(crate::logic::MOD_CTRL, b'0' as u16 + n as u16);
+            ms(40);
+            return json!({
+                "ok": true,
+                "tab": format!("Tab {n}"),
+                "index": n,
+                "total": tabs.len(),
+                "window": win_info(w)
+            });
+        }
+        return json!({ "ok": false, "error": format!("Couldn't bring {} to the front to switch tabs.", w.app) });
+    }
+    json!({ "ok": false, "error": format!("No tab matching \"{query}\" found in {}.", w.app), "tabs": titles })
+}
+
 /// After a click or key press the page may be loading: re-read until the controls stop changing.
-/// Fast mode waits 50 ms and reads the tree once; both controls and text come from the same Tree.
+/// Fast mode waits 50 ms and reads a capped tree once; both controls and text come from the same Tree.
 fn settle(w: &Win, fast: bool) -> (Vec<(Node, Value)>, Vec<String>) {
     if fast {
         ms(50);
-        let tree = Tree::of_window(w);
+        let tree = Tree::of_window_cap(w, 3000);
         let ctrls = tree.walk(w.r, 260);
         let texts = page_text(tree.scan_text(w.r).0, 2000);
         return (ctrls, texts);
@@ -1176,8 +1375,14 @@ pub fn run_act(arg: &str) -> Value {
         return json!({ "ok": false, "error": format!("Couldn't bring {} to the front, so nothing was typed or clicked. Ask the user to click its window once, then try again.", w.app), "done": [] });
     }
     let load_upfront = plan_needs_controls(&steps);
-    let controls = if load_upfront { walk(&w) } else { vec![] };
-    let mut c = Ctx { controls, controls_loaded: load_upfront, fast, w, target, done: vec![], i: 0, clicked_spot: false, switched: false };
+    let (controls, tree_cache) = if load_upfront {
+        let t = Tree::of_window(&w);
+        let cs = t.walk(w.r, 260);
+        (cs, Some(t))
+    } else {
+        (vec![], None)
+    };
+    let mut c = Ctx { controls, controls_loaded: load_upfront, tree_cache, fast, w, target, done: vec![], i: 0, clicked_spot: false, switched: false };
     progress(json!({ "ev": "start", "window": win_info(&c.w), "steps": steps.len() }));
     let dos: Vec<&str> = steps.iter().map(|s| s_str(s, "do").unwrap_or("")).collect();
     let early = react_waits(&dos);
@@ -1238,7 +1443,7 @@ pub fn run_act(arg: &str) -> Value {
         }
     }
     // A click or key may have changed the page: hand back what's there now, so no read_window round trip is needed.
-    let changing = dos.iter().any(|d| ["click", "click_text", "press_button", "key", "click_at", "fill", "choose", "scroll", "set"].contains(d));
+    let changing = dos.iter().any(|d| ["click", "click_text", "press_button", "key", "click_at", "fill", "choose", "scroll", "set", "switch_tab"].contains(d));
     if changing && !skip_read {
         // After a switch to a window the plan opened, show that one while it is still open.
         let w2 = c.switched.then(|| windows().into_iter().find(|x| x.id == c.w.id)).flatten().or_else(|| resolve(&c.target)).unwrap_or_else(|| c.w.clone());

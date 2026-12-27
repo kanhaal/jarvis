@@ -87,6 +87,8 @@ static INK_WAIT: AtomicBool = AtomicBool::new(false);
 static WRITE_CHORD: AtomicU8 = AtomicU8::new(0);
 /// The cursor is over something clickable in an overlay (a card, its buttons): a click there is on Jarvis, not the app below.
 pub(crate) static OVERLAY_HOT: AtomicBool = AtomicBool::new(false);
+/// True while any overlay has Jarvis, a bubble, a drawing, or a call on screen (pump_cursor sleeps otherwise).
+pub(crate) static OVERLAY_UP: AtomicBool = AtomicBool::new(false);
 
 fn is_overlay(label: &str) -> bool {
     label.starts_with("overlay-")
@@ -102,9 +104,11 @@ fn to_sidecar(app: &AppHandle, msg: &Value) {
 
 fn to_overlays(app: &AppHandle, msg: &Value) {
     if let Some([x, y, w, h]) = point_target(msg) {
+        OVERLAY_UP.store(true, Ordering::Relaxed);
         // A drawing: go to the screen the marked thing is on, even if the cursor is elsewhere.
         move_sidekick_to(app, x + w / 2.0, y + h / 2.0);
     } else if starts_interaction(msg) {
+        OVERLAY_UP.store(true, Ordering::Relaxed);
         follow_cursor(app);
     }
     if shows_answer(msg) {
@@ -1438,14 +1442,27 @@ fn pump_cursor(app: AppHandle) {
     let mut primary_scale = 1.0;
     let start = std::time::Instant::now();
     let mut next = start;
+    let mut last_refresh = start.checked_sub(Duration::from_secs(10)).unwrap_or(start);
     let mut sent: std::collections::HashMap<String, (f64, f64)> = std::collections::HashMap::new();
     let mut win_geom: std::collections::HashMap<String, (tauri::PhysicalPosition<i32>, f64)> = std::collections::HashMap::new();
     let mut last_raw = (f64::NAN, f64::NAN);
     let mut was_down = false;
     let mut tap = tap::Tap::new();
     thread::spawn(move || loop {
-        // A steady 8 ms beat (sleep alone drifts and bunches samples up).
-        next += Duration::from_millis(8);
+        let active = OVERLAY_UP.load(Ordering::Relaxed)
+            || TYPING.load(Ordering::Relaxed)
+            || INK_WAIT.load(Ordering::Relaxed)
+            || BUDDY_ON.load(Ordering::Relaxed);
+        let chord = WRITE_CHORD.load(Ordering::Relaxed);
+        let beat_ms = if !active {
+            if chord != 0 { 16 } else { 60 }
+        } else if cfg!(target_os = "macos") {
+            8
+        } else {
+            24
+        };
+        // A steady beat (sleep alone drifts and bunches samples up).
+        next += Duration::from_millis(beat_ms);
         let now = std::time::Instant::now();
         if next > now {
             thread::sleep(next - now);
@@ -1455,9 +1472,14 @@ fn pump_cursor(app: AppHandle) {
         n = n.wrapping_add(1);
         // The type-to-ask shortcut: a quick tap of its two modifier keys. Not while the setup guide is open (its
         // Shortcuts step is where the pair is picked, and its chat has a field of its own).
-        let chord = WRITE_CHORD.load(Ordering::Relaxed);
         if chord != 0 && tap.step(chord, mods_down(), other_input_down, start.elapsed().as_millis() as u64) && !ONBOARDING.load(Ordering::Relaxed) {
             to_sidecar(&app, &json!({ "type": "write_tap" }));
+        }
+        // Nobody on screen: skip cursor_position(), window lookups, and WebView eval completely.
+        if !active {
+            was_down = false;
+            last_raw = (f64::NAN, f64::NAN);
+            continue;
         }
         // A drawing waits for a click: report each press (where, when) to the overlays, which check it hit the mark.
         if INK_WAIT.load(Ordering::Relaxed) {
@@ -1492,9 +1514,10 @@ fn pump_cursor(app: AppHandle) {
         if BUDDY_ON.load(Ordering::Relaxed) && !TYPING.load(Ordering::Relaxed) && n % 4 != 1 {
             continue;
         }
-        // Each monitor query is a round trip to the main thread, so the main screen's scale is looked up rarely.
-        let refresh = n % 240 == 1;
+        // Each monitor query is a round trip to the main thread, so refresh every 2.5 s regardless of beat interval.
+        let refresh = now.duration_since(last_refresh) >= Duration::from_millis(2500);
         if refresh {
+            last_refresh = now;
             primary_scale = app.primary_monitor().ok().flatten().map_or(1.0, |m| m.scale_factor());
         }
         let Ok(raw) = app.cursor_position() else { continue };
@@ -1506,9 +1529,9 @@ fn pump_cursor(app: AppHandle) {
         let cur = cursor_from_raw(raw.x, raw.y, primary_scale);
         let overlays: Vec<_> = app.webview_windows().into_iter().filter(|(l, _)| is_overlay(l)).collect();
         if refresh {
-            let active: std::collections::HashSet<&str> = overlays.iter().map(|(l, _)| l.as_str()).collect();
-            sent.retain(|k, _| active.contains(k.as_str()));
-            win_geom.retain(|k, _| active.contains(k.as_str()));
+            let active_labels: std::collections::HashSet<&str> = overlays.iter().map(|(l, _)| l.as_str()).collect();
+            sent.retain(|k, _| active_labels.contains(k.as_str()));
+            win_geom.retain(|k, _| active_labels.contains(k.as_str()));
         }
         for (label, w) in overlays {
             if refresh {
