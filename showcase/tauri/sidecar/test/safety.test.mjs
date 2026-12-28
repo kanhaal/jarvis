@@ -958,6 +958,24 @@ console.log('safety loophole tests: passed');
   assert.equal(checkFastPathAction({ kind: 'shortcut', key: 'win+down' }, HOME).level, SAFE);
   assert.equal(checkFastPathAction({ kind: 'shortcut', key: 'win+left' }, HOME).level, SAFE);
   assert.equal(checkFastPathAction({ kind: 'shortcut', key: 'win+right' }, HOME).level, SAFE);
+  for (const key of ['ctrl+c', 'cmd+c', 'ctrl+a', 'cmd+a', 'ctrl+z', 'cmd+z', 'ctrl+y', 'ctrl+shift+z', 'cmd+shift+z', 'escape']) {
+    assert.equal(checkFastPathAction({ kind: 'shortcut', key }, HOME).level, SAFE, `safe editing shortcut: ${key}`);
+  }
+  for (const topic of ['battery', 'time', 'date']) {
+    assert.equal(checkFastPathAction({ kind: 'status', topic }, HOME).level, SAFE, `safe status: ${topic}`);
+  }
+  assert.equal(checkFastPathAction({ kind: 'status', topic: 'passwords' }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'status', topic: '' }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'chain', steps: [{ kind: 'open', target: 'Spotify' }, { kind: 'window', action: 'maximize' }] }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'chain', steps: [{ kind: 'switch_tab', query: 'youtube' }, { kind: 'media', args: { action: 'play_pause' } }] }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'chain', steps: [{ kind: 'open', target: 'Spotify' }] }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'chain', steps: [{ kind: 'open', target: 'Spotify' }, { kind: 'window', action: 'maximize' }, { kind: 'media', args: { action: 'next' } }] }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'chain', steps: [{ kind: 'chain', steps: [{ kind: 'media', args: { action: 'next' } }, { kind: 'media', args: { action: 'next' } }] }, { kind: 'window', action: 'maximize' }] }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'chain', steps: [{ kind: 'open', target: 'Spotify' }, { kind: 'quit_jarvis' }] }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'chain', steps: [{ kind: 'open', target: 'Spotify' }, { kind: 'open_file', query: 'report.pdf' }] }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'chain', steps: [{ kind: 'open', target: 'Spotify' }, { kind: 'status', topic: 'time' }] }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'chain', steps: [{ kind: 'open', target: 'Spotify' }, { kind: 'open', target: '/bin/sh' }] }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'chain', steps: [{ kind: 'open', target: 'Spotify' }, { kind: 'shortcut', key: 'ctrl+w' }] }, HOME).level, BLOCK);
   for (let i = 1; i <= 9; i++) {
     assert.equal(checkFastPathAction({ kind: 'shortcut', key: `ctrl+${i}` }, HOME).level, SAFE, `ctrl+${i}`);
     assert.equal(checkFastPathAction({ kind: 'shortcut', key: `cmd+${i}` }, HOME).level, SAFE, `cmd+${i}`);

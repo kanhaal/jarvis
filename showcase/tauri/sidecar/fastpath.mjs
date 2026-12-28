@@ -223,13 +223,25 @@ function buildFileIntent({ rawQuery = '', folder = '', type = '', latest = false
   };
 }
 
-/** Matches an unambiguous, single-clause imperative intent suitable for speculative execution. */
-export function matchFastIntent(rawText, { platform = process.platform, allowActions = false, home = os.homedir(), resolveApp = null, resolveFolder = null } = {}) {
+/** Matches an unambiguous, single-clause imperative intent (or safe 2-step chain / read-only status query) suitable for speculative execution. */
+export function matchFastIntent(rawText, opts = {}) {
   const s = normalize(rawText);
-  if (!s || s.length > 100) return null;
+  if (!s || s.length > 120) return null;
   if (/^(stop|cancel|abort|never mind|nevermind|hold on stop)$/.test(s)) {
     return { kind: 'stop', key: 'stop', label: 'Stopped', ack: 'Stopped.', debounceMs: 0 };
   }
+
+  // Strictly read-only local status queries (checked before NEGATION_OR_QUESTION_RE; debounced so longer questions cancel cleanly).
+  if (/^(?:what(?:'s| is)\s+(?:the\s+)?(?:current\s+)?time|what\s+time\s+is\s+it|current\s+time|tell\s+me\s+the\s+time)$/.test(s)) {
+    return { kind: 'status', key: 'status:time', topic: 'time', label: 'Current time', ack: '', debounceMs: 260 };
+  }
+  if (/^(?:what(?:'s| is)\s+(?:today'?s\s+)?(?:the\s+)?date|what\s+day\s+is\s+(?:it|today)|today'?s\s+date)$/.test(s)) {
+    return { kind: 'status', key: 'status:date', topic: 'date', label: 'Today’s date', ack: '', debounceMs: 260 };
+  }
+  if (/^(?:(?:check\s+|show\s+)?(?:my\s+|the\s+)?battery(?:\s+(?:level|status|percentage|percent))?|what(?:'s| is)\s+(?:my\s+|the\s+)?battery(?:\s+(?:level|status|percentage|percent|at))?|how\s+much\s+battery(?:\s+(?:do\s+i\s+have|is\s+left))?)$/.test(s)) {
+    return { kind: 'status', key: 'status:battery', topic: 'battery', label: 'Battery status', ack: '', debounceMs: 220 };
+  }
+
   if (NEGATION_OR_QUESTION_RE.test(s) || /\?$/.test(String(rawText ?? '').trim())) return null;
 
   let m;
@@ -243,8 +255,36 @@ export function matchFastIntent(rawText, { platform = process.platform, allowAct
     if (fi) return fi;
   }
 
-  // Never speculatively trigger on multi-clause utterances.
+  // Safe 2-step imperative chains (both halves must independently pass matchSingleClause and exclude search/stop/quit/file/status).
+  if (!/\b(but|or|after|before)\b/.test(s) && /\s+(?:and\s+then|and|then)\s+/.test(s)) {
+    const parts = s.split(/\s+(?:and\s+then|and|then)\s+/).map((p) => p.trim()).filter(Boolean);
+    if (parts.length === 2) {
+      const a = matchSingleClause(parts[0], opts);
+      const b = matchSingleClause(parts[1], opts);
+      const denyChain = new Set(['stop', 'quit_jarvis', 'open_file', 'status', 'chain']);
+      if (a && b && !denyChain.has(a.kind) && !denyChain.has(b.kind) && !/^search:/.test(a.key) && !/^search:/.test(b.key)) {
+        return {
+          kind: 'chain',
+          key: `chain:${a.key}+${b.key}`,
+          steps: [a, b],
+          label: `${a.label}, ${b.label}`,
+          ack: `${a.ack} ${b.ack}`.trim(),
+          debounceMs: 240,
+        };
+      }
+    }
+    return null;
+  }
+
+  // Never speculatively trigger on other multi-clause utterances.
   if (/\b(and|then|but|or|after|before)\b/.test(s)) return null;
+
+  return matchSingleClause(s, opts);
+}
+
+function matchSingleClause(s, { platform = process.platform, allowActions = false, home = os.homedir(), resolveApp = null, resolveFolder = null } = {}) {
+  if (!s || s.length > 100) return null;
+  let m;
 
   // Instant quit Jarvis (zero confirm dialog).
   if (/^(?:quit|exit)$/.test(s) || /^(?:quit|exit|close|shut\s+down|power\s+off|turn\s+off|goodbye|bye)\s+(?:jarvis|ultron|edith)$/.test(s)) {
@@ -384,6 +424,11 @@ export function matchFastIntent(rawText, { platform = process.platform, allowAct
       [/^scroll\s+to\s+top$/, 'home', 'Scrolled to top'],
       [/^scroll\s+to\s+bottom$/, 'end', 'Scrolled to bottom'],
       [/^(?:toggle\s+captions|captions)$/, 'c', 'Toggled captions'],
+      [/^(?:copy|copy\s+(?:that|this|selection))$/, `${mod}+c`, 'Copied'],
+      [/^select\s+all$/, `${mod}+a`, 'Selected all'],
+      [/^undo(?:\s+(?:that|last))?$/, `${mod}+z`, 'Undid'],
+      [/^redo(?:\s+(?:that|last))?$/, platform === 'darwin' ? 'cmd+shift+z' : 'ctrl+y', 'Redid'],
+      [/^(?:(?:press|hit)\s+)?(?:escape|esc)$/, 'escape', 'Pressed Escape'],
     ];
     for (const [re, key, label] of shortcuts) {
       if (re.test(s)) {
@@ -493,6 +538,12 @@ function normOpenTarget(v) {
 }
 
 function matchesToolCall(intent, name, args) {
+  if (intent.kind === 'chain') {
+    return intent.steps.some((st) => matchesToolCall(st, name, args));
+  }
+  if (intent.kind === 'status') {
+    return name === 'system_control' && intent.topic === 'battery' && args?.action === 'battery';
+  }
   if (name === 'system_control' && intent.kind === 'quit_jarvis' && args?.action === 'quit_jarvis') {
     return true;
   }
@@ -599,6 +650,7 @@ export function createFastPath({
   let recentOpens = [];
   let pendingTimer = null;
   let pendingKey = null;
+  let pendingTextLen = 0;
   let lastExecuted = null;
 
   const matchOpts = () => ({ platform, allowActions: !!allowActions(), home, resolveApp, resolveFolder });
@@ -606,6 +658,7 @@ export function createFastPath({
   function cancelPending() {
     if (pendingTimer) { clearTimeout(pendingTimer); pendingTimer = null; }
     pendingKey = null;
+    pendingTextLen = 0;
   }
 
   function clear() {
@@ -627,9 +680,14 @@ export function createFastPath({
   function runIntent(intent, rawText, myTurn) {
     if (myTurn !== turnId || firedKeys.has(intent.key)) return;
     firedKeys.add(intent.key);
-    const entry = { turnId: myTurn, intent, label: intent.label, ack: intent.ack, at: now(), used: false, ok: true };
+    const entry = { turnId: myTurn, intent, label: intent.label, ack: intent.ack, at: now(), used: false, usedSteps: intent.kind === 'chain' ? new Set() : null, ok: true };
     recent.push(entry);
     if (OPEN_KINDS.has(intent.kind)) recentOpens.push(entry);
+    if (intent.kind === 'chain') {
+      for (const st of intent.steps) {
+        if (OPEN_KINDS.has(st.kind)) recentOpens.push({ turnId: myTurn, intent: st, label: st.label, ack: st.ack, at: entry.at, used: false, ok: true });
+      }
+    }
     lastExecuted = { turnId: myTurn, intent, key: intent.key, label: intent.label, ack: intent.ack, rawText, at: entry.at };
     const startAt = entry.at;
     Promise.resolve()
@@ -637,20 +695,37 @@ export function createFastPath({
       .then((res) => {
         const ok = res !== false;
         entry.ok = ok;
-        onExecuted({ intent, label: intent.label, ack: intent.ack, ms: now() - startAt, ok, rawText });
+        if (typeof res === 'string' && res.trim()) {
+          entry.ack = res.trim();
+          if (lastExecuted && lastExecuted.turnId === myTurn && lastExecuted.key === intent.key) {
+            lastExecuted.ack = entry.ack;
+          }
+        }
+        if (intent.kind === 'chain' && !ok) {
+          for (const oe of recentOpens) {
+            if (oe.turnId === myTurn && oe.at === entry.at) oe.ok = false;
+          }
+        }
+        onExecuted({ intent, label: intent.label, ack: entry.ack, ms: now() - startAt, ok, rawText });
       })
       .catch(() => {
         entry.ok = false;
+        if (intent.kind === 'chain') {
+          for (const oe of recentOpens) {
+            if (oe.turnId === myTurn && oe.at === entry.at) oe.ok = false;
+          }
+        }
         onExecuted({ intent, label: intent.label, ack: intent.ack, ms: now() - startAt, ok: false, rawText });
       });
   }
 
   function feedPartial(text) {
     if (!enabled()) return false;
+    const trimmedLen = String(text ?? '').trim().length;
     const intent = matchFastIntent(text, matchOpts());
     if (!intent) {
-      // If user kept speaking into a longer sentence, cancel any pending debounced numeric/file command.
-      if (pendingTimer && String(text ?? '').trim().length > 28) cancelPending();
+      // If user kept speaking past the pending phrase (e.g. "what time is it" -> "what time is it in Tokyo"), cancel it.
+      if (pendingTimer && (trimmedLen > 28 || (pendingTextLen > 0 && trimmedLen > pendingTextLen + 2))) cancelPending();
       return false;
     }
     const verdict = checkFastPathAction(intent, home);
@@ -661,9 +736,11 @@ export function createFastPath({
     if (intent.debounceMs > 0) {
       cancelPending();
       pendingKey = intent.key;
+      pendingTextLen = trimmedLen;
       pendingTimer = setTimeout(() => {
         pendingTimer = null;
         pendingKey = null;
+        pendingTextLen = 0;
         runIntent(intent, text, myTurn);
       }, intent.debounceMs);
       return true;
@@ -677,6 +754,21 @@ export function createFastPath({
     const t = now();
     for (const entry of recent) {
       if (entry.turnId !== turnId || entry.used || !entry.ok) continue;
+      if (entry.intent.kind === 'chain') {
+        if (t - entry.at > OPEN_DEDUPE_TTL_MS) continue;
+        for (let i = 0; i < entry.intent.steps.length; i++) {
+          if (entry.usedSteps.has(i)) continue;
+          const st = entry.intent.steps[i];
+          const ttl = OPEN_KINDS.has(st.kind) ? OPEN_DEDUPE_TTL_MS : DEDUPE_TTL_MS;
+          if (t - entry.at > ttl) continue;
+          if (matchesToolCall(st, name, args)) {
+            if (!OPEN_KINDS.has(st.kind)) entry.usedSteps.add(i);
+            if (entry.usedSteps.size >= entry.intent.steps.length) entry.used = true;
+            return { label: st.label, ack: st.ack, key: st.key };
+          }
+        }
+        continue;
+      }
       const ttl = OPEN_KINDS.has(entry.intent.kind) ? OPEN_DEDUPE_TTL_MS : DEDUPE_TTL_MS;
       if (t - entry.at > ttl) continue;
       if (matchesToolCall(entry.intent, name, args)) {

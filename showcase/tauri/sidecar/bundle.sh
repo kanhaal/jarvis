@@ -16,13 +16,13 @@ rm -rf dist && mkdir -p dist/node_modules
 WEB_EXT=(--external:@mozilla/readability --external:turndown --external:turndown-plugin-gfm --external:unpdf)
 "$ES" sidekick.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/sidekick.mjs \
   --minify-syntax --minify-whitespace \
-  --external:@huggingface/transformers --external:ogg-opus-decoder "${WEB_EXT[@]}" \
+  --external:node:sqlite --external:@huggingface/transformers --external:ogg-opus-decoder "${WEB_EXT[@]}" \
   --banner:js="import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" \
   --log-level=warning
 # Each background agent runs in its own process (agents.mjs forks it from the same folder).
 "$ES" agentrun.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/agentrun.mjs \
   --minify-syntax --minify-whitespace \
-  --external:@huggingface/transformers --external:ogg-opus-decoder "${WEB_EXT[@]}" \
+  --external:node:sqlite --external:@huggingface/transformers --external:ogg-opus-decoder "${WEB_EXT[@]}" \
   --banner:js="import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" \
   --log-level=warning
 # The sign-in pages GG Coder's libraries show in the browser say Jarvis (rebrand.mjs); fails if their words moved.

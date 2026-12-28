@@ -1130,6 +1130,63 @@ pub fn self_test() -> Vec<(&'static str, bool)> {
                 && !is_blank_frame(&on_stride)
                 && !is_blank_frame(&off_stride)
         }),
+        ("strided BGRA helpers handle padded DXGI row pitch identically to packed frames", {
+            let (w, h, pad) = (8usize, 6usize, 12usize);
+            let packed_row = w * 4;
+            let pitch = packed_row + pad;
+            let mut packed = vec![0u8; packed_row * h];
+            let mut strided = vec![0xAAu8; pitch * h];
+            for y in 0..h {
+                for x in 0..w {
+                    let b = ((y * 31 + x * 17) & 0xFF) as u8;
+                    let g = ((y * 13 + x * 43) & 0xFF) as u8;
+                    let r = ((y * 53 + x * 7) & 0xFF) as u8;
+                    let pi = y * packed_row + x * 4;
+                    let si = y * pitch + x * 4;
+                    packed[pi..pi + 4].copy_from_slice(&[b, g, r, 255]);
+                    strided[si..si + 4].copy_from_slice(&[b, g, r, 255]);
+                }
+            }
+            let sig_p = frame_signature_bgra(&packed, w, h);
+            let sig_s = frame_signature_bgra_strided(&strided, w, h, pitch);
+            let mut out_p = Vec::new();
+            let mut out_s = Vec::new();
+            let mut lut = Vec::new();
+            downsample_bgra_to_rgb_into(&packed, w, h, 4, 3, &mut out_p, &mut lut);
+            downsample_bgra_strided_to_rgb_into(&strided, w, h, pitch, 4, 3, &mut out_s, &mut lut);
+            let mut out_same_p = Vec::new();
+            let mut out_same_s = Vec::new();
+            downsample_bgra_to_rgb_into(&packed, w, h, w, h, &mut out_same_p, &mut lut);
+            downsample_bgra_strided_to_rgb_into(&strided, w, h, pitch, w, h, &mut out_same_s, &mut lut);
+            sig_p.len() == 64
+                && sig_p == sig_s
+                && out_p == out_s
+                && out_same_p == out_same_s
+                && frame_signature_bgra_strided(&strided, w, h, packed_row - 4).is_empty()
+        }),
+        ("patch_signature_bgra detects local click changes and pick_ocr_interactive_index disambiguates uniquely", {
+            let a = vec![20u8; 16 * 16 * 4];
+            let mut b = a.clone();
+            for y in 0..4 {
+                for x in 0..4 {
+                    let i = (y * 16 + x) * 4;
+                    b[i] = 240;
+                    b[i + 1] = 240;
+                    b[i + 2] = 240;
+                }
+            }
+            let sa = patch_signature_bgra(&a, 16, 16);
+            let sb = patch_signature_bgra(&b, 16, 16);
+            let ocr = [Rect::new(10.0, 10.0, 40.0, 20.0), Rect::new(200.0, 10.0, 40.0, 20.0)];
+            let unique_btn = [Rect::new(195.0, 5.0, 60.0, 30.0)];
+            let both_btn = [Rect::new(5.0, 5.0, 60.0, 30.0), Rect::new(195.0, 5.0, 60.0, 30.0)];
+            sa.len() == 16
+                && signature_diff(&sa, &sa) == 0.0
+                && signature_diff(&sa, &sb) > 0.012
+                && pick_ocr_interactive_index(&ocr, &unique_btn) == Some(1)
+                && pick_ocr_interactive_index(&ocr, &both_btn).is_none()
+                && pick_ocr_interactive_index(&ocr, &[]).is_none()
+        }),
     ]
 }
 
@@ -1281,19 +1338,35 @@ pub fn fast_vk(name: &str) -> Option<u16> {
     }
 }
 
-/// Zero-alloc BGRA downsample directly into caller-owned RGB and X-LUT buffers.
-pub fn downsample_bgra_to_rgb_into(bgra: &[u8], w: usize, h: usize, nw: usize, nh: usize, out: &mut Vec<u8>, x_lut: &mut Vec<usize>) {
-    if w == 0 || h == 0 || nw == 0 || nh == 0 || bgra.len() < w.saturating_mul(h).saturating_mul(4) {
+/// Zero-alloc strided BGRA downsample directly into caller-owned RGB and X-LUT buffers (supports DXGI RowPitch padding).
+pub fn downsample_bgra_strided_to_rgb_into(
+    bgra: &[u8],
+    w: usize,
+    h: usize,
+    row_pitch: usize,
+    nw: usize,
+    nh: usize,
+    out: &mut Vec<u8>,
+    x_lut: &mut Vec<usize>,
+) {
+    let packed_row = w.saturating_mul(4);
+    let needed = row_pitch.saturating_mul(h.saturating_sub(1)).saturating_add(packed_row);
+    if w == 0 || h == 0 || nw == 0 || nh == 0 || row_pitch < packed_row || bgra.len() < needed {
         out.clear();
         return;
     }
     let out_len = nw.saturating_mul(nh).saturating_mul(3);
     out.resize(out_len, 0);
     if nw == w && nh == h {
-        for (dst, p) in out.chunks_exact_mut(3).zip(bgra[..w * h * 4].chunks_exact(4)) {
-            dst[0] = p[2];
-            dst[1] = p[1];
-            dst[2] = p[0];
+        let dst_stride = w * 3;
+        for dy in 0..h {
+            let src_row = &bgra[dy * row_pitch..dy * row_pitch + packed_row];
+            let dst_row = &mut out[dy * dst_stride..(dy + 1) * dst_stride];
+            for (dst, p) in dst_row.chunks_exact_mut(3).zip(src_row.chunks_exact(4)) {
+                dst[0] = p[2];
+                dst[1] = p[1];
+                dst[2] = p[0];
+            }
         }
         return;
     }
@@ -1305,12 +1378,11 @@ pub fn downsample_bgra_to_rgb_into(bgra: &[u8], w: usize, h: usize, nw: usize, n
         let sx = (((dx as u64 * x_step) + x_step / 2) >> 16) as usize;
         x_lut.push(sx.min(w - 1) * 4);
     }
-    let src_stride = w * 4;
     let dst_stride = nw * 3;
     for dy in 0..nh {
         let sy = (((dy as u64 * y_step) + y_step / 2) >> 16) as usize;
-        let row_base = sy.min(h - 1) * src_stride;
-        let src_row = &bgra[row_base..row_base + src_stride];
+        let row_base = sy.min(h - 1) * row_pitch;
+        let src_row = &bgra[row_base..row_base + packed_row];
         let dst_row = &mut out[dy * dst_stride..(dy + 1) * dst_stride];
         for (dst, &off) in dst_row.chunks_exact_mut(3).zip(x_lut.iter()) {
             dst[0] = src_row[off + 2];
@@ -1318,6 +1390,11 @@ pub fn downsample_bgra_to_rgb_into(bgra: &[u8], w: usize, h: usize, nw: usize, n
             dst[2] = src_row[off];
         }
     }
+}
+
+/// Zero-alloc BGRA downsample directly into caller-owned RGB and X-LUT buffers.
+pub fn downsample_bgra_to_rgb_into(bgra: &[u8], w: usize, h: usize, nw: usize, nh: usize, out: &mut Vec<u8>, x_lut: &mut Vec<usize>) {
+    downsample_bgra_strided_to_rgb_into(bgra, w, h, w.saturating_mul(4), nw, nh, out, x_lut);
 }
 
 /// Single-pass BGRA downsample directly into RGB bytes (avoids swapping R/B across full-res capture).
@@ -1348,19 +1425,20 @@ pub fn frame_signature(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
     sig
 }
 
-/// Fast 8x8 luminance signature (64 bytes) sampled directly from raw GDI BGRA pixels (no full-frame swap).
-pub fn frame_signature_bgra(bgra: &[u8], w: usize, h: usize) -> Vec<u8> {
-    if w == 0 || h == 0 || bgra.len() < w.saturating_mul(h).saturating_mul(4) {
+/// Fast 8x8 luminance signature (64 bytes) sampled directly from raw BGRA pixels with arbitrary row pitch.
+pub fn frame_signature_bgra_strided(bgra: &[u8], w: usize, h: usize, row_pitch: usize) -> Vec<u8> {
+    let packed_row = w.saturating_mul(4);
+    let needed = row_pitch.saturating_mul(h.saturating_sub(1)).saturating_add(packed_row);
+    if w == 0 || h == 0 || row_pitch < packed_row || bgra.len() < needed {
         return Vec::new();
     }
     let mut sig = Vec::with_capacity(64);
     for gy in 0..8 {
-        let y = (gy * h + h / 2) / 8;
-        let y = y.min(h - 1);
+        let y = ((gy * h + h / 2) / 8).min(h - 1);
+        let row_base = y * row_pitch;
         for gx in 0..8 {
-            let x = (gx * w + w / 2) / 8;
-            let x = x.min(w - 1);
-            let i = (y * w + x) * 4;
+            let x = ((gx * w + w / 2) / 8).min(w - 1);
+            let i = row_base + x * 4;
             let b = bgra[i] as u32;
             let g = bgra[i + 1] as u32;
             let r = bgra[i + 2] as u32;
@@ -1369,6 +1447,53 @@ pub fn frame_signature_bgra(bgra: &[u8], w: usize, h: usize) -> Vec<u8> {
         }
     }
     sig
+}
+
+/// Fast 8x8 luminance signature (64 bytes) sampled directly from raw GDI BGRA pixels (no full-frame swap).
+pub fn frame_signature_bgra(bgra: &[u8], w: usize, h: usize) -> Vec<u8> {
+    frame_signature_bgra_strided(bgra, w, h, w.saturating_mul(4))
+}
+
+/// Compact 4x4 luminance signature (16 bytes) for fast before/after click-patch verification.
+pub fn patch_signature_bgra(bgra: &[u8], w: usize, h: usize) -> Vec<u8> {
+    if w == 0 || h == 0 || bgra.len() < w.saturating_mul(h).saturating_mul(4) {
+        return Vec::new();
+    }
+    let mut sig = Vec::with_capacity(16);
+    for gy in 0..4 {
+        let y = ((gy * h + h / 2) / 4).min(h - 1);
+        for gx in 0..4 {
+            let x = ((gx * w + w / 2) / 4).min(w - 1);
+            let i = (y * w + x) * 4;
+            let b = bgra[i] as u32;
+            let g = bgra[i + 1] as u32;
+            let r = bgra[i + 2] as u32;
+            sig.push(((r * 299 + g * 587 + b * 114) / 1000) as u8);
+        }
+    }
+    sig
+}
+
+/// When OCR finds multiple matches, returns the unique index whose center lies inside (or within 4pt of) an interactive UIA control.
+pub fn pick_ocr_interactive_index(ocr_rects: &[Rect], interactive_rects: &[Rect]) -> Option<usize> {
+    let mut hit: Option<usize> = None;
+    for (i, r) in ocr_rects.iter().enumerate() {
+        let (cx, cy) = (r.mid_x(), r.mid_y());
+        let inside_interactive = interactive_rects.iter().any(|c| {
+            !c.is_empty()
+                && cx >= c.x - 4.0
+                && cx <= c.x + c.w + 4.0
+                && cy >= c.y - 4.0
+                && cy <= c.y + c.h + 4.0
+        });
+        if inside_interactive {
+            if hit.is_some() {
+                return None;
+            }
+            hit = Some(i);
+        }
+    }
+    hit
 }
 
 /// Mean normalized absolute difference [0.0, 1.0] between two frame signatures (1.0 when incomparable).

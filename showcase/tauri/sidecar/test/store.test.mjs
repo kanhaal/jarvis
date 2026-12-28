@@ -175,7 +175,44 @@ console.log('store tests: all passed');
   // Regression: ids used to be 4 hex chars, so a few dozen facts could collide (~3% at 61).
   for (let i = 0; i < 400; i++) await S4.addFact(`unique fact ${i}`);
   const ids = S4.listFacts().map((x) => x.id);
+  assert.equal(ids.length, 462, 'FACT_CAP = 1000 retains all 462 facts');
   assert.equal(new Set(ids).size, ids.length, 'fact ids are unique');
+
+  // Semantic recall with SQLite FTS5 + mock neural embedder (zero lexical overlap, outside recency window).
+  await S4.clearFacts();
+  const targetFact = await S4.addFact('Drinks dark espresso without sugar');
+  await new Promise((r) => setTimeout(r, 10));
+  for (let i = 0; i < 20; i++) await S4.addFact(`filler note number ${i} about generic chores`);
+  assert.ok(!S4.pickFacts('morning coffee preference', 10).some((f) => f.id === targetFact.id), 'not recalled before semantic embeddings');
+  let onEmbedded;
+  const embeddedDone = new Promise((r) => { onEmbedded = r; });
+  S4.configureFactEmbedder({
+    embedDocuments: async (texts) => {
+      const out = {
+        model: 'mock-fact-4',
+        vectors: texts.map((t) => new Float32Array(/espresso/i.test(t) ? [1, 0, 0, 0] : [0, 1, 0, 0])),
+      };
+      onEmbedded();
+      return out;
+    },
+    embedQuery: async (q) => (/morning coffee preference/i.test(q) ? { model: 'mock-fact-4', vector: new Float32Array([1, 0, 0, 0]) } : null),
+  });
+  let waitTimer;
+  try {
+    await Promise.race([
+      embeddedDone,
+      new Promise((_, reject) => {
+        waitTimer = setTimeout(() => reject(new Error('fact backfill timed out')), 2000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(waitTimer);
+  }
+  await new Promise((r) => setTimeout(r, 20));
+  const semPicked = await S4.pickFactsAsync('morning coffee preference', 10);
+  assert.ok(semPicked.some((f) => f.id === targetFact.id), 'pickFactsAsync recalls semantically matching fact with zero keyword overlap');
+  S4.configureFactEmbedder(null);
+  S4.closeFactIndex();
   console.log('fact relevance tests: passed');
 }
 

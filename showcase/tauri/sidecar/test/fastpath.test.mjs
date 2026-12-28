@@ -333,4 +333,72 @@ for (const bad of [
   fp.clear();
 }
 
+// Fast-path read-only status queries, safe editing shortcuts, and 2-step safe chains.
+{
+  assert.equal(matchFastIntent('what time is it', { platform: 'win32' })?.topic, 'time');
+  assert.equal(matchFastIntent("what's today's date", { platform: 'win32' })?.topic, 'date');
+  assert.equal(matchFastIntent('battery status', { platform: 'win32' })?.topic, 'battery');
+  assert.equal(matchFastIntent('what time is it in Tokyo', { platform: 'win32' }), null);
+
+  assert.equal(matchFastIntent('copy', { platform: 'win32', allowActions: false }), null);
+  assert.equal(matchFastIntent('copy that', { platform: 'win32', allowActions: true })?.key, 'ctrl+c');
+  assert.equal(matchFastIntent('select all', { platform: 'darwin', allowActions: true })?.key, 'cmd+a');
+  assert.equal(matchFastIntent('undo', { platform: 'win32', allowActions: true })?.key, 'ctrl+z');
+  assert.equal(matchFastIntent('redo', { platform: 'win32', allowActions: true })?.key, 'ctrl+y');
+  assert.equal(matchFastIntent('redo', { platform: 'darwin', allowActions: true })?.key, 'cmd+shift+z');
+  assert.equal(matchFastIntent('press escape', { platform: 'win32', allowActions: true })?.key, 'escape');
+
+  const openMax = matchFastIntent('open chrome and maximize', { platform: 'win32', allowActions: true });
+  assert.equal(openMax?.kind, 'chain');
+  assert.equal(openMax?.steps.length, 2);
+  assert.equal(openMax?.steps[0].kind, 'open');
+  assert.equal(openMax?.steps[1].action, 'maximize');
+
+  const tabPause = matchFastIntent('switch to youtube tab and pause', { platform: 'win32', allowActions: true });
+  assert.equal(tabPause?.kind, 'chain');
+  assert.equal(tabPause?.steps[0].kind, 'switch_tab');
+  assert.equal(tabPause?.steps[1].kind, 'media');
+
+  assert.equal(matchFastIntent('mute and minimize', { platform: 'win32', allowActions: true })?.kind, 'chain');
+  assert.equal(matchFastIntent('mute and minimize', { platform: 'win32', allowActions: false }), null);
+  assert.equal(matchFastIntent('open chrome and maximize and mute', { platform: 'win32', allowActions: true }), null);
+  assert.equal(matchFastIntent('open chrome and quit jarvis', { platform: 'win32', allowActions: true }), null);
+  assert.equal(matchFastIntent('open chrome and open report.pdf', { platform: 'win32', allowActions: true }), null);
+  assert.equal(matchFastIntent('google rust and maximize', { platform: 'win32', allowActions: true }), null);
+  assert.equal(matchFastIntent('open chrome and open /bin/sh', { platform: 'win32', allowActions: true }), null);
+
+  // Status cancellation when phrase grows + dynamic string ack
+  const ran = [];
+  const fp = createFastPath({
+    platform: 'win32',
+    allowActions: () => true,
+    home: '/tmp/u',
+    execute: async (intent) => {
+      ran.push(intent.key);
+      if (intent.kind === 'status' && intent.topic === 'battery') return 'Battery is at 84% (discharging).';
+      return true;
+    },
+  });
+  fp.newTurn();
+  assert.equal(fp.feedPartial('what time is it'), true);
+  assert.equal(fp.feedPartial('what time is it in Tokyo'), false);
+  await new Promise((r) => setTimeout(r, 290));
+  assert.equal(ran.length, 0, 'status:time cancelled when user specified a city');
+
+  fp.newTurn();
+  assert.equal(fp.feedPartial('battery status'), true);
+  await new Promise((r) => setTimeout(r, 250));
+  assert.equal(fp.wasHandled('battery status')?.ack, 'Battery is at 84% (discharging).');
+  assert.equal(fp.consumeToolCall('system_control', { action: 'battery' })?.key, 'status:battery');
+
+  // Chain execution and independent per-step dedupe
+  fp.newTurn();
+  assert.equal(fp.feedPartial('open chrome and maximize'), true);
+  await new Promise((r) => setTimeout(r, 270));
+  assert.equal(fp.consumeToolCall('open', { target: 'chrome' })?.key, 'open:chrome');
+  assert.equal(fp.consumeToolCall('focus_window', { target: 'front', action: 'maximize' })?.key, 'win:maximize');
+  assert.equal(fp.consumeToolCall('focus_window', { target: 'front', action: 'maximize' }), null, 'second step consumed once');
+  fp.clear();
+}
+
 console.log('fastpath tests: passed');

@@ -150,3 +150,77 @@ export function findModelByName(name, candidates, defaults = {}) {
   }
   return null;
 }
+
+// ---------- automatic same-provider smart tier routing ----------
+const FAST_TIER_RE = /(?:^|[-_ /:])(flash|haiku|mini|nano|lite|fast|instant|small|8b|7b|4b|3b)(?:$|[-_ /:.])/;
+const FRONTIER_TIER_RE = /(?:^|[-_ /:])(opus|sonnet|pro|ultra|max|o1|o3|o4|codex|reasoning|sol|r1)(?:$|[-_ /:.])/;
+const COMPLEX_PROMPT_RE = /\b(architect|design a system|compare in detail|step[- ]by[- ]step|deep dive|analy[sz]e|refactor|debug|proof|theorem|essay|comprehensive|multi[- ]step|implement|build me|root cause|optimi[sz]e|migrate|migration|algorithm|security audit|write\s+(?:a|the)\s+(?:full|complete|entire))\b/i;
+
+/** Classifies a model id/name into 'fast', 'frontier', or 'standard'. */
+export function modelTier(id, name = '') {
+  const s = `${id ?? ''} ${name ?? ''}`.toLowerCase();
+  if (FAST_TIER_RE.test(s)) return 'fast';
+  if (FRONTIER_TIER_RE.test(s) || /\bgpt-[456](?:\.\d+)?(?:\b|$)/.test(s)) return 'frontier';
+  return 'standard';
+}
+
+/** True for short, lightweight voice/UI/lookup turns suitable for a fast-tier model. */
+export function isSimpleTurn(text, { kinds = null } = {}) {
+  const t = String(text ?? '').trim();
+  if (!t || t.startsWith('(')) return false;
+  if (isChitchat(t)) return true;
+  const ks = kinds ?? jobKinds(t);
+  if (t.length > 140 || /```/.test(t)) return false;
+  if (ks.some((k) => k === 'code' || k === 'agents' || k === 'draw')) return false;
+  if (COMPLEX_PROMPT_RE.test(t)) return false;
+  return true;
+}
+
+/** True for coding, debugging, architecture, or long multi-step turns that benefit from a frontier model. */
+export function isComplexTurn(text, { kinds = null } = {}) {
+  const t = String(text ?? '').trim();
+  if (!t || t.startsWith('(') || isChitchat(t)) return false;
+  const ks = kinds ?? jobKinds(t);
+  if (ks.includes('code') || /```/.test(t) || t.length >= 260) return true;
+  return COMPLEX_PROMPT_RE.test(t);
+}
+
+function rankFrontier(c) {
+  const s = `${c.id ?? ''} ${c.name ?? ''}`.toLowerCase();
+  if (/\b(sonnet|pro)\b/.test(s)) return 0;
+  if (/\b(gpt-[456]|sol)\b/.test(s)) return 1;
+  if (/\b(opus|ultra|max)\b/.test(s)) return 2;
+  return 3;
+}
+
+function rankFast(c) {
+  const s = `${c.id ?? ''} ${c.name ?? ''}`.toLowerCase();
+  if (/\b(lite|nano)\b/.test(s)) return 2;
+  if (/\b(flash|haiku|mini|fast|instant)\b/.test(s)) return 0;
+  return 1;
+}
+
+/** Picks a same-provider fast or frontier sibling model when the turn's complexity clearly calls for it. */
+export function pickAutoRoute(text, { current, candidates = [], kinds = null, enabled = true } = {}) {
+  if (!enabled || !current?.provider || !current?.model || !Array.isArray(candidates) || !candidates.length) return null;
+  const same = candidates.filter((c) => c.provider === current.provider && c.id !== current.model);
+  if (!same.length) return null;
+  const curTier = modelTier(current.model, current.name);
+  const ks = kinds ?? jobKinds(text);
+  const byRank = (rankFn) => (a, b) => rankFn(a) - rankFn(b) || a.id.length - b.id.length || b.id.localeCompare(a.id);
+
+  if (curTier === 'fast' && isComplexTurn(text, { kinds: ks })) {
+    const frontier = same.filter((c) => modelTier(c.id, c.name) === 'frontier').sort(byRank(rankFrontier));
+    const best = frontier[0];
+    if (!best) return null;
+    return { provider: best.provider, model: best.id, spec: `${best.provider}:${best.id}`, slot: 'auto_heavy', tier: 'frontier', kind: ks[0] || 'complex' };
+  }
+  if (curTier === 'frontier' && isSimpleTurn(text, { kinds: ks })) {
+    const fast = same.filter((c) => modelTier(c.id, c.name) === 'fast').sort(byRank(rankFast));
+    const best = fast[0];
+    if (!best) return null;
+    return { provider: best.provider, model: best.id, spec: `${best.provider}:${best.id}`, slot: 'auto_fast', tier: 'fast', kind: 'fast' };
+  }
+  return null;
+}
+

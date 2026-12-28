@@ -26,8 +26,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import {
-  addFact, applySynced, syncSnapshot, DIR as STORE_DIR, repeatLabel, startOfDay, applyFold, approxTokens, archiveFolded, clearFacts, clearFinished, compactTrigger, fitContext, flushWrites, forgetFact, isSummary, listItems, listFacts, nextDue, pickFacts, planFold,
-  touchFacts, forDisk, forProvider, loadLatestSession, newSession, openCommitments, pruneSessions, readJson, saveSession, takeDueReminders, updateCommitment, writeJson,
+  addFact, applySynced, syncSnapshot, DIR as STORE_DIR, repeatLabel, startOfDay, applyFold, approxTokens, archiveFolded, clearFacts, clearFinished, closeFactIndex, compactTrigger, configureFactEmbedder, fitContext, flushWrites, forgetFact, isSummary, listItems, listFacts, nextDue, pickFacts, planFold,
+  touchFacts, warmFactQuery, forDisk, forProvider, loadLatestSession, newSession, openCommitments, pruneSessions, readJson, saveSession, takeDueReminders, updateCommitment, writeJson,
 } from './store.mjs';
 import { foldInput, foldPrompt, memoryFacts, oneAtATime, oneShot, parseBrain, parseSkill, shouldLearn, skillInput, skillPrompt, soundsWrong, transcript } from './brain.mjs';
 import { briefNote } from './brief.mjs';
@@ -55,7 +55,7 @@ import { createSpeaker, voiceProblemText, voiceWhy } from './speaker.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
 import { DELEGATE_MODES, SUBAGENTS, activeCrew, crewText, delegateNote, findSubagent } from './subagents.mjs';
-import { JOB_KINDS, findModelByName, findModelMention, hybridOn, isChitchat, jobKinds, kindOfTool, parseSpec, pickHeavy } from './route.mjs';
+import { JOB_KINDS, findModelByName, findModelMention, hybridOn, isChitchat, jobKinds, kindOfTool, parseSpec, pickAutoRoute, pickHeavy } from './route.mjs';
 import { becauseOf, createLimits, firstFree, isQuota, limitFrom, untilWords } from './limits.mjs';
 import { SLOTS, isSetting, resolveEffort } from './effort.mjs';
 import { pickNotch } from './notch.mjs';
@@ -91,6 +91,7 @@ import { createWhatsappClient, createWhatsappTools } from './whatsapp.mjs';
 import { createTelegramBridge, createTelegramTools } from './telegram.mjs';
 import { createWebhookServer, createWebhookTools, createWebhooks } from './webhooks.mjs';
 import { createRagIndex, createRagTools } from './rag.mjs';
+import { createEmbedder } from './embeddings.mjs';
 import { createCamera, createCameraTools } from './camera.mjs';
 import { z } from 'zod';
 
@@ -791,6 +792,10 @@ function routeForTurn(text) {
       kindLabel = JOB_KINDS.find((j) => j.kind === want.slot)?.label ?? 'heavy';
     }
   }
+  if (!want && !system && config.smartRoute !== false) {
+    const auto = pickAutoRoute(t, { current: dflt, candidates: candidates(), kinds: jobKinds(t) });
+    if (auto) { want = pickOf(auto.provider, auto.model, auto.slot); why = 'auto'; kindLabel = auto.kind; }
+  }
   if (typeof connectivity !== 'undefined' && !connectivity.status().online && config.offlineFailover !== false && dflt.provider !== 'local' && want?.provider !== 'local') {
     const loc = firstLocalPick();
     if (loc) { want = loc; why = 'unavailable'; }
@@ -799,7 +804,10 @@ function routeForTurn(text) {
   const { pick, skipped } = firstFree([want, ...chainOrder()], limits);
   if (!pick) { routeBack(); return null; } // everything is at its limit: the default will say so when it fails
   const wanted = !!want && pick.spec === want.spec;
-  if (wanted && pick.spec !== dflt.spec) { stickyPick = { ...pick, why }; stickyUntil = Date.now() + STICKY_MS; routeTo(pick); armRestore(); }
+  if (wanted && pick.spec !== dflt.spec) {
+    if (pick.slot !== 'auto_fast') { stickyPick = { ...pick, why }; stickyUntil = Date.now() + STICKY_MS; }
+    routeTo(pick); armRestore();
+  }
   else if (pick.slot === 'default' || pick.spec === dflt.spec) routeBack();
   else routeTo(pick);
   // What the model taking over is told.
@@ -811,7 +819,7 @@ function routeForTurn(text) {
     const sk = skipped[0], info = limits.infoFor(sk);
     return because(info?.kind ?? 'limit', modelName(sk.model), untilWords(info?.until));
   }
-  if (wanted && pick.spec !== prev && pick.spec !== dflt.spec) return { reason: why, from: was, kind: kindLabel };
+  if (wanted && pick.spec !== prev && pick.spec !== dflt.spec && why !== 'auto') return { reason: why, from: was, kind: kindLabel };
   if (!routed && prevSlot.startsWith('backup') && pick.spec !== prev) return { reason: 'back', from: modelName(dflt.model) };
   return null;
 }
@@ -1048,8 +1056,20 @@ tools.push(...createWebhookTools({
   ask, isYes, userName,
   allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow,
 }));
-// Stage 4: offline local document/PDF RAG search and on-demand webcam vision.
-const rag = createRagIndex({ dir: DATA_DIR, home: HOME });
+// Stage 4: SQLite FTS5 + semantic embedding RAG search and on-demand webcam vision.
+const embedder = createEmbedder({
+  resolveCreds: async () => {
+    try {
+      const gk = cachedGeminiVoiceKey || (await voiceKey('gemini').catch(() => [null]))[0] || (await credsFor('gemini').catch(() => null))?.accessToken;
+      if (gk) return { provider: 'gemini', apiKey: gk };
+      const oc = await credsFor('openai').catch(() => null);
+      if (oc?.accessToken && !oc.accountId) return { provider: 'openai', apiKey: oc.accessToken, baseUrl: oc.baseUrl };
+    } catch {}
+    return null;
+  },
+});
+const rag = createRagIndex({ dir: DATA_DIR, home: HOME, embedder });
+configureFactEmbedder(embedder);
 const camera = createCamera({ ui });
 tools.push(...createRagTools({ rag, defaultDirs: () => [config.secondBrain?.root, WORKDIR].filter(Boolean), home: HOME }));
 tools.push(...createCameraTools({ camera, ask, isYes, allowActions: () => !!config.allowActions, userName }));
@@ -1363,6 +1383,7 @@ const CHAT_THINKING = process.env.JARVIS_THINKING === 'off' ? null : process.env
 // How hard a model thinks: the effort set for its slot (the default, a heavy job, a backup), within what it supports.
 const levelsOf = (provider, model) => { try { return [...getSupportedThinkingLevels(provider, model)]; } catch { return []; } };
 function thinkingFor(slot, provider, model) {
+  if (slot === 'auto_fast') return undefined;
   const m = getModel(model);
   if (!m?.supportsThinking) return undefined;
   const setting = config.efforts?.[slot] ?? '', supported = levelsOf(provider, model);
@@ -1836,89 +1857,113 @@ const fastPath = createFastPath({
   resolveApp: (q) => fileIndex.findCachedApp(q),
   resolveFolder: (f) => resolveKnownFolder(f, { home: HOME, secondBrainDir: brainDir() }),
   execute: async (intent) => {
-    if (intent.kind === 'stop') {
-      liveCall.cancelTools('Stopped by user.');
-      speech.stop();
-      interruptQuietly('fast_stop');
-      return true;
-    }
-    if (intent.kind === 'quit_jarvis') {
-      liveCall.hangUp('quit');
-      speech.stop();
-      setTimeout(() => send({ type: 'quit' }), 120);
-      return true;
-    }
-    if (intent.kind === 'system') {
-      const a = intent.args?.action ?? '';
-      if ((a === 'volume_up' || a === 'volume_down') && fastHands) {
-        const f = await fastHands(['vk', a]).catch(() => null);
-        if (f?.ok) return true;
+    const runSingle = async (it) => {
+      if (it.kind === 'stop') {
+        liveCall.cancelTools('Stopped by user.');
+        speech.stop();
+        interruptQuietly('fast_stop');
+        return true;
       }
-      if (a.startsWith('volume_')) return systemCtrl.volume(a.slice(7), intent.args.level);
-      if (a.startsWith('brightness_')) return systemCtrl.brightness(a.slice(11), intent.args.level);
-      return false;
-    }
-    if (intent.kind === 'media') {
-      if (fastHands) {
-        const f = await fastHands(['vk', intent.args.action]).catch(() => null);
-        if (f?.ok) return true;
+      if (it.kind === 'quit_jarvis') {
+        liveCall.hangUp('quit');
+        speech.stop();
+        setTimeout(() => send({ type: 'quit' }), 120);
+        return true;
       }
-      return mediaCtrl.mediaKey(intent.args.action);
-    }
-    if (intent.kind === 'scroll') {
-      if (!handsClient || !config.allowActions) return false;
-      const f = fastHands ? await fastHands(['scroll-fast', intent.direction, String(intent.amount)]).catch(() => null) : null;
-      const r = f?.ok ? f : await handsClient.callJson(['act', JSON.stringify({ fast: true, steps: [{ do: 'scroll', direction: intent.direction, amount: intent.amount }] })], { timeout: 5000 });
-      screenStream?.notifyActionDone();
-      return r?.ok !== false;
-    }
-    if (intent.kind === 'shortcut') {
-      if (!handsClient || !config.allowActions) return false;
-      const f = fastHands ? await fastHands(['key-fast', intent.key]).catch(() => null) : null;
-      const r = f?.ok ? f : await handsClient.callJson(['act', JSON.stringify({ fast: true, skip_read: true, steps: [{ do: 'key', key: intent.key }] })], { timeout: 5000 });
-      screenStream?.notifyActionDone();
-      return r?.ok !== false;
-    }
-    if (intent.kind === 'switch_tab') {
-      if (!handsClient || !config.allowActions) return false;
-      const r = fastHands
-        ? await fastHands(['switch-tab', 'front', intent.query]).catch(() => null)
-        : await handsClient.callJson(['switch-tab', 'front', intent.query], { timeout: 3000, priority: 'high' }).catch(() => null);
-      screenStream?.notifyActionDone();
-      return r?.ok === true;
-    }
-    if (intent.kind === 'window') {
-      if (!config.allowActions) return false;
-      const r = await focusWindow('front', intent.action);
-      screenStream?.notifyActionDone();
-      return !!r?.ok;
-    }
-    if (intent.kind === 'focus') {
-      const r = await focusWindow(intent.target, 'focus');
-      if (r?.ok && r.focused) {
+      if (it.kind === 'status') {
+        if (it.topic === 'time') {
+          return `It's ${new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(new Date())}.`;
+        }
+        if (it.topic === 'date') {
+          return `Today is ${new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).format(new Date())}.`;
+        }
+        if (it.topic === 'battery') {
+          const b = await systemCtrl.battery().catch(() => null);
+          return b?.text || false;
+        }
+        return false;
+      }
+      if (it.kind === 'system') {
+        const a = it.args?.action ?? '';
+        if ((a === 'volume_up' || a === 'volume_down') && fastHands) {
+          const f = await fastHands(['vk', a]).catch(() => null);
+          if (f?.ok) return true;
+        }
+        if (a.startsWith('volume_')) return systemCtrl.volume(a.slice(7), it.args.level);
+        if (a.startsWith('brightness_')) return systemCtrl.brightness(a.slice(11), it.args.level);
+        return false;
+      }
+      if (it.kind === 'media') {
+        if (fastHands) {
+          const f = await fastHands(['vk', it.args.action]).catch(() => null);
+          if (f?.ok) return true;
+        }
+        return mediaCtrl.mediaKey(it.args.action);
+      }
+      if (it.kind === 'scroll') {
+        if (!handsClient || !config.allowActions) return false;
+        const f = fastHands ? await fastHands(['scroll-fast', it.direction, String(it.amount)]).catch(() => null) : null;
+        const r = f?.ok ? f : await handsClient.callJson(['act', JSON.stringify({ fast: true, steps: [{ do: 'scroll', direction: it.direction, amount: it.amount }] })], { timeout: 5000 });
+        screenStream?.notifyActionDone();
+        return r?.ok !== false;
+      }
+      if (it.kind === 'shortcut') {
+        if (!handsClient || !config.allowActions) return false;
+        const f = fastHands ? await fastHands(['key-fast', it.key]).catch(() => null) : null;
+        const r = f?.ok ? f : await handsClient.callJson(['act', JSON.stringify({ fast: true, skip_read: true, steps: [{ do: 'key', key: it.key }] })], { timeout: 5000 });
+        screenStream?.notifyActionDone();
+        return r?.ok !== false;
+      }
+      if (it.kind === 'switch_tab') {
+        if (!handsClient || !config.allowActions) return false;
+        const r = fastHands
+          ? await fastHands(['switch-tab', 'front', it.query]).catch(() => null)
+          : await handsClient.callJson(['switch-tab', 'front', it.query], { timeout: 3000, priority: 'high' }).catch(() => null);
+        screenStream?.notifyActionDone();
+        return r?.ok === true;
+      }
+      if (it.kind === 'window') {
+        if (!config.allowActions) return false;
+        const r = await focusWindow('front', it.action);
+        screenStream?.notifyActionDone();
+        return !!r?.ok;
+      }
+      if (it.kind === 'focus') {
+        const r = await focusWindow(it.target, 'focus');
+        if (r?.ok && r.focused) {
+          screenStream?.notifyActionDone();
+          return true;
+        }
+        await openTarget(it.target);
         screenStream?.notifyActionDone();
         return true;
       }
-      await openTarget(intent.target);
-      screenStream?.notifyActionDone();
-      return true;
+      if (it.kind === 'open_folder') {
+        await openTarget(it.target);
+        screenStream?.notifyActionDone();
+        return true;
+      }
+      if (it.kind === 'open_file') {
+        await findFileTool.execute({ query: it.query, folder: it.folder, type: it.type, latest: !!it.latest, open: true });
+        screenStream?.notifyActionDone();
+        return true;
+      }
+      if (it.kind === 'open') {
+        await openTarget(it.target);
+        screenStream?.notifyActionDone();
+        return true;
+      }
+      return false;
+    };
+    if (intent.kind === 'chain') {
+      const r0 = await runSingle(intent.steps[0]);
+      if (r0 === false) return false;
+      if (['open', 'focus', 'open_folder', 'switch_tab'].includes(intent.steps[0].kind)) {
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      return runSingle(intent.steps[1]);
     }
-    if (intent.kind === 'open_folder') {
-      await openTarget(intent.target);
-      screenStream?.notifyActionDone();
-      return true;
-    }
-    if (intent.kind === 'open_file') {
-      await findFileTool.execute({ query: intent.query, folder: intent.folder, type: intent.type, latest: !!intent.latest, open: true });
-      screenStream?.notifyActionDone();
-      return true;
-    }
-    if (intent.kind === 'open') {
-      await openTarget(intent.target);
-      screenStream?.notifyActionDone();
-      return true;
-    }
-    return false;
+    return runSingle(intent);
   },
   onExecuted: ({ label, ms, ok, intent }) => {
     logLine('fast_path', { key: intent.key, ms, ok });
@@ -2067,7 +2112,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     const use = { t: Date.now(), model: config.model, calls: 0, tools: 0, in: 0, cacheRead: 0, cacheWrite: 0, out: 0 };
     const learn = { ok: 0, bad: 0, saved: false }; // for the skill pass: tools that worked, ones that failed
     const soon = frontSoon; frontSoon = null;
-    frontNow = await frontWithin(soon && Date.now() - soon.at < 8000 ? soon.p : whereNow());
+    [frontNow] = await Promise.all([
+      frontWithin(soon && Date.now() - soon.at < 8000 ? soon.p : whereNow()),
+      warmFactQuery(turnWords, { timeoutMs: 250 }).catch(() => null),
+    ]);
     // The first spoken request of the day carries the morning briefing (brief.mjs).
     if (!intro && !news && turnWords) {
       const fb = feedback.observeUserMessage(turnWords, lastActionForFeedback);
@@ -3914,7 +3962,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   closeSpare();
   Promise.race([flushWrites(), new Promise((r) => setTimeout(r, 3000))]).finally(() => process.exit(0));
 });
-function stopExtras() { screenStream?.stop(); fastPath.clear(); handsClient?.dispose(); winWorker?.dispose(); audioDucker.dispose().catch(() => {}); monitor.stop(); connectivity.stop(); telegram.stop(); webhookServer.stop().catch(() => {}); camera.cancelAll(); }
+function stopExtras() { screenStream?.stop(); fastPath.clear(); handsClient?.dispose(); winWorker?.dispose(); audioDucker.dispose().catch(() => {}); monitor.stop(); connectivity.stop(); telegram.stop(); webhookServer.stop().catch(() => {}); camera.cancelAll(); rag.close?.(); closeFactIndex?.(); }
 
 // Retired sign-ins (Claude from before Claude Code, the old ChatGPT, Kimi, Grok and Google ones) no longer work:
 // each is removed from auth.json, and said once.

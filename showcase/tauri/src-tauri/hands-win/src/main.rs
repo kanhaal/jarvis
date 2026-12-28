@@ -29,6 +29,8 @@ mod act;
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
+mod dxgi;
+#[cfg(windows)]
 mod ocr;
 #[cfg(windows)]
 mod select;
@@ -347,9 +349,29 @@ fn dispatch(cmd: &str, args: &[String]) -> Value {
                 return json!({ "ok": true, "window": win_info(&w), "controls": items });
             }
             let (on, off) = tree.scan_text(w.r);
-            let note = if items.is_empty() { "This app shares no controls. Use a screenshot plus click at coordinates instead." } else { "" };
+            let mut texts = logic::page_text(on.clone(), 5000);
+            let mut note = if items.is_empty() { "This app shares no controls. Use a screenshot plus click at coordinates instead." } else { "" };
+            let mut ocr_json: Vec<Value> = vec![];
+            if items.len() <= 2 && on.len() < 4 {
+                let ocr_lines = crate::ocr::ocr_read_lines(Some(&w), 80).unwrap_or_default();
+                if !ocr_lines.is_empty() {
+                    if texts.is_empty() {
+                        texts = ocr_lines.iter().map(|(t, _)| t.clone()).collect();
+                    }
+                    ocr_json = ocr_lines.into_iter().map(|(t, r)| json!({ "text": t, "bounds": r.tenths() })).collect();
+                    note = if items.is_empty() {
+                        "This app shares no UIA controls; visible text was read via OCR (use click_text with those words or click_at)."
+                    } else {
+                        "Few UIA controls; visible text was enriched with OCR."
+                    };
+                }
+            }
             let others = windows().iter().filter(|x| x.app == w.app && x.id != w.id).count();
-            json!({ "ok": true, "window": win_info(&w), "otherWindows": others, "controls": items, "texts": logic::page_text(on, 5000), "elsewhere": logic::offscreen_text(off, 4000), "note": note })
+            let mut res = json!({ "ok": true, "window": win_info(&w), "otherWindows": others, "controls": items, "texts": texts, "elsewhere": logic::offscreen_text(off, 4000), "note": note });
+            if !ocr_json.is_empty() {
+                res["ocrTexts"] = json!(ocr_json);
+            }
+            res
         }
         "locate-control" => {
             let (Some(w), Some(id)) = (arg(1).and_then(resolve), arg(2).and_then(|s| s.parse::<usize>().ok())) else { return err("usage: locate-control <target> <id>") };

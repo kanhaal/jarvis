@@ -19,6 +19,54 @@ fn ms(n: u64) {
     sleep(Duration::from_millis(n));
 }
 
+struct ClickSnap {
+    front_pid: Option<u32>,
+    front_title: String,
+    focus_key: String,
+    el_state: String,
+    patch: Option<Vec<u8>>,
+}
+
+fn capture_click_snap(pt: Option<(f64, f64)>, el: Option<&windows::Win32::UI::Accessibility::IUIAutomationElement>) -> ClickSnap {
+    let focus_key = focused()
+        .map(|(el, pid, ct)| {
+            let nm = unsafe { el.CurrentName().map(|n| n.to_string()).unwrap_or_default() };
+            let r = live_rect(&el).map(|b| format!("{},{},{},{}", b.x.round() as i32, b.y.round() as i32, b.w.round() as i32, b.h.round() as i32)).unwrap_or_default();
+            format!("{pid}|{ct}|{nm}|{r}")
+        })
+        .unwrap_or_default();
+    let el_state = el.map(|e| format!("{}|{}", is_focused(e), value(e))).unwrap_or_default();
+    let patch = pt.and_then(|(x, y)| crate::capture::patch_signature(x, y));
+    ClickSnap {
+        front_pid: front_pid(),
+        front_title: front_title(),
+        focus_key,
+        el_state,
+        patch,
+    }
+}
+
+fn click_snap_changed(a: &ClickSnap, b: &ClickSnap) -> bool {
+    if a.front_pid != b.front_pid || a.front_title != b.front_title || a.focus_key != b.focus_key || a.el_state != b.el_state {
+        return true;
+    }
+    match (a.patch.as_deref(), b.patch.as_deref()) {
+        (Some(pa), Some(pb)) => signature_diff(pa, pb) >= 0.012,
+        _ => false,
+    }
+}
+
+fn ocr_bounds(m: &Value) -> Option<Rect> {
+    let b = m.get("bounds").and_then(Value::as_array).filter(|a| a.len() == 4)?;
+    let (x, y, w, h) = (
+        b[0].as_f64().unwrap_or(0.0),
+        b[1].as_f64().unwrap_or(0.0),
+        b[2].as_f64().unwrap_or(0.0),
+        b[3].as_f64().unwrap_or(0.0),
+    );
+    (w > 0.0 && h > 0.0).then_some(Rect::new(x, y, w, h))
+}
+
 // ---------- input ----------
 
 fn send(inputs: &[INPUT]) {
@@ -836,12 +884,28 @@ impl Ctx {
                     }
                     self.done.push(format!("clicked {}", or("control")));
                 } else {
+                    let click_pt = live_rect(&e.el).or(e.r).map(|f| (f.mid_x(), f.mid_y()));
+                    let can_verify = !risky(&label)
+                        && front_pid() == Some(self.w.pid)
+                        && click_pt.is_some_and(|(x, y)| window_at(x, y).is_some_and(|u| u.pid == self.w.pid));
+                    let before_snap = can_verify.then(|| capture_click_snap(click_pt, Some(&e.el)));
+                    let mut correction = "";
                     if !press(&e.el) {
                         if let Some(f) = live_rect(&e.el).or(e.r) {
                             self.real_click(f.mid_x(), f.mid_y())?;
                         }
+                    } else if let Some(before) = before_snap {
+                        ms(if self.fast { 45 } else { 90 });
+                        let after_snap = capture_click_snap(click_pt, Some(&e.el));
+                        if !click_snap_changed(&before, &after_snap) {
+                            scroll_into_view(&e.el);
+                            if let Some(f) = live_rect(&e.el).or(e.r) {
+                                self.real_click_btn(f.mid_x(), f.mid_y(), &btn)?;
+                                correction = " (self-corrected via real click)";
+                            }
+                        }
                     }
-                    self.done.push(format!("clicked {}", or("control")));
+                    self.done.push(format!("clicked {}{correction}", or("control")));
                 }
                 if pressing {
                     self.invalidate_tree();
@@ -854,6 +918,7 @@ impl Ctx {
                 }
             }
             "click_text" => {
+                self.clicked_spot = false;
                 self.ensure_controls();
                 let q = s_str(s, "text").unwrap_or("").to_string();
                 let btn = s_str(s, "button").unwrap_or("left").to_lowercase();
@@ -863,20 +928,23 @@ impl Ctx {
                 let boxes: Vec<(Node, Value)> = self.controls.iter().filter(|c| [CT_CHECKBOX, CT_RADIO].contains(&c.0.ct) && fold(&label_of(&c.1)) == fold(&q) && c.1["offscreen"].as_bool() != Some(true)).cloned().collect();
                 let mut hit: Option<(Node, String)> = None;
                 let mut opened = String::new();
+                let mut uia_anchor: Option<Rect> = None;
                 if let Some(b) = boxes.iter().find(|b| b.0.web) {
                     hit = Some((b.0.clone(), label_of(&b.1)));
                 } else if let Some(near) = near_opt.as_deref() {
                     // Many matches (a "Reply" under every post): the one that goes with the near text.
-                    let Some(a) = self.anchor(&tree, near) else { return Err(format!("Step {n}: no text \"{near}\" on this page to find \"{q}\" near.")) };
-                    let all: Vec<(Node, Value)> = tree.find_text(self.w.r, &q, true, 200).into_iter().filter(|m| click_match(m.1["match"].as_str().unwrap_or(""))).collect();
-                    let best = all.first().map(|m| m.1["match"].clone());
-                    let same: Vec<&(Node, Value)> = all.iter().filter(|m| Some(&m.1["match"]) == best.as_ref()).collect();
-                    let rects: Vec<Rect> = same.iter().map(|m| m.0.r.unwrap_or_default()).collect();
-                    if let Some(k) = nearest_after(&a, &rects) {
-                        hit = Some((same[k].0.clone(), same[k].1["text"].as_str().unwrap_or(&q).to_string()));
-                        if !rects[k].is_empty() && !self.w.r.contains(rects[k].mid_x(), rects[k].mid_y()) {
-                            scroll_into_view(&same[k].0.el);
-                            ms(if self.fast { 80 } else { 300 });
+                    uia_anchor = self.anchor(&tree, near);
+                    if let Some(a) = uia_anchor {
+                        let all: Vec<(Node, Value)> = tree.find_text(self.w.r, &q, true, 200).into_iter().filter(|m| click_match(m.1["match"].as_str().unwrap_or(""))).collect();
+                        let best = all.first().map(|m| m.1["match"].clone());
+                        let same: Vec<&(Node, Value)> = all.iter().filter(|m| Some(&m.1["match"]) == best.as_ref()).collect();
+                        let rects: Vec<Rect> = same.iter().map(|m| m.0.r.unwrap_or_default()).collect();
+                        if let Some(k) = nearest_after(&a, &rects) {
+                            hit = Some((same[k].0.clone(), same[k].1["text"].as_str().unwrap_or(&q).to_string()));
+                            if !rects[k].is_empty() && !self.w.r.contains(rects[k].mid_x(), rects[k].mid_y()) {
+                                scroll_into_view(&same[k].0.el);
+                                ms(if self.fast { 80 } else { 300 });
+                            }
                         }
                     }
                 } else {
@@ -906,45 +974,72 @@ impl Ctx {
                         }
                     }
                 }
-                if hit.is_none() && !q.is_empty() && near_opt.is_none() {
+                if hit.is_none() && !q.is_empty() {
                     self.ocr_tried = true;
-                    if let Ok(mut matches) = crate::ocr::ocr_find(Some(&self.w), &q, true) {
-                        if matches.is_empty() {
-                            let bare = q.trim_end_matches(|c: char| " .:?!,;\u{2026}".contains(c));
-                            if !bare.is_empty() && bare != q {
-                                if let Ok(m2) = crate::ocr::ocr_find(Some(&self.w), bare, true) {
-                                    matches = m2;
+                    let anchor_rect = match near_opt.as_deref() {
+                        Some(near) => uia_anchor.or_else(|| {
+                            crate::ocr::ocr_find(Some(&self.w), near, false)
+                                .ok()
+                                .and_then(|ms| ms.first().and_then(ocr_bounds))
+                        }),
+                        None => None,
+                    };
+                    if near_opt.is_none() || anchor_rect.is_some() {
+                        if let Ok(mut matches) = crate::ocr::ocr_find(Some(&self.w), &q, true) {
+                            if matches.is_empty() {
+                                let bare = q.trim_end_matches(|c: char| " .:?!,;\u{2026}".contains(c));
+                                if !bare.is_empty() && bare != q {
+                                    if let Ok(m2) = crate::ocr::ocr_find(Some(&self.w), bare, true) {
+                                        matches = m2;
+                                    }
                                 }
                             }
-                        }
-                        if matches.len() > 1 {
-                            let ql = fold(&q);
-                            let exact: Vec<Value> = matches
-                                .iter()
-                                .filter(|m| fold(m.get("text").and_then(Value::as_str).unwrap_or("")) == ql)
-                                .cloned()
-                                .collect();
-                            if !exact.is_empty() {
-                                matches = exact;
+                            if matches.len() > 1 {
+                                let ql = fold(&q);
+                                let exact: Vec<Value> = matches
+                                    .iter()
+                                    .filter(|m| fold(m.get("text").and_then(Value::as_str).unwrap_or("")) == ql)
+                                    .cloned()
+                                    .collect();
+                                if !exact.is_empty() {
+                                    matches = exact;
+                                }
                             }
-                        }
-                        if matches.len() > 1 {
-                            self.tree_cache = Some(tree);
-                            return Err(format!("Step {n}: \"{}\" appears {} times on screen, so I didn't guess which. Take a screenshot and use click_at on the one you mean.", q.replace('"', "'"), matches.len()));
-                        }
-                        if let Some(m) = matches.first() {
-                            if let Some(b) = m.get("bounds").and_then(Value::as_array).filter(|a| a.len() == 4) {
-                                let x = b[0].as_f64().unwrap_or(0.0);
-                                let y = b[1].as_f64().unwrap_or(0.0);
-                                let w = b[2].as_f64().unwrap_or(0.0);
-                                let h = b[3].as_f64().unwrap_or(0.0);
-                                let text = m.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()).unwrap_or(&q).to_string();
-                                if w > 0.0 && h > 0.0 {
+                            if let Some(a) = anchor_rect {
+                                let rects: Vec<Rect> = matches.iter().filter_map(ocr_bounds).collect();
+                                if rects.len() == matches.len() {
+                                    if let Some(idx) = nearest_after(&a, &rects) {
+                                        matches = vec![matches[idx].clone()];
+                                    }
+                                }
+                            } else if matches.len() > 1 {
+                                let ocr_rects: Vec<Rect> = matches.iter().filter_map(ocr_bounds).collect();
+                                if ocr_rects.len() == matches.len() {
+                                    let interactive_rects: Vec<Rect> = self
+                                        .controls
+                                        .iter()
+                                        .filter(|c| is_interactive_ct(c.0.ct) && c.1["offscreen"].as_bool() != Some(true))
+                                        .filter_map(|c| c.0.r)
+                                        .collect();
+                                    if let Some(idx) = pick_ocr_interactive_index(&ocr_rects, &interactive_rects) {
+                                        matches = vec![matches[idx].clone()];
+                                    }
+                                }
+                            }
+                            if matches.len() > 1 && near_opt.is_none() {
+                                self.tree_cache = Some(tree);
+                                return Err(format!("Step {n}: \"{}\" appears {} times on screen, so I didn't guess which. Take a screenshot and use click_at on the one you mean.", q.replace('"', "'"), matches.len()));
+                            }
+                            if let Some(m) = matches.first() {
+                                if let Some(rect) = ocr_bounds(m) {
+                                    let text = m.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()).unwrap_or(&q).to_string();
                                     if (risky(&text) || risky(&q)) && !confirmed {
                                         return Err(format!("Stopped before clicking \"{text}\": it could delete, pay, send or sign out, and the user hasn't said yes to that. Tell them, and let them click it themselves."));
                                     }
-                                    self.emit_step("click_text", None, Some((x + w / 2.0, y + h / 2.0)), &text, None);
-                                    self.real_click_btn(x + w / 2.0, y + h / 2.0, &btn)?;
+                                    let (cx, cy) = (rect.mid_x(), rect.mid_y());
+                                    self.emit_step("click_text", None, Some((cx, cy)), &text, None);
+                                    self.real_click_btn(cx, cy, &btn)?;
+                                    self.clicked_spot = true;
                                     self.done.push(format!("clicked \"{text}\" (via OCR)"));
                                     self.invalidate_tree();
                                     if need_refresh || !self.fast {
@@ -954,6 +1049,12 @@ impl Ctx {
                                     return Ok(());
                                 }
                             }
+                        }
+                    }
+                    if let Some(near) = near_opt.as_deref() {
+                        if anchor_rect.is_none() {
+                            self.tree_cache = Some(tree);
+                            return Err(format!("Step {n}: no text \"{near}\" on this page to find \"{q}\" near."));
                         }
                     }
                 }
@@ -966,14 +1067,25 @@ impl Ctx {
                     return Err(format!("Stopped before clicking \"{text}\": it could delete, pay, send or sign out, and the user hasn't said yes to that. Tell them, and let them click it themselves."));
                 }
                 self.emit_step("click_text", Some(&e), None, &text, None);
+                let click_pt = live_rect(&e.el).or(e.r).map(|f| (f.mid_x(), f.mid_y()));
+                let can_verify = !risky(&text)
+                    && front_pid() == Some(self.w.pid)
+                    && click_pt.is_some_and(|(x, y)| window_at(x, y).is_some_and(|u| u.pid == self.w.pid));
+                let before_snap = can_verify.then(|| capture_click_snap(click_pt, Some(&e.el)));
+                let mut correction = "";
+                let mut used_real = false;
                 let prefer_real = btn != "left" || (e.web && [CT_TEXT, CT_GROUP, CT_CUSTOM, CT_IMAGE, CT_LISTITEM, CT_TABITEM].contains(&e.ct));
                 if prefer_real {
                     scroll_into_view(&e.el);
                     if let Some(f) = live_rect(&e.el).or(e.r).filter(|r| self.w.r.intersects(r)) {
                         self.real_click_btn(f.mid_x(), f.mid_y(), &btn)?;
+                        used_real = true;
+                        self.clicked_spot = true;
                     } else if btn != "left" {
                         let Some(f) = live_rect(&e.el).or(e.r) else { return Err(format!("Step {n}: couldn't click \"{q}\".")) };
                         self.real_click_btn(f.mid_x(), f.mid_y(), &btn)?;
+                        used_real = true;
+                        self.clicked_spot = true;
                     } else {
                         let pressed = match tree.index_of(&e.el) {
                             Some(k) => tree.press_text(k),
@@ -982,6 +1094,8 @@ impl Ctx {
                         if !pressed {
                             let Some(f) = live_rect(&e.el).or(e.r) else { return Err(format!("Step {n}: couldn't click \"{q}\".")) };
                             self.real_click(f.mid_x(), f.mid_y())?;
+                            used_real = true;
+                            self.clicked_spot = true;
                         }
                     }
                 } else {
@@ -992,9 +1106,58 @@ impl Ctx {
                     if !pressed {
                         let Some(f) = live_rect(&e.el).or(e.r) else { return Err(format!("Step {n}: couldn't click \"{q}\".")) };
                         self.real_click(f.mid_x(), f.mid_y())?;
+                        used_real = true;
+                        self.clicked_spot = true;
                     }
                 }
-                self.done.push(format!("clicked \"{text}\"{opened}"));
+                if !used_real {
+                    if let Some(before) = before_snap.as_ref() {
+                        ms(if self.fast { 45 } else { 90 });
+                        let after_snap = capture_click_snap(click_pt, Some(&e.el));
+                        if !click_snap_changed(before, &after_snap) {
+                            scroll_into_view(&e.el);
+                            if let Some(f) = live_rect(&e.el).or(e.r) {
+                                self.real_click_btn(f.mid_x(), f.mid_y(), &btn)?;
+                                self.clicked_spot = true;
+                                correction = " (self-corrected via real click)";
+                            }
+                        }
+                    }
+                }
+                if near_opt.is_none() && !self.ocr_tried {
+                    if let Some(before) = before_snap.as_ref() {
+                        ms(45);
+                        let after2 = capture_click_snap(click_pt, Some(&e.el));
+                        if !click_snap_changed(before, &after2) {
+                            self.ocr_tried = true;
+                            if let Ok(mut matches) = crate::ocr::ocr_find(Some(&self.w), &q, true) {
+                                if matches.len() > 1 {
+                                    let ql = fold(&q);
+                                    let exact: Vec<Value> = matches
+                                        .iter()
+                                        .filter(|m| fold(m.get("text").and_then(Value::as_str).unwrap_or("")) == ql)
+                                        .cloned()
+                                        .collect();
+                                    if !exact.is_empty() {
+                                        matches = exact;
+                                    }
+                                }
+                                if matches.len() == 1 {
+                                    if let Some(rect) = ocr_bounds(&matches[0]) {
+                                        let (ox, oy) = (rect.mid_x(), rect.mid_y());
+                                        let drifted = click_pt.is_none_or(|(px, py)| (ox - px).hypot(oy - py) > 8.0);
+                                        if drifted {
+                                            self.real_click_btn(ox, oy, &btn)?;
+                                            self.clicked_spot = true;
+                                            correction = " (self-corrected via OCR)";
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                self.done.push(format!("clicked \"{text}\"{opened}{correction}"));
                 self.invalidate_tree();
                 if need_refresh || !self.fast {
                     ms(if self.fast { 35 } else { 150 });
@@ -1299,6 +1462,7 @@ impl Ctx {
                 let global = s.get("global").and_then(Value::as_bool) == Some(true);
                 let (gx, gy) = if global { (x, y) } else { (self.w.r.x + x, self.w.r.y + y) };
                 self.emit_step("click_at", None, Some((gx, gy)), "", None);
+                let before_snap = (repeat == 1).then(|| capture_click_snap(Some((gx, gy)), None));
                 for k in 0..repeat {
                     if k > 0 {
                         if check_user_override() {
@@ -1308,9 +1472,17 @@ impl Ctx {
                     }
                     click_btn(gx, gy, &btn);
                 }
+                let mut no_change = "";
+                if let Some(before) = before_snap {
+                    ms(if self.fast { 45 } else { 75 });
+                    let after = capture_click_snap(Some((gx, gy)), None);
+                    if !click_snap_changed(&before, &after) {
+                        no_change = " (no visible change detected)";
+                    }
+                }
                 self.invalidate_tree();
                 let base = if btn == "left" { format!("clicked at {},{}", x as i64, y as i64) } else { format!("{btn}-clicked at {},{}", x as i64, y as i64) };
-                self.done.push(if repeat > 1 { format!("{base} ({repeat}x)") } else { base });
+                self.done.push(if repeat > 1 { format!("{base} ({repeat}x)") } else { format!("{base}{no_change}") });
                 self.clicked_spot = true;
             }
             "wait" => {
@@ -1634,6 +1806,7 @@ impl Ctx {
                 let secs = s.get("timeout").and_then(Value::as_f64).unwrap_or(5.0).clamp(0.2, 15.0);
                 let deadline = Instant::now() + Duration::from_secs_f64(secs);
                 self.emit_step("wait_for", None, None, &q, None);
+                let mut last_ocr = Instant::now() - Duration::from_millis(250);
                 loop {
                     if check_user_override() {
                         return Err("Stopped because you moved the mouse.".into());
@@ -1653,6 +1826,16 @@ impl Ctx {
                         self.controls_loaded = true;
                         self.done.push(format!("waited for \"{q}\""));
                         return Ok(());
+                    }
+                    if last_ocr.elapsed() >= Duration::from_millis(450) {
+                        last_ocr = Instant::now();
+                        if crate::ocr::ocr_find(Some(&self.w), &q, false).is_ok_and(|m| !m.is_empty()) {
+                            self.controls = t.walk(self.w.r, 260);
+                            self.tree_cache = Some(t);
+                            self.controls_loaded = true;
+                            self.done.push(format!("waited for \"{q}\" (via OCR)"));
+                            return Ok(());
+                        }
                     }
                     if Instant::now() >= deadline {
                         self.controls = t.walk(self.w.r, 260);
@@ -1863,7 +2046,7 @@ pub fn run_act(arg: &str) -> Value {
             sig_before = Some(c.page_sig());
         }
         // A click at a spot only vouches for the typing that follows it; any step that moves focus elsewhere ends it.
-        if !["click_at", "key", "wait", "type"].contains(&what) {
+        if !["click_at", "click_text", "key", "wait", "type"].contains(&what) {
             c.clicked_spot = false;
         }
         // An earlier step may have switched apps (a click, alt+tab); check before every action.

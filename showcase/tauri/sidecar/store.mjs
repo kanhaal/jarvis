@@ -3,15 +3,18 @@
 // and a file that fails to parse is kept aside as *.corrupt-<time> instead of being overwritten.
 import { dataPaths, jarvisDir } from './datadir.mjs';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, renameSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
 import fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
+import { cosineSim, localEmbed, packVector, reciprocalRankFusion, unpackVector } from './embeddings.mjs';
 
 // Everything lives in one visible Jarvis folder in their home: agents' work, skills, and app data in DIR (Jarvis/Data).
 export const jarvisRoot = () => jarvisDir();
 export const DIR = dataPaths().dir;
 const SESSIONS = path.join(DIR, 'sessions');
 const MEMORY = path.join(DIR, 'memory.json');
+const MEMORY_VECTORS = path.join(DIR, 'memory-vectors.sqlite');
 const SESSION_FILE = /^\d{8}-\d{6}-[a-z0-9]{6}\.json$/;
 const KEEP_SESSIONS = 60;
 
@@ -37,7 +40,7 @@ export function writeJson(file, data, { backup = false } = {}) {
 }
 
 /** Resolves once every write queued so far has landed (or failed), so quitting never cuts one off. */
-export const flushWrites = () => Promise.all([...chains.values()]);
+export const flushWrites = () => Promise.all([...chains.values()]).finally(() => closeFactIndex());
 
 /** Reads JSON; missing → null. Unparseable → moved aside, then the .bak is tried. */
 export function readJson(file, { backup = false } = {}) {
@@ -480,8 +483,188 @@ export async function applySynced({ commitments, facts }, basis) {
 
 // ---------- facts (long-term memory about the user) ----------
 
-const FACT_CAP = 250;
+const FACT_CAP = 1000;
 export const listFacts = () => loadMemory().facts.slice();
+
+let FactDbCtor;
+function getFactDbCtor() {
+  if (FactDbCtor !== undefined) return FactDbCtor;
+  try {
+    const req = createRequire(import.meta.url);
+    const mod = req('node:sqlite');
+    FactDbCtor = typeof mod?.DatabaseSync === 'function' ? mod.DatabaseSync : null;
+  } catch {
+    FactDbCtor = null;
+  }
+  return FactDbCtor;
+}
+
+let factDb = null;
+let factDbFailed = false;
+let factDbExitHandler = null;
+let factEmbedder = null;
+let factBgRunning = false;
+let factBackfillTimer = null;
+const factQueryCache = new Map();
+const FACT_QUERY_CACHE_CAP = 32;
+
+function scheduleFactBackfill(delayMs) {
+  if (factBackfillTimer) clearTimeout(factBackfillTimer);
+  factBackfillTimer = setTimeout(() => {
+    factBackfillTimer = null;
+    backfillFactEmbeddings().catch(() => {});
+  }, delayMs);
+  factBackfillTimer.unref?.();
+}
+
+/** Closes the SQLite FTS5 + vector side-index cleanly (prevents EBUSY on Windows shutdown/cleanup). */
+export function closeFactIndex() {
+  if (factBackfillTimer) {
+    clearTimeout(factBackfillTimer);
+    factBackfillTimer = null;
+  }
+  if (factDbExitHandler) {
+    process.removeListener('exit', factDbExitHandler);
+    factDbExitHandler = null;
+  }
+  if (factDb) {
+    try { factDb.close(); } catch {}
+    factDb = null;
+  }
+}
+
+function openFactDb() {
+  if (factDb) return factDb;
+  if (factDbFailed || memoryReadOnly) return null;
+  const DatabaseSync = getFactDbCtor();
+  if (!DatabaseSync) { factDbFailed = true; return null; }
+  try {
+    mkdirSync(DIR, { recursive: true, mode: 0o700 });
+    const conn = new DatabaseSync(MEMORY_VECTORS);
+    conn.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      CREATE TABLE IF NOT EXISTS facts (
+        id TEXT PRIMARY KEY,
+        text TEXT NOT NULL,
+        local_vec BLOB NOT NULL,
+        sem_vec BLOB,
+        sem_model TEXT
+      );
+      CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(
+        id UNINDEXED, text, tokenize='porter unicode61 remove_diacritics 2'
+      );
+    `);
+    factDb = conn;
+    factDbExitHandler = () => closeFactIndex();
+    process.prependOnceListener('exit', factDbExitHandler);
+    return factDb;
+  } catch {
+    factDbFailed = true;
+    return null;
+  }
+}
+
+function syncFactIndex(facts) {
+  const conn = openFactDb();
+  if (!conn) return null;
+  const existing = new Map();
+  for (const row of conn.prepare('SELECT id, text FROM facts').all()) {
+    existing.set(row.id, row.text);
+  }
+  const seen = new Set();
+  const toUpsert = [];
+  for (const f of facts) {
+    seen.add(f.id);
+    if (existing.get(f.id) !== f.text) toUpsert.push(f);
+  }
+  const toDelete = [];
+  for (const id of existing.keys()) {
+    if (!seen.has(id)) toDelete.push(id);
+  }
+  if (!toUpsert.length && !toDelete.length) return conn;
+
+  const delFts = conn.prepare('DELETE FROM facts_fts WHERE id = ?');
+  const delRow = conn.prepare('DELETE FROM facts WHERE id = ?');
+  const insRow = conn.prepare('INSERT OR REPLACE INTO facts(id, text, local_vec, sem_vec, sem_model) VALUES(?,?,?,NULL,NULL)');
+  const insFts = conn.prepare('INSERT INTO facts_fts(id, text) VALUES(?,?)');
+  conn.exec('BEGIN IMMEDIATE');
+  try {
+    for (const id of toDelete) {
+      delFts.run(id);
+      delRow.run(id);
+    }
+    for (const f of toUpsert) {
+      delFts.run(f.id);
+      const lv = packVector(localEmbed(f.text));
+      insRow.run(f.id, f.text, lv);
+      insFts.run(f.id, f.text);
+    }
+    conn.exec('COMMIT');
+  } catch {
+    try { conn.exec('ROLLBACK'); } catch {}
+  }
+  return conn;
+}
+
+async function backfillFactEmbeddings() {
+  if (!factEmbedder || factBgRunning || memoryReadOnly) return;
+  const facts = loadMemory().facts;
+  if (!facts.length) return;
+  const conn = syncFactIndex(facts);
+  if (!conn) return;
+  factBgRunning = true;
+  try {
+    const missing = conn.prepare('SELECT id, text FROM facts WHERE sem_vec IS NULL LIMIT 40').all();
+    if (!missing.length) return;
+    const res = await factEmbedder.embedDocuments(missing.map((r) => r.text), { maxChunks: 40 }).catch(() => null);
+    if (!factDb || factDb !== conn || !res?.vectors?.some(Boolean)) return;
+    const upd = conn.prepare('UPDATE facts SET sem_vec = ?, sem_model = ? WHERE id = ?');
+    conn.exec('BEGIN IMMEDIATE');
+    try {
+      for (let i = 0; i < missing.length; i++) {
+        const v = res.vectors[i];
+        if (!v) continue;
+        upd.run(packVector(v), res.model, missing[i].id);
+      }
+      conn.exec('COMMIT');
+    } catch {
+      try { conn.exec('ROLLBACK'); } catch {}
+    }
+  } finally {
+    factBgRunning = false;
+  }
+}
+
+/** Attaches a shared embedder (embeddings.mjs) and schedules a non-blocking backfill for facts missing neural vectors. */
+export function configureFactEmbedder(embedder) {
+  factEmbedder = embedder || null;
+  if (factEmbedder) {
+    scheduleFactBackfill(250);
+  } else if (factBackfillTimer) {
+    clearTimeout(factBackfillTimer);
+    factBackfillTimer = null;
+  }
+}
+
+/** Pre-computes and caches the neural embedding for `context` so sync pickFacts() gets semantic recall with zero blocking. */
+export async function warmFactQuery(context = '', { timeoutMs = 250 } = {}) {
+  const key = String(context ?? '').trim().toLowerCase().slice(0, 300);
+  if (!factEmbedder || !key || loadMemory().facts.length <= 10) return null;
+  if (factQueryCache.has(key)) {
+    const hit = factQueryCache.get(key);
+    factQueryCache.delete(key);
+    factQueryCache.set(key, hit);
+    return hit;
+  }
+  const res = await factEmbedder.embedQuery(key, { timeoutMs }).catch(() => null);
+  if (!res?.vector || !res?.model) return null;
+  factQueryCache.set(key, res);
+  if (factQueryCache.size > FACT_QUERY_CACHE_CAP) {
+    factQueryCache.delete(factQueryCache.keys().next().value);
+  }
+  return res;
+}
 
 /** Saves a fact; a near-duplicate of an existing one replaces it instead of piling up. */
 export async function addFact(text) {
@@ -494,11 +677,14 @@ export async function addFact(text) {
   facts.push(f);
   if (facts.length > FACT_CAP) facts.splice(0, facts.length - FACT_CAP); // oldest go first
   await saveMemory();
+  if (factEmbedder) {
+    scheduleFactBackfill(100);
+  }
   return f;
 }
 
-// Picks which facts go into the prompt: the newest few always, then the ones ranked by IDF-weighted exact/stem/prefix/bigram
-// overlap with what's being talked about, then the most recently used. Keeps the prompt small as memory grows.
+// Picks which facts go into the prompt: the newest few always, then the ones ranked by hybrid SQLite FTS5 BM25,
+// semantic embeddings (neural when warmed, local hash fallback always), and IDF-weighted exact/stem/prefix/bigram overlap.
 const STOP = new Set('the a an and or but to of in on at for with is are was were be it this that my me i you your his her its our their what how when where why can do does just like about from have has had will would should could not no yes so if then than'.split(' '));
 const stemFactWord = (word) => {
   const w = String(word ?? '').toLowerCase();
@@ -524,9 +710,20 @@ const factBigrams = (stems) => {
   for (let i = 0; i + 1 < stems.length; i++) out.add(`${stems[i]} ${stems[i + 1]}`);
   return out;
 };
+const factFtsQuery = (tokens) => {
+  const parts = [];
+  for (const t of [...new Set(tokens)].slice(0, 14)) {
+    const safe = t.replace(/"/g, '""');
+    parts.push(`"${safe}"`);
+    if (t.length >= 4 && /^[\p{L}\p{N}]+$/u.test(t)) parts.push(`"${safe}"*`);
+  }
+  return parts.join(' OR ');
+};
+
 export function pickFacts(context = '', limit = 40) {
   const facts = loadMemory().facts;
   if (facts.length <= limit) return facts.slice();
+  const ctxKey = String(context ?? '').trim().toLowerCase().slice(0, 300);
   const ctxList = factTokens(context);
   const ctxWords = new Set(ctxList);
   const ctxStems = ctxList.map(stemFactWord);
@@ -548,7 +745,39 @@ export function pickFacts(context = '', limit = 40) {
   });
   const idfOf = (dfMap, tok) => Math.log(1 + (N + 1) / ((dfMap.get(tok) ?? 0) + 1));
 
-  const scored = parsed
+  // Optional SQLite FTS5 BM25 + semantic cosine fusion via RRF.
+  const conn = ctxList.length ? syncFactIndex(facts) : null;
+  const ftsIds = [];
+  const semIds = [];
+  const localIds = [];
+  if (conn) {
+    const qFts = factFtsQuery(ctxList);
+    if (qFts) {
+      try {
+        for (const r of conn.prepare('SELECT id FROM facts_fts WHERE facts_fts MATCH ? ORDER BY bm25(facts_fts) ASC LIMIT 60').all(qFts)) {
+          ftsIds.push(r.id);
+        }
+      } catch {}
+    }
+    const qLocal = localEmbed(context);
+    const qSem = factQueryCache.get(ctxKey) ?? null;
+    const localRank = [];
+    const semRank = [];
+    for (const r of conn.prepare('SELECT id, local_vec, sem_vec, sem_model FROM facts').all()) {
+      const lSim = cosineSim(qLocal, unpackVector(r.local_vec));
+      if (lSim >= 0.24) localRank.push([r.id, lSim]);
+      if (qSem?.vector && qSem?.model && r.sem_vec && r.sem_model === qSem.model) {
+        const sSim = cosineSim(qSem.vector, unpackVector(r.sem_vec));
+        if (sSim >= 0.35) semRank.push([r.id, sSim]);
+      }
+    }
+    localRank.sort((a, b) => b[1] - a[1]);
+    semRank.sort((a, b) => b[1] - a[1]);
+    for (const [id] of localRank.slice(0, 60)) localIds.push(id);
+    for (const [id] of semRank.slice(0, 60)) semIds.push(id);
+  }
+
+  const lexScored = parsed
     .filter((p) => !chosen.has(p.f.id))
     .map((p) => {
       let score = 0;
@@ -575,12 +804,34 @@ export function pickFacts(context = '', limit = 40) {
       for (const bg of ctxBigramSet) {
         if (p.bigrams.has(bg)) score += 6;
       }
-      score += (p.f.usedAt ?? p.f.updatedAt ?? p.f.createdAt) / 1e12;
-      return { f: p.f, score };
-    })
+      const recency = (p.f.usedAt ?? p.f.updatedAt ?? p.f.createdAt) / 1e12;
+      return { f: p.f, lex: score, recency };
+    });
+
+  const lexIds = lexScored.filter((x) => x.lex > 0).sort((a, b) => b.lex - a.lex).slice(0, 60).map((x) => x.f.id);
+  const rrf = reciprocalRankFusion([
+    { ids: ftsIds, weight: 1.0 },
+    { ids: lexIds, weight: 0.9 },
+    { ids: semIds, weight: 1.35 },
+    { ids: localIds, weight: 0.4 },
+  ], { k: 40 });
+
+  const scored = lexScored
+    .map((x) => ({
+      f: x.f,
+      score: (rrf.get(x.f.id) ?? 0) * 100 + x.lex * 0.25 + x.recency,
+    }))
     .sort((a, b) => b.score - a.score);
   for (const { f } of scored) { if (chosen.size >= limit) break; chosen.add(f.id); }
   return facts.filter((f) => chosen.has(f.id));
+}
+
+/** Async fact recall: warms neural query embedding first (bounded by timeoutMs), then runs hybrid pickFacts. */
+export async function pickFactsAsync(context = '', limit = 40, { timeoutMs = 250 } = {}) {
+  if (factEmbedder && loadMemory().facts.length > 10 && context) {
+    await warmFactQuery(context, { timeoutMs }).catch(() => null);
+  }
+  return pickFacts(context, limit);
 }
 
 /** Marks facts as used (they were in the prompt for a turn), so useful ones stay near the top. */

@@ -128,6 +128,31 @@ pub fn grab_window(h: HWND) -> Option<(Shot, RECT)> {
     grab_screen(fr).map(|s| (s, fr))
 }
 
+/// A window's raw BGRA pixels and the area they cover in screen points, or the main display's when `win` is None.
+pub fn pixels_of_bgra(win: Option<&Win>) -> Option<(Shot, Rect)> {
+    match win {
+        Some(w) => grab_window_bgra(hwnd(w.id)).map(|(s, r)| (s, px_to_pt(r))),
+        None => {
+            let m = primary();
+            grab_screen_bgra(m.px).map(|s| (s, m.pt()))
+        }
+    }
+}
+
+/// Compact 4x4 luminance signature around a screen-point coordinate for before/after click verification.
+pub fn patch_signature(gx: f64, gy: f64) -> Option<Vec<u8>> {
+    let mut px = rect_to_px(Rect::new(gx - 24.0, gy - 24.0, 48.0, 48.0));
+    if px.right - px.left < 8 {
+        px.right = px.left + 8;
+    }
+    if px.bottom - px.top < 8 {
+        px.bottom = px.top + 8;
+    }
+    let s = grab_screen_bgra(px)?;
+    let sig = crate::logic::patch_signature_bgra(&s.rgba, s.w, s.h);
+    (!sig.is_empty()).then_some(sig)
+}
+
 /// A window's pixels and the area they cover in screen points, or the main display's when `win` is None.
 pub fn pixels_of(win: Option<&Win>) -> Option<(Shot, Rect)> {
     match win {
@@ -139,6 +164,18 @@ pub fn pixels_of(win: Option<&Win>) -> Option<(Shot, Rect)> {
     }
 }
 
+struct EncodeScratch {
+    rgb_buf: Vec<u8>,
+    jpeg_buf: Vec<u8>,
+    x_lut: Vec<usize>,
+}
+
+impl EncodeScratch {
+    fn new() -> Self {
+        Self { rgb_buf: Vec::new(), jpeg_buf: Vec::with_capacity(48 * 1024), x_lut: Vec::new() }
+    }
+}
+
 struct ScreenScratch {
     w: i32,
     h: i32,
@@ -146,9 +183,6 @@ struct ScreenScratch {
     bmp: HBITMAP,
     old: HGDIOBJ,
     bits: *mut u8,
-    rgb_buf: Vec<u8>,
-    jpeg_buf: Vec<u8>,
-    x_lut: Vec<usize>,
 }
 
 impl Drop for ScreenScratch {
@@ -163,6 +197,7 @@ impl Drop for ScreenScratch {
 
 thread_local! {
     static SCREEN_SCRATCH: std::cell::RefCell<Option<ScreenScratch>> = const { std::cell::RefCell::new(None) };
+    static ENCODE_SCRATCH: std::cell::RefCell<Option<EncodeScratch>> = const { std::cell::RefCell::new(None) };
 }
 
 pub enum CaptureMem {
@@ -181,11 +216,46 @@ fn fit_size(w: usize, h: usize, max: Option<u32>) -> (u32, u32) {
     }
 }
 
-/// Captures the screen into a reusable per-resolution DIBSection with reusable RGB/JPEG/LUT scratch buffers.
+fn encode_capture_mem(bgra: &[u8], w: usize, h: usize, row_pitch: usize, max: Option<u32>, quality: u8, prev_sig: Option<&[u8]>) -> Result<CaptureMem, String> {
+    let sig = crate::logic::frame_signature_bgra_strided(bgra, w, h, row_pitch);
+    if let Some(prev) = prev_sig {
+        if crate::logic::signature_diff(prev, &sig) < 0.025 {
+            return Ok(CaptureMem::Unchanged { sig });
+        }
+    }
+    let (nw, nh) = fit_size(w, h, max);
+    ENCODE_SCRATCH.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let enc = slot.get_or_insert_with(EncodeScratch::new);
+        let mut rgb_buf = std::mem::take(&mut enc.rgb_buf);
+        crate::logic::downsample_bgra_strided_to_rgb_into(bgra, w, h, row_pitch, nw as usize, nh as usize, &mut rgb_buf, &mut enc.x_lut);
+        let rgb = RgbImage::from_raw(nw, nh, rgb_buf).ok_or("bad picture")?;
+        enc.jpeg_buf.clear();
+        let enc_res = JpegEncoder::new_with_quality(&mut enc.jpeg_buf, quality).encode_image(&rgb);
+        enc.rgb_buf = rgb.into_raw();
+        enc_res.map_err(|e| e.to_string())?;
+        let data_b64 = crate::logic::base64_encode(&enc.jpeg_buf);
+        Ok(CaptureMem::Frame { data_b64, pixels: [nw, nh], sig })
+    })
+}
+
+/// Captures the screen via DXGI Desktop Duplication when available (zero-copy unchanged-frame shortcut),
+/// falling back seamlessly to a reusable per-resolution GDI DIBSection with shared RGB/JPEG/LUT scratch buffers.
 pub fn capture_screen_mem(r: RECT, max: Option<u32>, quality: u8, prev_sig: Option<&[u8]>) -> Result<CaptureMem, String> {
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     if w <= 0 || h <= 0 {
         return Err("bad screen size".into());
+    }
+    match crate::dxgi::capture_primary_with(r, prev_sig, |bgra, dw, dh, pitch| {
+        encode_capture_mem(bgra, dw, dh, pitch, max, quality, prev_sig)
+    }) {
+        Ok(crate::dxgi::DxgiOutcome::Unchanged) => {
+            if let Some(prev) = prev_sig {
+                return Ok(CaptureMem::Unchanged { sig: prev.to_vec() });
+            }
+        }
+        Ok(crate::dxgi::DxgiOutcome::Captured(cm)) => return Ok(cm),
+        Ok(crate::dxgi::DxgiOutcome::Unavailable) | Err(_) => {}
     }
     SCREEN_SCRATCH.with(|cell| {
         let mut slot = cell.borrow_mut();
@@ -226,9 +296,6 @@ pub fn capture_screen_mem(r: RECT, max: Option<u32>, quality: u8, prev_sig: Opti
                     bmp,
                     old,
                     bits: bits as *mut u8,
-                    rgb_buf: Vec::new(),
-                    jpeg_buf: Vec::with_capacity(48 * 1024),
-                    x_lut: Vec::new(),
                 });
             }
         }
@@ -244,22 +311,7 @@ pub fn capture_screen_mem(r: RECT, max: Option<u32>, quality: u8, prev_sig: Opti
         }
         let n = (w as usize).saturating_mul(h as usize).saturating_mul(4);
         let bgra = unsafe { std::slice::from_raw_parts(sc.bits as *const u8, n) };
-        let sig = crate::logic::frame_signature_bgra(bgra, w as usize, h as usize);
-        if let Some(prev) = prev_sig {
-            if crate::logic::signature_diff(prev, &sig) < 0.025 {
-                return Ok(CaptureMem::Unchanged { sig });
-            }
-        }
-        let (nw, nh) = fit_size(w as usize, h as usize, max);
-        let mut rgb_buf = std::mem::take(&mut sc.rgb_buf);
-        crate::logic::downsample_bgra_to_rgb_into(bgra, w as usize, h as usize, nw as usize, nh as usize, &mut rgb_buf, &mut sc.x_lut);
-        let rgb = RgbImage::from_raw(nw, nh, rgb_buf).ok_or("bad picture")?;
-        sc.jpeg_buf.clear();
-        let enc_res = JpegEncoder::new_with_quality(&mut sc.jpeg_buf, quality).encode_image(&rgb);
-        sc.rgb_buf = rgb.into_raw();
-        enc_res.map_err(|e| e.to_string())?;
-        let data_b64 = crate::logic::base64_encode(&sc.jpeg_buf);
-        Ok(CaptureMem::Frame { data_b64, pixels: [nw, nh], sig })
+        encode_capture_mem(bgra, w as usize, h as usize, (w as usize).saturating_mul(4), max, quality, prev_sig)
     })
 }
 

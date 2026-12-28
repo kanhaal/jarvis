@@ -26,6 +26,7 @@ const chunks = chunkText('Paragraph one sentence. '.repeat(60), { chunkChars: 40
 assert.ok(chunks.length >= 2, 'long text splits into overlapping chunks');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-rag-'));
+let rag = null;
 try {
   const home = path.join(tmp, 'home');
   const docs = path.join(home, 'Documents');
@@ -39,7 +40,7 @@ try {
   fs.writeFileSync(path.join(docs, 'manual.pdf'), '%PDF-1.4 fake bytes');
   fs.writeFileSync(path.join(docs, '.env'), 'API_KEY=secret_should_never_be_indexed');
 
-  const rag = createRagIndex({
+  rag = createRagIndex({
     dir: data,
     home,
     extractPdf: async () => [
@@ -80,8 +81,9 @@ try {
   const mdOut = await searchTool.execute({ query: 'offline BM25 document indexing' });
   assert.match(mdOut, /roadmap\.md/);
 
-  // Incremental re-index: unchanged files skipped and doc-index.json is not rewritten.
-  const indexPath = path.join(data, 'doc-index.json');
+  // Incremental re-index: unchanged files skipped and doc-index.sqlite is not rewritten.
+  assert.equal(rag.stats().backend, 'sqlite-fts5', 'uses built-in node:sqlite FTS5 backend');
+  const indexPath = path.join(data, 'doc-index.sqlite');
   const beforeMtime = fs.statSync(indexPath).mtimeMs;
   await new Promise((r) => setTimeout(r, 20));
   const second = await rag.indexDirs([docs]);
@@ -110,7 +112,75 @@ try {
   assert.equal(prefixHits[0]?.relPath, path.join('Data', 'research.txt'), 'prefix fallback finds quantum');
 
   assert.match(await indexTool.execute({}), /Total: 4 files/);
+  rag.close();
+
+  // Hybrid semantic recall (zero lexical overlap) + graceful fallback when embedder fails.
+  const { cosineSim, createEmbedder, l2Normalize, localEmbed, packVector, reciprocalRankFusion, unpackVector } = await import('../embeddings.mjs');
+  const norm = l2Normalize([3, 4, 0, 0]);
+  assert.ok(Math.abs(Math.hypot(norm[0], norm[1]) - 1) < 1e-5, 'l2Normalize produces unit vector');
+  const round = unpackVector(packVector(norm));
+  assert.ok(Math.abs(cosineSim(norm, round) - 1) < 1e-5, 'pack/unpack round-trips vector');
+  assert.ok(cosineSim(localEmbed('valve calibration'), localEmbed('calibrating valves')) > 0.4, 'localEmbed captures stems');
+  const rrfScores = reciprocalRankFusion([{ ids: ['a', 'b'], weight: 1 }, { ids: ['b', 'c'], weight: 1 }], { k: 60 });
+  assert.ok(rrfScores.get('b') > rrfScores.get('a') && rrfScores.get('a') > rrfScores.get('c'), 'RRF ranks consensus item first');
+
+  // Verify Gemini embedder normalizes sub-3072 vectors and honors 429 cooldown.
+  let fetchCalls = 0;
+  let force429 = false;
+  const gEmb = createEmbedder({
+    dim: 4,
+    resolveCreds: async () => ({ provider: 'gemini', apiKey: 'test-key' }),
+    fetchImpl: async (url) => {
+      fetchCalls++;
+      if (force429) return { ok: false, status: 429, json: async () => ({}) };
+      if (String(url).includes(':batchEmbedContents')) {
+        return { ok: true, status: 200, json: async () => ({ embeddings: [{ values: [3, 4, 0, 0] }, { values: [0, 0, 5, 12] }] }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ embedding: { values: [6, 8, 0, 0] } }) };
+    },
+  });
+  const qRes = await gEmb.embedQuery('hello');
+  assert.ok(Math.abs(Math.hypot(...qRes.vector) - 1) < 1e-5, 'Gemini sub-3072 query embedding is L2-normalized');
+  const dRes = await gEmb.embedDocuments(['doc1', 'doc2']);
+  assert.ok(Math.abs(Math.hypot(...dRes.vectors[1]) - 1) < 1e-5, 'Gemini batch embeddings are L2-normalized');
+  force429 = true;
+  assert.equal(await gEmb.embedQuery('trigger-429'), null, 'HTTP 429 returns null gracefully');
+  const callsAfter429 = fetchCalls;
+  assert.equal(await gEmb.embedQuery('during-cooldown'), null, 'cooldown skips network call');
+  assert.equal(fetchCalls, callsAfter429, 'no fetch issued during cooldown');
+
+  const semData = path.join(tmp, 'sem-data');
+  const semDocs = path.join(home, 'SemNotes');
+  fs.mkdirSync(semData, { recursive: true });
+  fs.mkdirSync(semDocs, { recursive: true });
+  fs.writeFileSync(path.join(semDocs, 'cars.md'), 'Tips for improving car gas mileage on highway trips.\n');
+  fs.writeFileSync(path.join(semDocs, 'pasta.md'), 'Boil salted water before adding fresh pasta dough.\n');
+  let failQuery = false;
+  const mockEmbedder = {
+    embedDocuments: async (texts) => ({
+      model: 'mock-4',
+      vectors: texts.map((t) => l2Normalize(/car gas mileage/i.test(t) ? [1, 0, 0, 0] : [0, 1, 0, 0])),
+    }),
+    embedQuery: async (q) => {
+      if (failQuery) throw new Error('offline');
+      if (/automobile fuel economy/i.test(q)) return { model: 'mock-4', vector: l2Normalize([1, 0, 0, 0]) };
+      return null;
+    },
+  };
+  const semRag = createRagIndex({ dir: semData, home, embedder: mockEmbedder });
+  try {
+    await semRag.indexDirs([semDocs]);
+    assert.equal(semRag.stats().semanticChunks, 2, 'semantic vectors stored in SQLite');
+    const semHits = await semRag.searchAsync('automobile fuel economy');
+    assert.equal(semHits[0]?.relPath, 'cars.md', 'semantic recall finds car gas mileage with zero keyword overlap');
+    failQuery = true;
+    const fallbackHits = await semRag.searchAsync('pasta dough');
+    assert.equal(fallbackHits[0]?.relPath, 'pasta.md', 'falls back to FTS5 BM25 when embedder throws');
+  } finally {
+    semRag.close();
+  }
 } finally {
+  rag?.close?.();
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 

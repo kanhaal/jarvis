@@ -1131,6 +1131,7 @@ export const FAST_SAFE_SHORTCUTS = new Set([
   'ctrl+f', 'cmd+f', 'ctrl+l', 'cmd+l', 'win+d',
   'win+up', 'win+down', 'win+left', 'win+right',
   'alt+tab', 'cmd+tab', 'home', 'end', 'f', 'c',
+  'ctrl+c', 'cmd+c', 'ctrl+a', 'cmd+a', 'ctrl+z', 'cmd+z', 'ctrl+y', 'ctrl+shift+z', 'cmd+shift+z', 'escape',
 ]);
 
 export const FAST_SAFE_WINDOW_ACTIONS = new Set(['maximize', 'minimize', 'restore', 'snap_left', 'snap_right']);
@@ -1277,6 +1278,26 @@ export function checkFastPathAction(intent, home = process.env.HOME || process.e
       if (isFastDeniedApp(target)) return verdict(BLOCK, `${target} is not allowed on speculative fast-path.`);
       const v = checkOpen(target, home);
       return v.level === SAFE ? v : verdict(BLOCK, v.reason || 'Not allowed on speculative fast-path.');
+    }
+    case 'status': {
+      const topic = String(intent.topic ?? '').trim().toLowerCase();
+      if (!['battery', 'time', 'date'].includes(topic)) {
+        return verdict(BLOCK, 'Only read-only battery, time, and date queries are allowed on fast-path.');
+      }
+      return verdict(SAFE, 'read-only status query');
+    }
+    case 'chain': {
+      if (!Array.isArray(intent.steps) || intent.steps.length !== 2) {
+        return verdict(BLOCK, 'Fast-path chain must contain exactly 2 safe steps.');
+      }
+      for (const step of intent.steps) {
+        if (!step || typeof step !== 'object' || ['chain', 'stop', 'quit_jarvis', 'open_file', 'status'].includes(step.kind)) {
+          return verdict(BLOCK, 'Step kind not allowed in fast-path chain.');
+        }
+        const v = checkFastPathAction(step, home);
+        if (v.level !== SAFE) return verdict(BLOCK, v.reason || 'Step not allowed in fast-path chain.');
+      }
+      return verdict(SAFE, 'safe 2-step chain');
     }
     default:
       return verdict(BLOCK, 'Not allowed on speculative fast-path.');

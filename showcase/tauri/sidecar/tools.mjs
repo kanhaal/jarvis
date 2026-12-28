@@ -468,7 +468,17 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     });
     lastRead = { win: res.window.id, app: res.window.app, controls: res.controls, turn };
     const head = `${res.window.app}${res.window.title ? ` — ${res.window.title}` : ''}${others ? ` (front window; ${res.window.app} has ${others} more, which draw with text also searches)` : ''}`;
-    if (!res.controls.length) return `${head}\n${res.note}`;
+    if (!res.controls.length) {
+      const wx = res.window.bounds?.[0] ?? 0, wy = res.window.bounds?.[1] ?? 0;
+      const ocrLines = Array.isArray(res.ocrTexts) && res.ocrTexts.length
+        ? res.ocrTexts.slice(0, 40).map((o) => {
+          const b = Array.isArray(o.bounds) && o.bounds.length === 4 ? o.bounds : null;
+          const pos = b ? ` [${Math.round(b[0] + b[2] / 2 - wx)},${Math.round(b[1] + b[3] / 2 - wy)}]` : '';
+          return `${o.text}${pos}`;
+        }).join('\n')
+        : (Array.isArray(res.texts) && res.texts.length ? res.texts.slice(0, 40).join('\n') : '');
+      return `${head}\n${res.note}${ocrLines ? `\nVisible text (OCR):\n${ocrLines}` : ''}`;
+    }
     return `${head}\n${controlList(res.controls, res.texts)}${res.elsewhere?.length ? `\nElsewhere on the page (scrolled out of view): ${res.elsewhere.join(' | ')}` : ''}`;
   }
   // A yes/no in an input bubble. Stop (or the turn ending) counts as no.
