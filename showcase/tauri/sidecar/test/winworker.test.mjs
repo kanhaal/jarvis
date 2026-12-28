@@ -224,4 +224,71 @@ const writeFake = (name, body) => {
   w.dispose();
 }
 
+// Native Rust fastHands routes vol/brightness/close-app/lock/duck/restore ahead of winWorker,
+// while falling through to winWorker WMI when DDC/CI returns supported: false.
+{
+  const fastCalls = [];
+  const workerCalls = [];
+  const sys = createSystemController({
+    platform: 'win32',
+    fastHands: async (args) => {
+      fastCalls.push(args);
+      if (args[0] === 'vol') return { ok: true, level: args[1] === 'mute' ? 40 : 72, muted: args[1] === 'mute' };
+      if (args[0] === 'brightness') return args[1] === 'set' ? { ok: true, supported: true, level: 80 } : { ok: true, supported: false, fallback: 'wmi' };
+      if (args[0] === 'close-app') return { ok: true, found: true, closed: 2, count: 2 };
+      if (args[0] === 'lock') return { ok: true, locked: true };
+      return null;
+    },
+    winWorker: {
+      call: async (op, params) => {
+        workerCalls.push({ op, params });
+        if (op === 'brightness') return { ok: true, supported: true, level: 55 };
+        return null;
+      },
+    },
+    exec: async () => { throw new Error('should not spawn powershell'); },
+  });
+  assert.equal((await sys.volume('get')).level, 72);
+  assert.equal((await sys.volume('set', 72)).level, 72);
+  assert.equal((await sys.volume('mute')).muted, true);
+  assert.equal((await sys.brightness('set', 80)).level, 80);
+  assert.equal((await sys.brightness('get')).level, 55, 'DDC/CI unsupported falls through to winWorker WMI');
+  assert.equal((await sys.closeApp('Notepad')).closed, 2);
+  assert.equal((await sys.power('lock')).text, 'Screen locked.');
+  assert.equal(workerCalls.length, 1, 'only WMI brightness fallback hit winWorker');
+  assert.equal(workerCalls[0].op, 'brightness');
+  assert.ok(fastCalls.some((c) => c[0] === 'vol' && c[1] === 'set'));
+  assert.ok(fastCalls.some((c) => c[0] === 'close-app'));
+  assert.ok(fastCalls.some((c) => c[0] === 'lock'));
+
+  const duckFast = [];
+  const duckWorker = [];
+  const ducker = createAudioDucker({
+    enabled: () => true,
+    platform: 'win32',
+    appPid: 42,
+    fastHands: async (args) => {
+      duckFast.push(args);
+      return args[0] === 'duck' ? { ok: true, data: { '777': 0.9 } } : { ok: true, data: 'ok' };
+    },
+    winWorker: { call: async (op) => { duckWorker.push(op); return { ok: true }; } },
+    exec: async () => { throw new Error('should not spawn powershell'); },
+  });
+  ducker.duck();
+  await new Promise((r) => setTimeout(r, 15));
+  ducker.restore();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(duckFast.map((c) => c[0]), ['duck', 'restore']);
+  assert.equal(duckWorker.length, 0, 'native Rust duck/restore bypass winWorker completely');
+
+  const mainRs = fs.readFileSync(new URL('../../src-tauri/hands-win/src/main.rs', import.meta.url), 'utf8');
+  for (const cmd of ['"scan-dir"', '"grep-files"', '"vol"', '"duck"', '"restore"', '"brightness"', '"clipboard-get"', '"clipboard-set"', '"close-app"', '"open"', '"lock"']) {
+    assert.ok(mainRs.includes(cmd), `hands-win main.rs dispatches ${cmd}`);
+  }
+  const captureRs = fs.readFileSync(new URL('../../src-tauri/hands-win/src/capture.rs', import.meta.url), 'utf8');
+  assert.ok(!captureRs.includes('CAPTUREBLT'), 'capture.rs no longer uses slow CAPTUREBLT flag');
+  assert.ok(fs.existsSync(new URL('../../src-tauri/hands-win/src/sys.rs', import.meta.url)), 'sys.rs exists');
+  assert.ok(fs.existsSync(new URL('../../src-tauri/hands-win/src/files.rs', import.meta.url)), 'files.rs exists');
+}
+
 console.log('winworker tests: passed');

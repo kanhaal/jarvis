@@ -594,6 +594,13 @@ export function createSystemController({
         const f = await fastHands(['vk', `volume_${op}`]).catch(() => null);
         if (f?.ok) return { text: op === 'up' ? 'Turned volume up.' : 'Turned volume down.' };
       }
+      if (fastHands) {
+        const args = ['vol', op, ...(level == null ? [] : [String(clamp(level))])];
+        const f = await fastHands(args).catch(() => null);
+        if (f?.ok && typeof f.level === 'number') {
+          return { level: f.level, muted: !!f.muted, text: f.muted ? `Volume is muted (${f.level}%).` : `Volume is at ${f.level}%.` };
+        }
+      }
       if (winWorker) {
         const w = await winWorker.call('vol', { action: op, ...(level == null ? {} : { level: clamp(level) }) }).catch(() => null);
         if (w?.ok) {
@@ -674,6 +681,13 @@ export function createSystemController({
 
   async function brightness(op = 'get', level) {
     if (platform === 'win32') {
+      if (fastHands) {
+        const args = ['brightness', op, ...(level == null ? [] : [String(clamp(level))])];
+        const f = await fastHands(args).catch(() => null);
+        if (f?.ok && f.supported === true && typeof f.level === 'number') {
+          return { supported: true, level: f.level, text: `Brightness is at ${f.level}%.` };
+        }
+      }
       if (winWorker) {
         const w = await winWorker.call('brightness', { action: op, ...(level == null ? {} : { level: clamp(level) }) }).catch(() => null);
         if (w?.ok) {
@@ -801,6 +815,10 @@ export function createSystemController({
   async function power(op) {
     let r;
     if (platform === 'win32') {
+      if (op === 'lock' && fastHands) {
+        const f = await fastHands(['lock']).catch(() => null);
+        if (f?.ok && f.locked === true) return { text: 'Screen locked.' };
+      }
       if (op === 'lock') r = await exec('rundll32.exe', ['user32.dll,LockWorkStation']);
       else if (op === 'sleep') r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false)"]);
       else if (op === 'restart') r = await exec('shutdown', ['/r', '/t', '5']);
@@ -848,7 +866,11 @@ export function createSystemController({
     const aliases = resolveAppProcessNames(name, platform);
     if (platform === 'win32') {
       let data = null;
-      if (winWorker) {
+      if (fastHands) {
+        const f = await fastHands(['close-app', JSON.stringify({ app: name, aliases, force: !!force })]).catch(() => null);
+        if (f?.ok && typeof f.found === 'boolean' && typeof f.closed === 'number') data = f;
+      }
+      if (!data && winWorker) {
         const w = await winWorker.call('close_app', { app: name, aliases, force: !!force }).catch(() => null);
         if (w?.ok) data = w;
       }
@@ -899,6 +921,7 @@ export function createAudioDucker({
   ownPid = process.pid,
   appPid = 0,
   winWorker = null,
+  fastHands = null,
 } = {}) {
   let depth = 0;
   let saved = null;
@@ -911,6 +934,10 @@ export function createAudioDucker({
       if (depth > 0 || !saved || !Object.keys(saved).length) return;
       const snapshot = saved;
       saved = null;
+      if (fastHands) {
+        const f = await fastHands(['restore', JSON.stringify({ saved: snapshot })]).catch(() => null);
+        if (f?.ok && f.data === 'ok') return;
+      }
       if (winWorker) {
         const w = await winWorker.call('restore', { saved: snapshot }).catch(() => null);
         if (w?.ok) return;
@@ -930,7 +957,11 @@ export function createAudioDucker({
     const p = queue.then(async () => {
       if (depth === 0) return;
       let parsed = null;
-      if (winWorker) {
+      if (fastHands) {
+        const f = await fastHands(['duck', JSON.stringify({ skipPids: skipPids(), appPid: appPid || 0, level: duckLevel })]).catch(() => null);
+        if (f?.ok && f.data && typeof f.data === 'object' && !Array.isArray(f.data)) parsed = f.data;
+      }
+      if (!parsed && winWorker) {
         const w = await winWorker.call('duck', { skipPids: skipPids(), appPid: appPid || 0, level: duckLevel }).catch(() => null);
         if (w?.ok) parsed = w.data;
       }

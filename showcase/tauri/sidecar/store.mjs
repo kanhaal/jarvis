@@ -497,19 +497,88 @@ export async function addFact(text) {
   return f;
 }
 
-// Picks which facts go into the prompt: the newest few always, then the ones that share words with
-// what's being talked about, then the most recently used. Keeps the prompt small as memory grows.
+// Picks which facts go into the prompt: the newest few always, then the ones ranked by IDF-weighted exact/stem/prefix/bigram
+// overlap with what's being talked about, then the most recently used. Keeps the prompt small as memory grows.
 const STOP = new Set('the a an and or but to of in on at for with is are was were be it this that my me i you your his her its our their what how when where why can do does just like about from have has had will would should could not no yes so if then than'.split(' '));
-const words = (t) => new Set(String(t).toLowerCase().match(/[a-z0-9]{3,}/g)?.filter((w) => !STOP.has(w)) ?? []);
+const stemFactWord = (word) => {
+  const w = String(word ?? '').toLowerCase();
+  if (w.length < 4 || !/^[a-z]+$/.test(w)) return w;
+  let s = w;
+  if (s.length >= 5 && (s.endsWith('ies') || s.endsWith('ied'))) s = `${s.slice(0, -3)}y`;
+  else if (s.length >= 8 && s.endsWith('ation')) s = s.slice(0, -5);
+  else if (s.length >= 7 && s.endsWith('tion')) s = s.slice(0, -3);
+  else if (s.length >= 6 && s.endsWith('ing')) {
+    s = s.slice(0, -3);
+    if (s.length >= 3 && s.at(-1) === s.at(-2) && !'lsz'.includes(s.at(-1))) s = s.slice(0, -1);
+  } else if (s.length >= 5 && s.endsWith('ed')) {
+    s = s.slice(0, -2);
+    if (s.length >= 3 && s.at(-1) === s.at(-2) && !'lsz'.includes(s.at(-1))) s = s.slice(0, -1);
+  } else if (s.length >= 5 && /(?:ch|sh|x|z|s)es$/.test(s)) s = s.slice(0, -2);
+  else if (s.length >= 4 && s.endsWith('s') && !/(?:ss|us|is)$/.test(s)) s = s.slice(0, -1);
+  if (s.length >= 5 && s.endsWith('e') && !/[aeiouy]/.test(s.at(-2))) s = s.slice(0, -1);
+  return s;
+};
+const factTokens = (t) => (String(t ?? '').toLowerCase().match(/\p{L}[\p{L}\p{N}_'-]{2,}|\d{2,}/gu) ?? []).filter((w) => !STOP.has(w));
+const factBigrams = (stems) => {
+  const out = new Set();
+  for (let i = 0; i + 1 < stems.length; i++) out.add(`${stems[i]} ${stems[i + 1]}`);
+  return out;
+};
 export function pickFacts(context = '', limit = 40) {
   const facts = loadMemory().facts;
   if (facts.length <= limit) return facts.slice();
-  const ctx = words(context), byNew = facts.slice().sort((a, b) => (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt));
+  const ctxList = factTokens(context);
+  const ctxWords = new Set(ctxList);
+  const ctxStems = ctxList.map(stemFactWord);
+  const ctxBigramSet = factBigrams(ctxStems);
+  const byNew = facts.slice().sort((a, b) => (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt));
   const chosen = new Set(byNew.slice(0, 8).map((f) => f.id));
-  const scored = facts.filter((f) => !chosen.has(f.id)).map((f) => {
-    let hit = 0; for (const w of words(f.text)) if (ctx.has(w)) hit++;
-    return { f, score: hit * 10 + ((f.usedAt ?? f.updatedAt ?? f.createdAt) / 1e12) };
-  }).sort((a, b) => b.score - a.score);
+
+  const N = facts.length;
+  const wordDf = new Map();
+  const stemDf = new Map();
+  const parsed = facts.map((f) => {
+    const list = factTokens(f.text);
+    const wordSet = new Set(list);
+    const stems = list.map(stemFactWord);
+    const stemSet = new Set(stems);
+    for (const w of wordSet) wordDf.set(w, (wordDf.get(w) ?? 0) + 1);
+    for (const s of stemSet) stemDf.set(s, (stemDf.get(s) ?? 0) + 1);
+    return { f, list, wordSet, stemSet, bigrams: factBigrams(stems) };
+  });
+  const idfOf = (dfMap, tok) => Math.log(1 + (N + 1) / ((dfMap.get(tok) ?? 0) + 1));
+
+  const scored = parsed
+    .filter((p) => !chosen.has(p.f.id))
+    .map((p) => {
+      let score = 0;
+      const exactStems = new Set();
+      for (const w of ctxWords) {
+        if (p.wordSet.has(w)) {
+          score += 10 * idfOf(wordDf, w);
+          exactStems.add(stemFactWord(w));
+        }
+      }
+      const seenCtxStems = new Set();
+      for (let i = 0; i < ctxList.length; i++) {
+        const w = ctxList[i];
+        const s = ctxStems[i];
+        if (seenCtxStems.has(s)) continue;
+        seenCtxStems.add(s);
+        if (exactStems.has(s)) continue;
+        if (p.stemSet.has(s)) {
+          score += 7.5 * idfOf(stemDf, s);
+        } else if (w.length >= 4 && p.list.some((fw) => fw.startsWith(w))) {
+          score += 4.5 * idfOf(wordDf, w);
+        }
+      }
+      for (const bg of ctxBigramSet) {
+        if (p.bigrams.has(bg)) score += 6;
+      }
+      score += (p.f.usedAt ?? p.f.updatedAt ?? p.f.createdAt) / 1e12;
+      return { f: p.f, score };
+    })
+    .sort((a, b) => b.score - a.score);
   for (const { f } of scored) { if (chosen.size >= limit) break; chosen.add(f.id); }
   return facts.filter((f) => chosen.has(f.id));
 }

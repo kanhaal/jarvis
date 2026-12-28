@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    CAPTUREBLT, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
+    DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 
@@ -75,7 +75,7 @@ pub fn grab_screen_bgra(r: RECT) -> Option<Shot> {
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     with_bitmap_raw(w, h, |mem| unsafe {
         let screen = GetDC(None);
-        let ok = BitBlt(mem, 0, 0, w, h, Some(screen), r.left, r.top, SRCCOPY | CAPTUREBLT).is_ok();
+        let ok = BitBlt(mem, 0, 0, w, h, Some(screen), r.left, r.top, SRCCOPY).is_ok();
         ReleaseDC(None, screen);
         ok
     })
@@ -86,7 +86,7 @@ pub fn grab_screen(r: RECT) -> Option<Shot> {
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     with_bitmap(w, h, |mem| unsafe {
         let screen = GetDC(None);
-        let ok = BitBlt(mem, 0, 0, w, h, Some(screen), r.left, r.top, SRCCOPY | CAPTUREBLT).is_ok();
+        let ok = BitBlt(mem, 0, 0, w, h, Some(screen), r.left, r.top, SRCCOPY).is_ok();
         ReleaseDC(None, screen);
         ok
     })
@@ -107,8 +107,7 @@ pub fn grab_window_bgra(h: HWND) -> Option<(Shot, RECT)> {
     let full = with_bitmap_raw(wr.right - wr.left, wr.bottom - wr.top, |mem| unsafe { PrintWindow(h, mem, PRINT_WINDOW_FLAGS(2)).as_bool() });
     if let Some(full) = full {
         let s = crop(&full, (fr.left - wr.left).max(0) as usize, (fr.top - wr.top).max(0) as usize, (fr.right - fr.left) as usize, (fr.bottom - fr.top) as usize);
-        let blank = s.rgba.chunks_exact(4).all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0);
-        if s.w > 0 && s.h > 0 && !blank {
+        if s.w > 0 && s.h > 0 && !crate::logic::is_blank_frame(&s.rgba) {
             return Some((s, fr));
         }
     }
@@ -122,8 +121,7 @@ pub fn grab_window(h: HWND) -> Option<(Shot, RECT)> {
     let full = with_bitmap(wr.right - wr.left, wr.bottom - wr.top, |mem| unsafe { PrintWindow(h, mem, PRINT_WINDOW_FLAGS(2)).as_bool() });
     if let Some(full) = full {
         let s = crop(&full, (fr.left - wr.left).max(0) as usize, (fr.top - wr.top).max(0) as usize, (fr.right - fr.left) as usize, (fr.bottom - fr.top) as usize);
-        let blank = s.rgba.chunks_exact(4).all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0);
-        if s.w > 0 && s.h > 0 && !blank {
+        if s.w > 0 && s.h > 0 && !crate::logic::is_blank_frame(&s.rgba) {
             return Some((s, fr));
         }
     }
@@ -148,6 +146,9 @@ struct ScreenScratch {
     bmp: HBITMAP,
     old: HGDIOBJ,
     bits: *mut u8,
+    rgb_buf: Vec<u8>,
+    jpeg_buf: Vec<u8>,
+    x_lut: Vec<usize>,
 }
 
 impl Drop for ScreenScratch {
@@ -166,10 +167,21 @@ thread_local! {
 
 pub enum CaptureMem {
     Unchanged { sig: Vec<u8> },
-    Frame { jpeg: Vec<u8>, pixels: [u32; 2], sig: Vec<u8> },
+    Frame { data_b64: String, pixels: [u32; 2], sig: Vec<u8> },
 }
 
-/// Captures the screen into a reusable per-resolution DIBSection with zero full-frame heap copy.
+fn fit_size(w: usize, h: usize, max: Option<u32>) -> (u32, u32) {
+    let long = w.max(h) as u32;
+    match max {
+        Some(m) if long > m && m > 0 => {
+            let k = m as f64 / long as f64;
+            (((w as f64 * k).round() as u32).max(1), ((h as f64 * k).round() as u32).max(1))
+        }
+        _ => (w as u32, h as u32),
+    }
+}
+
+/// Captures the screen into a reusable per-resolution DIBSection with reusable RGB/JPEG/LUT scratch buffers.
 pub fn capture_screen_mem(r: RECT, max: Option<u32>, quality: u8, prev_sig: Option<&[u8]>) -> Result<CaptureMem, String> {
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     if w <= 0 || h <= 0 {
@@ -207,13 +219,23 @@ pub fn capture_screen_mem(r: RECT, max: Option<u32>, quality: u8, prev_sig: Opti
                     return Err("CreateDIBSection returned null bits".into());
                 }
                 let old = SelectObject(mem, bmp.into());
-                *slot = Some(ScreenScratch { w, h, mem, bmp, old, bits: bits as *mut u8 });
+                *slot = Some(ScreenScratch {
+                    w,
+                    h,
+                    mem,
+                    bmp,
+                    old,
+                    bits: bits as *mut u8,
+                    rgb_buf: Vec::new(),
+                    jpeg_buf: Vec::with_capacity(48 * 1024),
+                    x_lut: Vec::new(),
+                });
             }
         }
-        let sc = slot.as_ref().unwrap();
+        let sc = slot.as_mut().unwrap();
         let ok = unsafe {
             let screen = GetDC(None);
-            let ok = BitBlt(sc.mem, 0, 0, w, h, Some(screen), r.left, r.top, SRCCOPY | CAPTUREBLT).is_ok();
+            let ok = BitBlt(sc.mem, 0, 0, w, h, Some(screen), r.left, r.top, SRCCOPY).is_ok();
             ReleaseDC(None, screen);
             ok
         };
@@ -228,21 +250,22 @@ pub fn capture_screen_mem(r: RECT, max: Option<u32>, quality: u8, prev_sig: Opti
                 return Ok(CaptureMem::Unchanged { sig });
             }
         }
-        let (jpeg, pixels) = encode_jpeg_bgra_slice(bgra, w as usize, h as usize, max, quality)?;
-        Ok(CaptureMem::Frame { jpeg, pixels, sig })
+        let (nw, nh) = fit_size(w as usize, h as usize, max);
+        let mut rgb_buf = std::mem::take(&mut sc.rgb_buf);
+        crate::logic::downsample_bgra_to_rgb_into(bgra, w as usize, h as usize, nw as usize, nh as usize, &mut rgb_buf, &mut sc.x_lut);
+        let rgb = RgbImage::from_raw(nw, nh, rgb_buf).ok_or("bad picture")?;
+        sc.jpeg_buf.clear();
+        let enc_res = JpegEncoder::new_with_quality(&mut sc.jpeg_buf, quality).encode_image(&rgb);
+        sc.rgb_buf = rgb.into_raw();
+        enc_res.map_err(|e| e.to_string())?;
+        let data_b64 = crate::logic::base64_encode(&sc.jpeg_buf);
+        Ok(CaptureMem::Frame { data_b64, pixels: [nw, nh], sig })
     })
 }
 
 /// Encodes a raw GDI BGRA buffer slice into memory as JPEG in a single BGRA->RGB downsample pass (never enlarged).
 pub fn encode_jpeg_bgra_slice(bgra: &[u8], w: usize, h: usize, max: Option<u32>, quality: u8) -> Result<(Vec<u8>, [u32; 2]), String> {
-    let long = w.max(h) as u32;
-    let (nw, nh) = match max {
-        Some(m) if long > m && m > 0 => {
-            let k = m as f64 / long as f64;
-            (((w as f64 * k).round() as u32).max(1), ((h as f64 * k).round() as u32).max(1))
-        }
-        _ => (w as u32, h as u32),
-    };
+    let (nw, nh) = fit_size(w, h, max);
     let rgb_bytes = crate::logic::downsample_bgra_to_rgb(bgra, w, h, nw as usize, nh as usize);
     let rgb = RgbImage::from_raw(nw, nh, rgb_bytes).ok_or("bad picture")?;
     let mut buf = Vec::with_capacity(48 * 1024);

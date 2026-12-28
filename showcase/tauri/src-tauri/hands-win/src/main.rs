@@ -21,6 +21,7 @@
 // are HWNDs. trusted, guide and screencheck are macOS permissions and answer "unsupported" here.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+mod files;
 mod logic;
 
 #[cfg(windows)]
@@ -31,6 +32,8 @@ mod capture;
 mod ocr;
 #[cfg(windows)]
 mod select;
+#[cfg(windows)]
+mod sys;
 #[cfg(windows)]
 mod uia;
 #[cfg(windows)]
@@ -269,14 +272,14 @@ fn dispatch(cmd: &str, args: &[String]) -> Value {
                         }
                         u
                     }
-                    Ok(capture::CaptureMem::Frame { jpeg, pixels, sig }) => {
+                    Ok(capture::CaptureMem::Frame { data_b64, pixels, sig }) => {
                         let mut obj = json!({
                             "ok": true,
                             "what": "screen",
                             "mime": "image/jpeg",
                             "bounds": m.pt().ints(),
                             "pixels": pixels,
-                            "data": logic::base64_encode(&jpeg),
+                            "data": data_b64,
                             "sig": logic::base64_encode(&sig)
                         });
                         if let Some(f) = front_info {
@@ -411,6 +414,35 @@ fn dispatch(cmd: &str, args: &[String]) -> Value {
             let Some(plan) = arg(1) else { return err("bad plan") };
             act::run_act(plan)
         }
+        "scan-dir" => {
+            let Some(spec) = arg(1) else { return err("usage: scan-dir <json>") };
+            files::scan_dir_json(spec)
+        }
+        "grep-files" => {
+            let Some(spec) = arg(1) else { return err("usage: grep-files <json>") };
+            files::grep_files_json(spec)
+        }
+        "vol" => sys::volume(arg(1).unwrap_or("get"), arg(2).and_then(|s| s.parse::<i32>().ok())),
+        "duck" => {
+            let Some(spec) = arg(1) else { return err("usage: duck <json>") };
+            sys::duck(spec)
+        }
+        "restore" => {
+            let Some(spec) = arg(1) else { return err("usage: restore <json>") };
+            sys::restore(spec)
+        }
+        "brightness" => sys::brightness(arg(1).unwrap_or("get"), arg(2).and_then(|s| s.parse::<i32>().ok())),
+        "clipboard-get" => sys::clipboard_get(),
+        "clipboard-set" => sys::clipboard_set(arg(1).unwrap_or("")),
+        "close-app" => {
+            let Some(spec) = arg(1) else { return err("usage: close-app <json>") };
+            sys::close_app(spec)
+        }
+        "open" => {
+            let Some(spec) = arg(1) else { return err("usage: open <json>") };
+            sys::open_target(spec)
+        }
+        "lock" => sys::lock_workstation(),
         // secret-* is handled by the sidecar on Windows (secrets.mjs).
         other => err(&format!("unknown command {other}")),
     }

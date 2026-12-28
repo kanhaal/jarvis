@@ -1097,26 +1097,59 @@ pub fn self_test() -> Vec<(&'static str, bool)> {
             ];
             !plan_needs_controls(&s)
         }),
+        ("downsample_*_into reuses buffers and matches allocating wrappers", {
+            let rgba: Vec<u8> = (0..(12 * 10)).flat_map(|i| {
+                [((i * 41) & 0xFF) as u8, ((i * 67) & 0xFF) as u8, ((i * 23) & 0xFF) as u8, 255]
+            }).collect();
+            let bgra: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+            let mut buf = Vec::new();
+            let mut lut = Vec::new();
+            downsample_bgra_to_rgb_into(&bgra, 12, 10, 6, 5, &mut buf, &mut lut);
+            let ok1 = buf == downsample_bgra_to_rgb(&bgra, 12, 10, 6, 5);
+            downsample_bgra_to_rgb_into(&bgra, 12, 10, 12, 10, &mut buf, &mut lut);
+            let ok2 = buf == downsample_bgra_to_rgb(&bgra, 12, 10, 12, 10);
+            downsample_rgba_to_rgb_into(&rgba, 12, 10, 5, 4, &mut buf, &mut lut);
+            let ok3 = buf == downsample_rgba_to_rgb(&rgba, 12, 10, 5, 4);
+            downsample_rgba_to_rgb_into(&rgba, 12, 10, 12, 10, &mut buf, &mut lut);
+            let ok4 = buf == downsample_rgba_to_rgb(&rgba, 12, 10, 12, 10);
+            downsample_bgra_to_rgb_into(&[], 0, 0, 4, 4, &mut buf, &mut lut);
+            let ok5 = buf.is_empty();
+            ok1 && ok2 && ok3 && ok4 && ok5
+        }),
+        ("is_blank_frame handles zero, alpha-only, on-stride, and off-stride non-black pixels", {
+            let zero = vec![0u8; 1024 * 4];
+            let mut alpha_only = vec![0u8; 256 * 4];
+            for p in alpha_only.chunks_exact_mut(4) { p[3] = 255; }
+            let mut on_stride = zero.clone();
+            on_stride[64 * 4 + 2] = 1;
+            let mut off_stride = zero.clone();
+            off_stride[63 * 4 + 1] = 1;
+            is_blank_frame(&[])
+                && is_blank_frame(&zero)
+                && is_blank_frame(&alpha_only)
+                && !is_blank_frame(&on_stride)
+                && !is_blank_frame(&off_stride)
+        }),
     ]
 }
 
 // ---------- Skydive daemon & live-vision pure helpers (tested on all platforms) ----------
 
-/// RFC 4648 standard base64 encoder with zero external dependencies.
+/// RFC 4648 standard base64 encoder with zero external dependencies (pushes ASCII bytes directly).
 pub fn base64_encode(bytes: &[u8]) -> String {
     const LUT: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+    let mut out = Vec::with_capacity(((bytes.len() + 2) / 3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
         let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
         let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(LUT[((n >> 18) & 63) as usize] as char);
-        out.push(LUT[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { LUT[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { LUT[(n & 63) as usize] as char } else { '=' });
+        out.push(LUT[((n >> 18) & 63) as usize]);
+        out.push(LUT[((n >> 12) & 63) as usize]);
+        out.push(if chunk.len() > 1 { LUT[((n >> 6) & 63) as usize] } else { b'=' });
+        out.push(if chunk.len() > 2 { LUT[(n & 63) as usize] } else { b'=' });
     }
-    out
+    String::from_utf8(out).unwrap_or_default()
 }
 
 /// RFC 4648 standard base64 decoder with zero external dependencies (ignores ASCII whitespace).
@@ -1161,32 +1194,62 @@ pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Single-pass RGBA downsample directly into RGB bytes (avoids cloning RGBA or resizing with alpha).
-pub fn downsample_rgba_to_rgb(rgba: &[u8], w: usize, h: usize, nw: usize, nh: usize) -> Vec<u8> {
-    if w == 0 || h == 0 || nw == 0 || nh == 0 || rgba.len() < w.saturating_mul(h).saturating_mul(4) {
-        return Vec::new();
+/// Fast strided blank-frame check (samples every 64th pixel before doing an exact pass if all sampled are black).
+pub fn is_blank_frame(px: &[u8]) -> bool {
+    if px.is_empty() {
+        return true;
     }
-    let mut rgb = Vec::with_capacity(nw.saturating_mul(nh).saturating_mul(3));
+    if px.chunks_exact(4).step_by(64).any(|p| p[0] != 0 || p[1] != 0 || p[2] != 0) {
+        return false;
+    }
+    px.chunks_exact(4).all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0)
+}
+
+/// Zero-alloc RGBA downsample directly into caller-owned RGB and X-LUT buffers.
+pub fn downsample_rgba_to_rgb_into(rgba: &[u8], w: usize, h: usize, nw: usize, nh: usize, out: &mut Vec<u8>, x_lut: &mut Vec<usize>) {
+    if w == 0 || h == 0 || nw == 0 || nh == 0 || rgba.len() < w.saturating_mul(h).saturating_mul(4) {
+        out.clear();
+        return;
+    }
+    let out_len = nw.saturating_mul(nh).saturating_mul(3);
+    out.resize(out_len, 0);
     if nw == w && nh == h {
-        for p in rgba[..w * h * 4].chunks_exact(4) {
-            rgb.extend_from_slice(&p[..3]);
+        for (dst, p) in out.chunks_exact_mut(3).zip(rgba[..w * h * 4].chunks_exact(4)) {
+            dst[0] = p[0];
+            dst[1] = p[1];
+            dst[2] = p[2];
         }
-        return rgb;
+        return;
     }
     let x_step = (w as u64 * 65536) / nw as u64;
     let y_step = (h as u64 * 65536) / nh as u64;
+    x_lut.clear();
+    x_lut.reserve(nw);
+    for dx in 0..nw {
+        let sx = (((dx as u64 * x_step) + x_step / 2) >> 16) as usize;
+        x_lut.push(sx.min(w - 1) * 4);
+    }
+    let src_stride = w * 4;
+    let dst_stride = nw * 3;
     for dy in 0..nh {
         let sy = (((dy as u64 * y_step) + y_step / 2) >> 16) as usize;
-        let row = sy.min(h - 1) * w;
-        for dx in 0..nw {
-            let sx = (((dx as u64 * x_step) + x_step / 2) >> 16) as usize;
-            let i = (row + sx.min(w - 1)) * 4;
-            rgb.push(rgba[i]);
-            rgb.push(rgba[i + 1]);
-            rgb.push(rgba[i + 2]);
+        let row_base = sy.min(h - 1) * src_stride;
+        let src_row = &rgba[row_base..row_base + src_stride];
+        let dst_row = &mut out[dy * dst_stride..(dy + 1) * dst_stride];
+        for (dst, &off) in dst_row.chunks_exact_mut(3).zip(x_lut.iter()) {
+            dst[0] = src_row[off];
+            dst[1] = src_row[off + 1];
+            dst[2] = src_row[off + 2];
         }
     }
-    rgb
+}
+
+/// Single-pass RGBA downsample directly into RGB bytes (avoids cloning RGBA or resizing with alpha).
+pub fn downsample_rgba_to_rgb(rgba: &[u8], w: usize, h: usize, nw: usize, nh: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut x_lut = Vec::new();
+    downsample_rgba_to_rgb_into(rgba, w, h, nw, nh, &mut out, &mut x_lut);
+    out
 }
 
 /// True when any step in `steps` requires reading the UI Automation control tree.
@@ -1218,34 +1281,51 @@ pub fn fast_vk(name: &str) -> Option<u16> {
     }
 }
 
-/// Single-pass BGRA downsample directly into RGB bytes (avoids swapping R/B across full-res capture).
-pub fn downsample_bgra_to_rgb(bgra: &[u8], w: usize, h: usize, nw: usize, nh: usize) -> Vec<u8> {
+/// Zero-alloc BGRA downsample directly into caller-owned RGB and X-LUT buffers.
+pub fn downsample_bgra_to_rgb_into(bgra: &[u8], w: usize, h: usize, nw: usize, nh: usize, out: &mut Vec<u8>, x_lut: &mut Vec<usize>) {
     if w == 0 || h == 0 || nw == 0 || nh == 0 || bgra.len() < w.saturating_mul(h).saturating_mul(4) {
-        return Vec::new();
+        out.clear();
+        return;
     }
-    let mut rgb = Vec::with_capacity(nw.saturating_mul(nh).saturating_mul(3));
+    let out_len = nw.saturating_mul(nh).saturating_mul(3);
+    out.resize(out_len, 0);
     if nw == w && nh == h {
-        for p in bgra[..w * h * 4].chunks_exact(4) {
-            rgb.push(p[2]);
-            rgb.push(p[1]);
-            rgb.push(p[0]);
+        for (dst, p) in out.chunks_exact_mut(3).zip(bgra[..w * h * 4].chunks_exact(4)) {
+            dst[0] = p[2];
+            dst[1] = p[1];
+            dst[2] = p[0];
         }
-        return rgb;
+        return;
     }
     let x_step = (w as u64 * 65536) / nw as u64;
     let y_step = (h as u64 * 65536) / nh as u64;
+    x_lut.clear();
+    x_lut.reserve(nw);
+    for dx in 0..nw {
+        let sx = (((dx as u64 * x_step) + x_step / 2) >> 16) as usize;
+        x_lut.push(sx.min(w - 1) * 4);
+    }
+    let src_stride = w * 4;
+    let dst_stride = nw * 3;
     for dy in 0..nh {
         let sy = (((dy as u64 * y_step) + y_step / 2) >> 16) as usize;
-        let row = sy.min(h - 1) * w;
-        for dx in 0..nw {
-            let sx = (((dx as u64 * x_step) + x_step / 2) >> 16) as usize;
-            let i = (row + sx.min(w - 1)) * 4;
-            rgb.push(bgra[i + 2]);
-            rgb.push(bgra[i + 1]);
-            rgb.push(bgra[i]);
+        let row_base = sy.min(h - 1) * src_stride;
+        let src_row = &bgra[row_base..row_base + src_stride];
+        let dst_row = &mut out[dy * dst_stride..(dy + 1) * dst_stride];
+        for (dst, &off) in dst_row.chunks_exact_mut(3).zip(x_lut.iter()) {
+            dst[0] = src_row[off + 2];
+            dst[1] = src_row[off + 1];
+            dst[2] = src_row[off];
         }
     }
-    rgb
+}
+
+/// Single-pass BGRA downsample directly into RGB bytes (avoids swapping R/B across full-res capture).
+pub fn downsample_bgra_to_rgb(bgra: &[u8], w: usize, h: usize, nw: usize, nh: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut x_lut = Vec::new();
+    downsample_bgra_to_rgb_into(bgra, w, h, nw, nh, &mut out, &mut x_lut);
+    out
 }
 
 /// Fast 8x8 luminance signature (64 bytes) sampled evenly across an RGBA frame for delta-gating.

@@ -122,6 +122,92 @@ process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
     /Blocked for safety/,
     'opening executable in Downloads is blocked by safety.mjs',
   );
+  // Native Rust scan-dir integration: filters unsafe paths through safety.mjs and falls back to Node on error.
+  {
+    const scanCalls = [];
+    const safeFile = path.join(dl, 'native_doc.pdf');
+    const secretFile = path.join(home, '.ssh', 'id_rsa');
+    fs.writeFileSync(safeFile, 'pdf');
+    const rustIdx = createFileIndex({
+      home,
+      platform: 'linux',
+      handsClient: {
+        callJson: async (args) => {
+          scanCalls.push(args);
+          return {
+            ok: true,
+            entries: [
+              { path: safeFile, name: 'native_doc.pdf', folder: 'Downloads', ext: 'pdf', size: 3, mtimeMs: Date.now() },
+              { path: secretFile, name: 'id_rsa', folder: '.ssh', ext: '', size: 11, mtimeMs: Date.now() },
+            ],
+          };
+        },
+      },
+    });
+    const rustRes = await rustIdx.search({ folder: dl, query: 'native' });
+    assert.equal(scanCalls[0]?.[0], 'scan-dir');
+    assert.equal(rustRes.matches.length, 1);
+    assert.equal(rustRes.matches[0]?.path, safeFile);
+
+    const secCheck = await rustIdx.search({ folder: dl, query: 'id_rsa' });
+    assert.equal(secCheck.matches.length, 0, 'blocked paths from scan-dir are filtered by safety.mjs');
+
+    const fbIdx = createFileIndex({
+      home,
+      platform: 'linux',
+      handsClient: { callJson: async () => { throw new Error('daemon unavailable'); } },
+    });
+    const fbRes = await fbIdx.search({ folder: dl, query: 'report_final.pdf' });
+    assert.equal(fbRes.matches[0]?.path, newPdf, 'falls back to pure-Node scan on handsClient error');
+  }
+
+  // search_files uses handsClient grep-files when rg is absent for plain patterns (filtering blocked hits) and skips it for regex.
+  {
+    const searchDir = path.join(docs, 'grep_box');
+    fs.mkdirSync(searchDir, { recursive: true });
+    const okNote = path.join(searchDir, 'ok.md');
+    const envFile = path.join(searchDir, '.env');
+    fs.writeFileSync(okNote, 'Launch token beta-42\n');
+    fs.writeFileSync(envFile, 'SECRET=beta-42\n');
+
+    const grepCalls = [];
+    const { tools: gTools } = createTools({
+      allowActions: () => true, ui: () => {}, ask: async () => false, openUrl: noop,
+      onCommitments: noop, showList: noop, fmtWhen: String, commitmentsText: () => '',
+      userName: 'Test', fileIndex: idx,
+      handsClient: {
+        callJson: async (args) => {
+          grepCalls.push(args);
+          if (args[0] === 'grep-files') {
+            return {
+              ok: true,
+              hits: [
+                { abs: okNote, rel: 'ok.md', line: 1, text: 'Launch token beta-42' },
+                { abs: envFile, rel: '.env', line: 1, text: 'SECRET=beta-42' },
+              ],
+            };
+          }
+          return null;
+        },
+      },
+    });
+    const searchTool = gTools.find((t) => t.name === 'search_files');
+    const origPath = process.env.PATH;
+    try {
+      process.env.PATH = '';
+      const plainOut = await searchTool.execute({ pattern: 'beta-42', dir: searchDir });
+      assert.equal(grepCalls[0]?.[0], 'grep-files');
+      assert.match(plainOut, /ok\.md:1:Launch token beta-42/);
+      assert.ok(!plainOut.includes('.env'), 'grep-files hits in .env are blocked by safety.mjs');
+
+      grepCalls.length = 0;
+      const reOut = await searchTool.execute({ pattern: 'beta-\\d+', dir: searchDir });
+      assert.equal(grepCalls.length, 0, 'regex pattern bypasses literal grep-files');
+      assert.match(reOut, /ok\.md:1:Launch token beta-42/);
+    } finally {
+      process.env.PATH = origPath;
+    }
+  }
 }
 
 console.log('fileindex tests: passed');

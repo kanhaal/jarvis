@@ -146,16 +146,24 @@ const runHands = (args, opts) => (HANDS.endsWith('.mjs') ? run(process.execPath,
 const STALE_ID = 'The page changed since read_window, so that id is out of date. Call read_window again and use the new ids.';
 // An app named in read_window or act_in_app that isn't open: open it (with the open tool's safety check) and wait
 // up to 6 s for its window. True when it's there. Only plain app names, never paths or links.
-async function launchApp(name, hands, winWorker = null) {
+async function launchApp(name, hands, winWorker = null, handsClient = null) {
   const n = String(name).trim();
   if (!['darwin', 'win32'].includes(process.platform) || !n || /[/\\:]/.test(n) || checkOpen(n, HOME).level === BLOCK) return false;
   // Opened only to act in it: in background mode (the default) it opens behind the user's app, not in front (macOS).
   let r;
   if (process.platform === 'win32') {
-    if (launchWinExeDirect(n)) {
+    const aliases = resolveAppProcessNames(n, 'win32');
+    let opened = false;
+    if (handsClient?.callJson) {
+      const h = await handsClient.callJson(['open', JSON.stringify({ target: n, app: '', aliases, preferFocus: true })], { timeout: 4500, priority: 'high' }).catch(() => null);
+      if (h?.ok && (h.launched === true || h.reused === true)) {
+        r = { err: null, stdout: '', stderr: '' };
+        opened = true;
+      }
+    }
+    if (!opened && launchWinExeDirect(n)) {
       r = { err: null, stdout: '', stderr: '' };
-    } else {
-      const aliases = resolveAppProcessNames(n, 'win32');
+    } else if (!opened) {
       const w = winWorker ? await winWorker.call('open', { target: n, app: '', aliases }).catch(() => null) : null;
       if (w?.ok) r = { err: null, stdout: '', stderr: '' };
       else if (w && w.ok === false) r = { err: new Error(w.error || `Couldn't open ${n}.`), stdout: '', stderr: w.error || '' };
@@ -332,7 +340,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   // secondbrain.mjs), so `grep x _context/…` finds the same notes read_file does. Its read-only folders still hold.
   // readOnly: folders write_file and run_command never change (the second brain's _raw, safety.mjs).
   const at = (p) => resolveAt(p, fileDir() || workdir);
-  const files = fileIndex ?? createFileIndex({ home: HOME, secondBrainDir: fileDir });
+  const files = fileIndex ?? createFileIndex({ home: HOME, secondBrainDir: fileDir, handsClient: process.platform === 'win32' ? handsClient : null });
   const where = workdir === HOME ? "the user's home folder" : `its working folder (${workdir})`;
   let axNudged = 0;
   let lastShot = null; // how the latest screenshot's pixels map to screen points (see pointing.mjs)
@@ -455,7 +463,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       return [res, (all?.windows ?? []).filter((w) => w.app === res.window.app && w.id !== res.window.id).length];
     };
     const [res, others] = await read().catch(async (err) => {
-      if (t === 'front' || !/No matching window/.test(String(err?.message ?? err)) || !(await launchApp(t, hands, winWorker))) throw err;
+      if (t === 'front' || !/No matching window/.test(String(err?.message ?? err)) || !(await launchApp(t, hands, winWorker, handsClient))) throw err;
       return read();
     });
     lastRead = { win: res.window.id, app: res.window.app, controls: res.controls, turn };
@@ -662,14 +670,24 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   const CHANGING = new Set(['click', 'click_text', 'press_button', 'key', 'key_hold', 'click_at', 'mouse_move', 'mouse_hold', 'choose', 'switch_tab', 'drag']);
   const agentChangesScreen = () => { if (windowBound() && !ink.active) screenChanged('agent'); };
   const toClipboard = async (text) => {
-    if (process.platform === 'win32' && winWorker) {
-      const r = await winWorker.call('copy', { text: String(text) }).catch(() => null);
-      if (r?.ok) return true;
+    if (process.platform === 'win32') {
+      if (handsClient?.callJson) {
+        const h = await handsClient.callJson(['clipboard-set', String(text)], { timeout: 2500, priority: 'high' }).catch(() => null);
+        if (h?.ok && h.copied === true) return true;
+      }
+      if (winWorker) {
+        const r = await winWorker.call('copy', { text: String(text) }).catch(() => null);
+        if (r?.ok) return true;
+      }
     }
     return copyText(text, askShell);
   };
   const readClipboard = async () => {
     if (process.platform === 'win32') {
+      if (handsClient?.callJson) {
+        const h = await handsClient.callJson(['clipboard-get'], { timeout: 2500, priority: 'high' }).catch(() => null);
+        if (h?.ok && typeof h.text === 'string') return h.text;
+      }
       if (winWorker) {
         const r = await winWorker.call('get_clipboard', {}).catch(() => null);
         if (r?.ok) return String(r.text ?? '');
@@ -1156,7 +1174,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
             catch (err) {
               if (err?.partial) throw err; // steps of it already ran: running it again would repeat them
               // The app isn't open yet: open it (the same check as the open tool) and go on, instead of a round trip.
-              if (plan.app && /No matching window/.test(String(err?.message ?? err)) && await launchApp(plan.app, hands, winWorker)) { res = await act(); return withSeeAfter(res); }
+              if (plan.app && /No matching window/.test(String(err?.message ?? err)) && await launchApp(plan.app, hands, winWorker, handsClient)) { res = await act(); return withSeeAfter(res); }
               // The window read earlier closed (a date picker or popup): use the app's front window instead.
               if (!plan.window || !/No matching window/.test(String(err?.message ?? err))) throw err;
               delete plan.window;
@@ -1344,7 +1362,23 @@ A drawing stays until the user clears it or the window changes; your next drawin
         const d = allowed(checkRead(at(dir), HOME, { recursive: true }));
         // -e and -- keep a pattern like "--pre=cmd" from being read as an option (rg --pre runs programs).
         let r = await run('rg', ['-n', '--max-count', '5', '--max-columns', '200', '-e', pattern, '--', d]);
-        if (r.err?.code === 'ENOENT') r = await run('grep', ['-rnI', '-m', '5', '-E', '-e', pattern, '--', d]);
+        if (r.err?.code === 'ENOENT') {
+          if (handsClient?.callJson && pattern && !/[\\^$.*+?()[\]{}|]/.test(pattern)) {
+            const g = await handsClient
+              .callJson(['grep-files', JSON.stringify({ dir: d, pattern, maxChars: 12_000, maxPerFile: 5, caseInsensitive: true })], { timeout: 10_000 })
+              .catch(() => null);
+            if (g?.ok && Array.isArray(g.hits)) {
+              const lines = [];
+              for (const h of g.hits) {
+                if (!h?.abs || !h?.rel) continue;
+                if (checkRead(h.abs, HOME).level === BLOCK) continue;
+                lines.push(`${h.rel}:${h.line}:${h.text}`);
+              }
+              return lines.length ? clip(lines.join('\n'), 12_000) : 'No matches.';
+            }
+          }
+          r = await run('grep', ['-rnI', '-m', '5', '-E', '-e', pattern, '--', d]);
+        }
         if (r.err?.code === 'ENOENT') return searchFilesInNode(d, pattern, { home: HOME, maxChars: 12_000 });
         return clip(r.stdout || 'No matches.', 12_000);
       },
@@ -1593,8 +1627,23 @@ A drawing stays until the user clears it or the window changes; your next drawin
           if (process.platform === 'win32') {
             const targetArg = pathFlag ? expand(targ) : targ;
             const appArg = appName && (urlFlag || pathFlag) ? String(appName) : '';
-            if (!urlFlag && !pathFlag && !appArg && launchWinExeDirect(targetArg)) return { err: null, stdout: '', stderr: '' };
             const aliases = !urlFlag && !pathFlag && !appArg ? resolveAppProcessNames(targetArg, 'win32') : [];
+            if (handsClient?.callJson) {
+              const h = await handsClient
+                .callJson(['open', JSON.stringify({ target: targetArg, app: appArg, aliases, preferFocus: true })], { timeout: 4500, priority: 'high' })
+                .catch(() => null);
+              if (h?.ok && (h.launched === true || h.reused === true)) return { err: null, stdout: '', stderr: '' };
+              if (h?.ok && h.launched === false && h.fallback === 'start_apps' && !urlFlag && !pathFlag && !appArg) {
+                const inst = await files.findInstalledApp(targetArg).catch(() => null);
+                if (inst?.path && checkOpen(inst.path, HOME).level === SAFE) {
+                  const h2 = await handsClient
+                    .callJson(['open', JSON.stringify({ target: inst.path, app: '', aliases, preferFocus: false })], { timeout: 4500, priority: 'high' })
+                    .catch(() => null);
+                  if (h2?.ok && h2.launched === true) return { err: null, stdout: '', stderr: '' };
+                }
+              }
+            }
+            if (!urlFlag && !pathFlag && !appArg && launchWinExeDirect(targetArg)) return { err: null, stdout: '', stderr: '' };
             if (winWorker) {
               const w = await winWorker.call('open', { target: targetArg, app: appArg, aliases }).catch(() => null);
               if (w?.ok) return { err: null, stdout: '', stderr: '' };

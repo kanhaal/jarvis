@@ -70,6 +70,11 @@ pub fn primary() -> Mon {
     monitors().into_iter().find(|m| m.primary).unwrap_or(Mon { px: RECT { left: 0, top: 0, right: 1920, bottom: 1080 }, scale: 1.0, primary: true })
 }
 
+/// Primary monitor handle as a raw pointer for Win32 DDC/CI monitor APIs.
+pub fn primary_hmonitor_ptr() -> *mut c_void {
+    unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTONEAREST) }.0
+}
+
 pub fn scale_at_px(x: i32, y: i32) -> f64 {
     mon_info(unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) }).map_or(1.0, |m| m.scale)
 }

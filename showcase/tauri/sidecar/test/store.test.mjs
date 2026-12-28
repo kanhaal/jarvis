@@ -161,12 +161,17 @@ console.log('store tests: all passed');
 {
   const S4 = await import(STORE + '?pick');
   await S4.clearFacts();
-  for (let i = 0; i < 60; i++) await S4.addFact(`filler fact number ${i} about nothing much`);
+  for (let i = 0; i < 60; i++) await S4.addFact(`filler fact number ${i} about project nothing much`);
+  await S4.addFact('Ken lives in Bahrain and prefers concise replies');
   await S4.addFact('Ken edits videos in Final Cut Pro');
   const picked = S4.pickFacts('how do I trim a clip in Final Cut', 10);
   assert.equal(picked.length, 10, 'respects the limit');
   assert.ok(picked.some((f) => f.text.includes('Final Cut')), 'relevant fact chosen');
-  assert.equal(S4.pickFacts('', 100).length, 61, 'under the limit: everything');
+  const stemPicked = S4.pickFacts('editing video transitions', 10);
+  assert.ok(stemPicked.some((f) => f.text.includes('edits videos')), 'stem matching finds edits videos from editing video');
+  const idfPicked = S4.pickFacts('project trip to Bahrain', 10);
+  assert.ok(idfPicked.some((f) => f.text.includes('Bahrain')), 'IDF rarity ranks Bahrain above filler project facts');
+  assert.equal(S4.pickFacts('', 100).length, 62, 'under the limit: everything');
   // Regression: ids used to be 4 hex chars, so a few dozen facts could collide (~3% at 61).
   for (let i = 0; i < 400; i++) await S4.addFact(`unique fact ${i}`);
   const ids = S4.listFacts().map((x) => x.id);

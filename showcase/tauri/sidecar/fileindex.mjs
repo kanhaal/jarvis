@@ -207,6 +207,7 @@ export function createFileIndex({
   checkOpenFn = checkOpen,
   cacheTtlMs = 10_000,
   appCacheTtlMs = 120_000,
+  handsClient = null,
 } = {}) {
   const rootCache = new Map(); // rootPath -> { at, entries }
   let appCache = null; // { at, map: Map<lower, { name, path, lnk }> }
@@ -245,6 +246,30 @@ export function createFileIndex({
     const cached = rootCache.get(cacheKey);
     const now = Date.now();
     if (!refresh && cached && now - cached.at < cacheTtlMs) return cached.entries;
+
+    if (handsClient?.callJson) {
+      const res = await handsClient
+        .callJson(['scan-dir', JSON.stringify({ root: rootDir, maxDepth, maxFiles })], { timeout: 6000, priority: 'normal' })
+        .catch(() => null);
+      if (res?.ok && Array.isArray(res.entries)) {
+        const entries = [];
+        for (const e of res.entries) {
+          if (!e?.path || !e?.name) continue;
+          if (checkReadFn(e.path, home).level !== SAFE) continue;
+          entries.push({
+            path: String(e.path),
+            name: String(e.name),
+            folder: String(e.folder ?? path.basename(path.dirname(e.path))),
+            ext: String(e.ext ?? '').toLowerCase(),
+            size: Number(e.size) || 0,
+            mtimeMs: Number(e.mtimeMs) || 0,
+            rootPriority: prio,
+          });
+        }
+        rootCache.set(cacheKey, { at: now, entries });
+        return entries;
+      }
+    }
 
     const entries = [];
     const queue = [{ dir: rootDir, depth: 0 }];

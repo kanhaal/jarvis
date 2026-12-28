@@ -29,6 +29,34 @@ export function tokenize(text) {
   return matches.filter((t) => !STOP_WORDS.has(t));
 }
 
+/** Lightweight deterministic English suffix normalizer for pure ASCII alphabetic tokens. */
+export function stemToken(word) {
+  const w = String(word ?? '').toLowerCase();
+  if (w.length < 4 || !/^[a-z]+$/.test(w)) return w;
+  let s = w;
+  if (s.length >= 5 && (s.endsWith('ies') || s.endsWith('ied'))) {
+    s = `${s.slice(0, -3)}y`;
+  } else if (s.length >= 8 && s.endsWith('ation')) {
+    s = s.slice(0, -5);
+  } else if (s.length >= 7 && s.endsWith('tion')) {
+    s = s.slice(0, -3);
+  } else if (s.length >= 6 && s.endsWith('ing')) {
+    s = s.slice(0, -3);
+    if (s.length >= 3 && s.at(-1) === s.at(-2) && !'lsz'.includes(s.at(-1))) s = s.slice(0, -1);
+  } else if (s.length >= 5 && s.endsWith('ed')) {
+    s = s.slice(0, -2);
+    if (s.length >= 3 && s.at(-1) === s.at(-2) && !'lsz'.includes(s.at(-1))) s = s.slice(0, -1);
+  } else if (s.length >= 5 && s.endsWith('es') && /(?:ch|sh|x|z|s)es$/.test(s)) {
+    s = s.slice(0, -2);
+  } else if (s.length >= 4 && s.endsWith('s') && !/(?:ss|us|is)$/.test(s)) {
+    s = s.slice(0, -1);
+  }
+  if (s.length >= 5 && s.endsWith('e') && !/[aeiouy]/.test(s.at(-2)) && s.length - 1 >= 4) {
+    s = s.slice(0, -1);
+  }
+  return s;
+}
+
 /** Split text into overlapping chunks near paragraph, sentence, or whitespace boundaries. */
 export function chunkText(text, { chunkChars = 900, overlapChars = 150, page = null } = {}) {
   const norm = String(text ?? '').replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
@@ -89,13 +117,27 @@ export function createRagIndex({
     return cachedDb;
   };
 
+  const bigramsOf = (stems) => {
+    const out = new Set();
+    for (let i = 0; i + 1 < stems.length; i++) out.add(`${stems[i]} ${stems[i + 1]}`);
+    return out;
+  };
+
   const buildIndex = (db) => {
     if (cachedIndex) return cachedIndex;
     const docs = [];
     let totalLen = 0;
     const df = new Map();
+    const stemDf = new Map();
     for (const [abs, info] of Object.entries(db.files)) {
       const absKey = pathKey(abs);
+      const relPath = info.relPath || path.basename(abs);
+      const pathToks = tokenize(relPath.replace(/[\\/_.-]+/g, ' '));
+      const pathTokens = new Set();
+      for (const t of pathToks) {
+        pathTokens.add(t);
+        pathTokens.add(stemToken(t));
+      }
       const chunks = info?.chunks ?? [];
       for (let i = 0; i < chunks.length; i++) {
         const ch = chunks[i];
@@ -103,23 +145,35 @@ export function createRagIndex({
         if (!tokens.length) continue;
         totalLen += tokens.length;
         const tf = new Map();
-        for (const t of tokens) tf.set(t, (tf.get(t) ?? 0) + 1);
+        const stemTf = new Map();
+        const stems = new Array(tokens.length);
+        for (let j = 0; j < tokens.length; j++) {
+          const t = tokens[j];
+          const s = stemToken(t);
+          stems[j] = s;
+          tf.set(t, (tf.get(t) ?? 0) + 1);
+          stemTf.set(s, (stemTf.get(s) ?? 0) + 1);
+        }
         for (const t of tf.keys()) df.set(t, (df.get(t) ?? 0) + 1);
+        for (const s of stemTf.keys()) stemDf.set(s, (stemDf.get(s) ?? 0) + 1);
         docs.push({
           abs,
           absKey,
-          relPath: info.relPath || path.basename(abs),
+          relPath,
+          pathTokens,
           page: ch.page ?? null,
           chunkIndex: i,
           text: ch.text,
           textLower: ch.text.toLowerCase(),
           len: tokens.length,
           tf,
+          stemTf,
+          bigrams: bigramsOf(stems),
         });
       }
     }
     const avgdl = docs.length ? (totalLen / docs.length || 1) : 1;
-    cachedIndex = { docs, df, avgdl };
+    cachedIndex = { docs, df, stemDf, avgdl };
     return cachedIndex;
   };
 
@@ -233,7 +287,7 @@ export function createRagIndex({
       : null;
 
     const db = load();
-    const { docs: allDocs, df, avgdl } = buildIndex(db);
+    const { docs: allDocs, df, stemDf, avgdl } = buildIndex(db);
     const docs = rootFilterKeys
       ? allDocs.filter((d) => rootFilterKeys.some((rk) => d.absKey === rk || d.absKey.startsWith(rk + path.sep)))
       : allDocs;
@@ -243,19 +297,59 @@ export function createRagIndex({
     const k1 = 1.5;
     const b = 0.75;
     const uniqueQ = [...new Set(qTokens)];
+    const qStems = qTokens.map(stemToken);
+    const qBigramSet = bigramsOf(qStems);
+    const bm25Term = (freq, nq, docLen) => {
+      const idf = Math.log(1 + (N - nq + 0.5) / (nq + 0.5));
+      const denom = freq + k1 * (1 - b + b * (docLen / avgdl));
+      return idf * ((freq * (k1 + 1)) / denom);
+    };
 
     const scored = [];
     for (const doc of docs) {
       let score = 0;
+      let matchedDistinct = 0;
+      const seenPathBoost = new Set();
+      let docTokensList = null;
+
       for (const qt of uniqueQ) {
+        const qs = stemToken(qt);
+        let termMatched = false;
+
         const freq = doc.tf.get(qt) ?? 0;
-        if (!freq) continue;
-        const nq = df.get(qt) ?? 0;
-        const idf = Math.log(1 + (N - nq + 0.5) / (nq + 0.5));
-        const denom = freq + k1 * (1 - b + b * (doc.len / avgdl));
-        score += idf * ((freq * (k1 + 1)) / denom);
+        if (freq > 0) {
+          score += bm25Term(freq, df.get(qt) ?? 0, doc.len);
+          termMatched = true;
+        } else {
+          const sFreq = doc.stemTf.get(qs) ?? 0;
+          if (sFreq > 0) {
+            score += 0.72 * bm25Term(sFreq, stemDf.get(qs) ?? 0, doc.len);
+            termMatched = true;
+          } else if (qt.length >= 4) {
+            if (!docTokensList) docTokensList = [...doc.tf.keys()];
+            if (docTokensList.some((dt) => dt.startsWith(qt))) {
+              score += 0.45 * bm25Term(1, df.get(qt) ?? 0, doc.len);
+              termMatched = true;
+            }
+          }
+        }
+
+        if (!seenPathBoost.has(qs) && (doc.pathTokens.has(qt) || doc.pathTokens.has(qs))) {
+          seenPathBoost.add(qs);
+          score += 1.2;
+          termMatched = true;
+        }
+
+        if (termMatched) matchedDistinct++;
+      }
+
+      for (const bg of qBigramSet) {
+        if (doc.bigrams.has(bg)) score += 0.85;
       }
       if (qLower.length >= 3 && doc.textLower.includes(qLower)) score += 1.5;
+      if (score > 0 && uniqueQ.length > 1) {
+        score *= 0.75 + 0.25 * (matchedDistinct / uniqueQ.length);
+      }
       if (score > 0) {
         scored.push({
           path: doc.abs,

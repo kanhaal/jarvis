@@ -847,7 +847,7 @@ const handsClient = HANDS_BIN ? createHandsClient({
   runOneShot: (args, opts) => (HANDS_BIN.endsWith('.mjs') ? run(process.execPath, [HANDS_BIN, ...args], opts) : run(HANDS_BIN, args, opts)),
 }) : null;
 const winWorker = process.platform === 'win32' ? createWinWorker() : null;
-const fileIndex = createFileIndex({ home: HOME, secondBrainDir: brainDir });
+const fileIndex = createFileIndex({ home: HOME, secondBrainDir: brainDir, handsClient: process.platform === 'win32' && HANDS_OK ? handsClient : null });
 const fastHands = process.platform === 'win32' && HANDS_OK && handsClient ? (args) => handsClient.callJson(args, { timeout: 3000, priority: 'high' }) : null;
 let screenStream = null;
 const { tools, hands, focusWindow, whereNow, frontNow: frontData, frontLite, frontBounds, ink, nextTurn, syncLiveShot } = createTools({
@@ -919,7 +919,7 @@ const openTool = tools.find((t) => t.name === 'open');
 const findFileTool = tools.find((t) => t.name === 'find_file');
 const openTarget = (target, app) => openTool.execute({ target, app });
 const systemCtrl = createSystemController({ winWorker, fastHands, openTarget });
-const audioDucker = createAudioDucker({ enabled: () => !!config.adaptiveVolume, appPid: Number(process.env.JARVIS_APP_PID) || 0, winWorker });
+const audioDucker = createAudioDucker({ enabled: () => !!config.adaptiveVolume, appPid: Number(process.env.JARVIS_APP_PID) || 0, winWorker, fastHands });
 let duckTimer = null, duckSafety = null;
 duckForSpeech = () => {
   if (!config.adaptiveVolume) return;

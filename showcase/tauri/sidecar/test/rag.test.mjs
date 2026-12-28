@@ -99,6 +99,16 @@ try {
   assert.equal(rag.search('saffron cardamom')[0].relPath, 'notes.txt');
   assert.equal(rag.search('theme dark').length, 0);
 
+  // Smarter offline recall: stemming, filename/path boost, and prefix matching.
+  const stemHits = rag.search('calibrating valves');
+  assert.equal(stemHits[0]?.relPath, 'manual.pdf', 'stemmed query matches valve calibration');
+  const idxHits = rag.search('indexing documents');
+  assert.equal(idxHits[0]?.relPath, 'roadmap.md', 'stemmed query matches document indexing');
+  const pathBoost = rag.search('roadmap');
+  assert.equal(pathBoost[0]?.relPath, 'roadmap.md', 'filename match boosts roadmap.md');
+  const prefixHits = rag.search('quant');
+  assert.equal(prefixHits[0]?.relPath, path.join('Data', 'research.txt'), 'prefix fallback finds quantum');
+
   assert.match(await indexTool.execute({}), /Total: 4 files/);
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
