@@ -117,9 +117,9 @@ console.log('safety tests: passed');
   const WH = 'C:\\Users\\ken';
   const wcases = [
     [checkRead('C:\\Users\\ken\\.ssh\\id_rsa', WH), BLOCK], [checkRead('~\\.ssh\\id_rsa', WH), BLOCK], [checkRead('C:\\Users\\ken\\.gg\\auth.json', WH), BLOCK],
-    [checkRead('C:\\Users\\ken\\Documents\\notes.txt', WH), SAFE], [checkRead('C:\\Users\\ken', WH, { recursive: true }), BLOCK],
+    [checkRead('C:\\Users\\ken\\Documents\\notes.txt', WH), SAFE], [checkRead('C:\\Users\\ken', WH, { recursive: true }), BLOCK], [checkRead('c:\\users\\ken', WH, { recursive: true }), BLOCK],
     [checkRead('C:\\', WH, { recursive: true }), BLOCK], [checkRead('C:\\Users\\ken\\AppData\\Roaming\\Microsoft\\Credentials\\x', WH), BLOCK],
-    [checkWrite('C:\\Users\\ken\\notes.txt', WH), SAFE], [checkWrite('C:\\Windows\\System32\\x.dll', WH), BLOCK],
+    [checkWrite('C:\\Users\\ken\\notes.txt', WH), SAFE], [checkWrite('c:\\users\\ken\\notes.txt', WH), SAFE], [checkWrite('C:\\Windows\\System32\\x.dll', WH), BLOCK],
     [checkWrite('C:\\Users\\ken\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\run.bat', WH), BLOCK],
     [checkWrite('D:\\other\\x.txt', WH), BLOCK], [checkOpen('C:\\Users\\ken\\Downloads\\setup.exe', WH), BLOCK],
     [classifyCommand('dir', WH), ASK], [classifyCommand('del /s /q C:\\Users\\ken\\*', WH), BLOCK], [classifyCommand('rd /s /q C:\\', WH), BLOCK],
@@ -1047,6 +1047,8 @@ console.log('safety loophole tests: passed');
   assert.equal(checkFileOp({ action: 'delete', path: `${HOME}/Documents` }, HOME).level, BLOCK);
   assert.equal(checkFileOp({ action: 'delete', path: `${ro[0]}/doc.md` }, HOME, { readOnly: ro }).level, BLOCK);
   assert.equal(checkFileOp({ action: 'delete', path: '/etc/hosts' }, HOME).level, BLOCK);
+  assert.equal(checkFileOp({ action: 'delete', path: 'c:\\users\\ken\\desktop' }, 'C:\\Users\\ken').level, BLOCK);
+  assert.equal(checkFileOp({ action: 'move', path: 'c:\\users\\ken\\Documents', dest: 'C:\\Users\\ken\\x' }, 'C:\\Users\\ken').level, BLOCK);
   assert.equal(checkFileOp({ action: 'shred', path: `${HOME}/a.txt` }, HOME).level, BLOCK);
 
   assert.equal(checkClipboardAction({ action: 'read' }).level, SAFE);

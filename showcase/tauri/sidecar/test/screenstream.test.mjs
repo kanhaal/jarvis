@@ -226,11 +226,11 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     },
   });
   s.start();
-  await wait(190);
+  for (let i = 0; i < 60 && s.stats.unchangedStreak < 4; i++) await wait(25);
   assert.ok(s.stats.unchangedStreak >= 3, 'unchangedStreak climbs on idle desktop');
   const callsAfterBackoff = calls;
-  // With backoff active (>50ms delay), a short 30ms window should trigger fewer captures than tight 25ms polling.
-  await wait(30);
+  // With backoff active (>50ms delay), a short 40ms window should trigger fewer captures than tight 25ms polling.
+  await wait(40);
   assert.ok(calls - callsAfterBackoff <= 1, 'adaptive backoff slows idle polling');
   s.notifyActivity();
   assert.equal(s.stats.unchangedStreak, 0, 'notifyActivity resets unchangedStreak immediately');

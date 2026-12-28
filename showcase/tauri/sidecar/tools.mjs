@@ -152,19 +152,23 @@ async function launchApp(name, hands, winWorker = null) {
   // Opened only to act in it: in background mode (the default) it opens behind the user's app, not in front (macOS).
   let r;
   if (process.platform === 'win32') {
-    const aliases = resolveAppProcessNames(n, 'win32');
-    const w = winWorker ? await winWorker.call('open', { target: n, app: '', aliases }).catch(() => null) : null;
-    if (w?.ok) r = { err: null, stdout: '', stderr: '' };
-    else if (w && w.ok === false) r = { err: new Error(w.error || `Couldn't open ${n}.`), stdout: '', stderr: w.error || '' };
-    else r = await winOpen(n);
+    if (launchWinExeDirect(n)) {
+      r = { err: null, stdout: '', stderr: '' };
+    } else {
+      const aliases = resolveAppProcessNames(n, 'win32');
+      const w = winWorker ? await winWorker.call('open', { target: n, app: '', aliases }).catch(() => null) : null;
+      if (w?.ok) r = { err: null, stdout: '', stderr: '' };
+      else if (w && w.ok === false) r = { err: new Error(w.error || `Couldn't open ${n}.`), stdout: '', stderr: w.error || '' };
+      else r = await winOpen(n);
+    }
   } else {
     r = await run('open', [...(process.env.JARVIS_BG !== '0' ? ['-g'] : []), '-a', n]);
   }
   if (r.err && /Unable to find application/i.test(r.stderr)) throw new Error(`There's no app called "${n}" on ${THIS_COMPUTER} (not installed, or it has another name). Don't look for it another way; say so and carry on with the rest.`);
   if (r.err) return false;
-  for (let i = 0; i < 30; i++) {
-    await new Promise((r) => setTimeout(r, 200));
-    if (await hands('locate', `app:${n}`).then((r) => r?.ok !== false && r?.window, () => false)) { await new Promise((r) => setTimeout(r, 300)); return true; }
+  for (let i = 0; i < 60; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    if (await hands('locate', `app:${n}`).then((r) => r?.ok !== false && r?.window, () => false)) { await new Promise((r) => setTimeout(r, 120)); return true; }
   }
   return false;
 }
@@ -422,7 +426,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
         const h = await hands('focus', spec, act).catch(() => null);
         if (h?.ok && h.focused) return { ok: true, focused: true, app: h.window?.app || t, title: h.window?.title || '' };
       }
-      if (winWorker) {
+      if (winWorker && (!HANDS || winWorker.alive)) {
         const isFront = t === 'front';
         const aliases = isFront || t.startsWith('window:') ? [] : resolveAppProcessNames(t, 'win32');
         const w = await winWorker.call('focus_window', { target: isFront ? '' : t, aliases, action: act }).catch(() => null);
@@ -1589,6 +1593,7 @@ A drawing stays until the user clears it or the window changes; your next drawin
           if (process.platform === 'win32') {
             const targetArg = pathFlag ? expand(targ) : targ;
             const appArg = appName && (urlFlag || pathFlag) ? String(appName) : '';
+            if (!urlFlag && !pathFlag && !appArg && launchWinExeDirect(targetArg)) return { err: null, stdout: '', stderr: '' };
             const aliases = !urlFlag && !pathFlag && !appArg ? resolveAppProcessNames(targetArg, 'win32') : [];
             if (winWorker) {
               const w = await winWorker.call('open', { target: targetArg, app: appArg, aliases }).catch(() => null);
@@ -1605,7 +1610,6 @@ A drawing stays until the user clears it or the window changes; your next drawin
                 return { err: new Error(w.error || `Couldn't open ${targ}.`), stdout: '', stderr: w.error || '' };
               }
             }
-            if (!urlFlag && !pathFlag && !appArg && launchWinExeDirect(targetArg)) return { err: null, stdout: '', stderr: '' };
             return winOpen(targetArg, appArg);
           }
           if (urlFlag || pathFlag) return launch('xdg-open', [pathFlag ? expand(targ) : targ]);

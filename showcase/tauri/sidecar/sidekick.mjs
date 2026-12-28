@@ -1881,8 +1881,9 @@ const fastPath = createFastPath({
     }
     if (intent.kind === 'switch_tab') {
       if (!handsClient || !config.allowActions) return false;
-      const f = fastHands ? await fastHands(['switch-tab', 'front', intent.query]).catch(() => null) : null;
-      const r = f?.ok ? f : await handsClient.callJson(['switch-tab', 'front', intent.query], { timeout: 3000, priority: 'high' }).catch(() => null);
+      const r = fastHands
+        ? await fastHands(['switch-tab', 'front', intent.query]).catch(() => null)
+        : await handsClient.callJson(['switch-tab', 'front', intent.query], { timeout: 3000, priority: 'high' }).catch(() => null);
       screenStream?.notifyActionDone();
       return r?.ok === true;
     }

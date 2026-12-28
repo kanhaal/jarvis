@@ -221,7 +221,7 @@ pub fn capture_screen_mem(r: RECT, max: Option<u32>, quality: u8, prev_sig: Opti
             return Err("Screen capture failed.".into());
         }
         let n = (w as usize).saturating_mul(h as usize).saturating_mul(4);
-        let bgra = unsafe { std::slice::from_raw_parts(sc.bits, n) };
+        let bgra = unsafe { std::slice::from_raw_parts(sc.bits as *const u8, n) };
         let sig = crate::logic::frame_signature_bgra(bgra, w as usize, h as usize);
         if let Some(prev) = prev_sig {
             if crate::logic::signature_diff(prev, &sig) < 0.025 {

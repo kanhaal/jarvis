@@ -16,5 +16,5 @@ if (argv[0] === 'auth' && argv[1] === 'login') {
     if (process.env.FAKE_CLAUDE_MODE === 'deny') { console.error('Error: OAuth access was denied'); process.exit(1); }
     fs.writeFileSync(state, 'in');
     process.exit(0);
-  }, 400);
+  }, process.env.FAKE_CLAUDE_MODE === 'wait' ? 5000 : 400);
 } else { console.error(`fake claude: unexpected ${argv.join(' ')}`); process.exit(2); }

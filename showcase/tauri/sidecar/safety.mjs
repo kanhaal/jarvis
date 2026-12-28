@@ -7,6 +7,25 @@ import nodePath from 'node:path';
 const path = nodePath.posix;
 const slash = (p) => String(p ?? '').replace(/\\/g, '/');
 const isAbs = (p) => p.startsWith('/') || /^[a-z]:\//i.test(p);
+const isWinDrive = (p) => /^[a-z]:\//i.test(p);
+const normCmp = (p, win) => (win ? p.toLowerCase() : p);
+const underDir = (a, dir, win) => {
+  const ca = normCmp(a, win), cd = normCmp(dir, win);
+  return ca === cd || ca.startsWith(cd + '/');
+};
+const strictlyUnderDir = (a, dir, win) => normCmp(a, win).startsWith(normCmp(dir, win) + '/');
+function hasSymlinkAncestor(abs) {
+  let at = abs;
+  for (let i = 0; i < 64; i++) {
+    try {
+      if (fs.lstatSync(at).isSymbolicLink()) return true;
+    } catch {}
+    const up = path.dirname(at);
+    if (up === at) return false;
+    at = up;
+  }
+  return true;
+}
 
 export const SAFE = 'safe', ASK = 'ask', BLOCK = 'block';
 const verdict = (level, reason = '') => ({ level, reason });
@@ -49,7 +68,11 @@ const norm = (p, home) => {
   const abs = s === '~' ? h : s.startsWith('~/') ? path.join(h, s.slice(2)) : isAbs(s) ? s : path.join(h, s);
   return path.normalize(abs).replace(/(.)\/$/, '$1');
 };
-const rel = (abs, home) => { const h = slash(home); return abs === h ? '' : abs.startsWith(h + '/') ? abs.slice(h.length + 1) : abs; };
+const rel = (abs, home) => {
+  const h = slash(home), win = isWinDrive(h);
+  const ca = normCmp(abs, win), ch = normCmp(h, win);
+  return ca === ch ? '' : ca.startsWith(ch + '/') ? abs.slice(h.length + 1) : abs;
+};
 // Where a path really leads once symlinks are followed (also a dangling link, or a path not made yet): a link in a
 // harmless folder can point into ~/.ssh or a startup file.
 function realOf(abs, depth = 0) {
@@ -147,10 +170,12 @@ export const toolLog = ({ turn, id, name, args }) => ({ turn, id, name, args: re
 /** read_file / list_files / search_files. Returns { level, reason, path }. */
 export function checkRead(p, home, { recursive = false } = {}) {
   home = slash(home);
+  const win = isWinDrive(home);
   const abs = norm(p, home), all = bothOf(abs), hit = (list) => all.some((a) => list.some((re) => re.test(rel(a, home)) || re.test(a)));
   if (hit(SECRET)) return { ...verdict(BLOCK, `${p} holds passwords or keys, so I never read it.`), path: abs };
   if (hit(PRIVATE)) return { ...verdict(BLOCK, `${p} is another app's private data. Reading it sets off macOS privacy prompts.`), path: abs };
-  if (recursive && (abs === home || abs === '/' || /^[a-z]:$/i.test(abs) || abs === path.join(home, 'Library') || abs === path.join(home, 'AppData') || /^(\/Users|\/Volumes|\/home|[a-z]:\/Users)$/i.test(abs))) {
+  const cAbs = normCmp(abs, win);
+  if (recursive && (cAbs === normCmp(home, win) || abs === '/' || /^[a-z]:$/i.test(abs) || cAbs === normCmp(path.join(home, 'Library'), win) || cAbs === normCmp(path.join(home, 'AppData'), win) || /^(\/Users|\/Volumes|\/home|[a-z]:\/Users)$/i.test(abs))) {
     return { ...verdict(BLOCK, `Searching all of ${p} reaches into other apps' data and sets off macOS privacy prompts. Pick a specific folder, or use Spotlight (mdfind) to find files by name.`), path: abs };
   }
   return { ...verdict(SAFE), path: abs };
@@ -174,18 +199,20 @@ export function inReadOnly(p, home, readOnly = []) {
  *  `readOnly`: folders nothing may be written in (see inReadOnly). */
 export function checkWrite(p, home, { exists = false, own = null, readOnly = [] } = {}) {
   home = slash(home);
+  const win = isWinDrive(home);
   const abs = norm(p, home), r = rel(abs, home), all = bothOf(abs);
   if (inReadOnly(abs, home, readOnly)) return { ...verdict(BLOCK, READ_ONLY_REASON), path: abs };
   if (all.some((a) => [...SECRET, ...NO_WRITE].some((re) => re.test(rel(a, home)) || re.test(a)))) {
     return { ...verdict(BLOCK, `${p} is a protected file (keys, settings, startup scripts or an app), so I won't write to it.`), path: abs };
   }
-  const realHome = realOf(home), inside = (a) => [home, realHome].some((h) => a.startsWith(h + '/')) || /^\/(private\/)?tmp\//.test(a);
-  if (!all.every(inside)) {
+  const realHome = realOf(home), inside = (a) => [home, realHome].some((h) => strictlyUnderDir(a, h, win)) || /^\/(private\/)?tmp\//.test(a);
+  const okInside = all.every(inside) || (process.platform === 'win32' && win && all.length === 2 && inside(all[1]) && !hasSymlinkAncestor(abs));
+  if (!okInside) {
     return { ...verdict(BLOCK, `I only write files inside your home folder, not ${p}.`), path: abs };
   }
   if (exists && own) {
-    const o = norm(own, home), ro = realOf(o), within = (a) => [o, ro].some((d) => a === d || a.startsWith(d + '/'));
-    if (all.every(within)) return { ...verdict(SAFE), path: abs };
+    const o = norm(own, home), ro = realOf(o), within = (a) => [o, ro].some((d) => underDir(a, d, win));
+    if (all.every(within) || (process.platform === 'win32' && win && all.length === 2 && within(all[1]) && !hasSymlinkAncestor(abs))) return { ...verdict(SAFE), path: abs };
   }
   if (exists) return { ...verdict(ASK, `Overwrite ${r || abs}?`), path: abs };
   return { ...verdict(SAFE), path: abs };
@@ -1256,21 +1283,26 @@ export function checkFastPathAction(intent, home = process.env.HOME || process.e
   }
 }
 
-const isBroadDir = (abs, h) => abs === '/'
-  || abs === h
-  || path.dirname(abs) === '/'
-  || /^[a-z]:\/?$/i.test(abs)
-  || abs === path.join(h, 'Library')
-  || abs === path.join(h, 'Desktop')
-  || abs === path.join(h, 'Documents')
-  || abs === path.join(h, 'Downloads');
+const isBroadDir = (abs, h) => {
+  const win = isWinDrive(h), ca = normCmp(abs, win), ch = normCmp(h, win);
+  return ca === '/'
+    || ca === ch
+    || path.dirname(ca) === '/'
+    || /^[a-z]:\/?$/i.test(abs)
+    || ca === normCmp(path.join(h, 'Library'), win)
+    || ca === normCmp(path.join(h, 'Desktop'), win)
+    || ca === normCmp(path.join(h, 'Documents'), win)
+    || ca === normCmp(path.join(h, 'Downloads'), win);
+};
 
 const inOwnDir = (abs, h, own) => {
   if (!own) return false;
+  const win = isWinDrive(h);
   const o = norm(own, h);
   const ro = realOf(o);
-  const within = (a) => [o, ro].some((d) => a === d || a.startsWith(d + '/'));
-  return bothOf(abs).every(within);
+  const within = (a) => [o, ro].some((d) => underDir(a, d, win));
+  const all = bothOf(abs);
+  return all.every(within) || (process.platform === 'win32' && win && all.length === 2 && within(all[1]) && !hasSymlinkAncestor(abs));
 };
 
 /** file_ops safety gate: mkdir, move, copy, delete, stat. */

@@ -277,6 +277,21 @@ const WIN_APP_PATHS = {
     winJoin(e.ProgramFiles, 'Microsoft Office', 'root', 'Office16', 'OUTLOOK.EXE'),
     winJoin(e['ProgramFiles(x86)'], 'Microsoft Office', 'root', 'Office16', 'OUTLOOK.EXE'),
   ],
+  telegram: (e) => [
+    winJoin(e.APPDATA, 'Telegram Desktop', 'Telegram.exe'),
+  ],
+  signal: (e) => [
+    winJoin(e.LOCALAPPDATA, 'Programs', 'signal-desktop', 'Signal.exe'),
+  ],
+  windsurf: (e) => [
+    winJoin(e.LOCALAPPDATA, 'Programs', 'Windsurf', 'Windsurf.exe'),
+  ],
+  'github desktop': (e) => [
+    winJoin(e.LOCALAPPDATA, 'GitHubDesktop', 'GitHubDesktop.exe'),
+  ],
+  capcut: (e) => [
+    winJoin(e.LOCALAPPDATA, 'CapCut', 'Apps', 'CapCut.exe'),
+  ],
 };
 const WIN_KEY_MAP = {
   chrome: 'chrome', 'google chrome': 'chrome',
@@ -304,6 +319,11 @@ const WIN_KEY_MAP = {
   excel: 'excel', 'microsoft excel': 'excel',
   powerpoint: 'powerpoint', 'microsoft powerpoint': 'powerpoint', powerpnt: 'powerpoint',
   outlook: 'outlook', 'microsoft outlook': 'outlook',
+  telegram: 'telegram',
+  signal: 'signal',
+  windsurf: 'windsurf',
+  'github desktop': 'github desktop',
+  capcut: 'capcut',
 };
 
 /** Resolves a Windows desktop app name directly to its installed executable path (<1 ms, cached). */

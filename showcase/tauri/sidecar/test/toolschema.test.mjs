@@ -1,5 +1,6 @@
 // Tool schemas every provider accepts. Run: npm test
 import assert from 'node:assert/strict';
+import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -168,7 +169,7 @@ if (process.platform === 'darwin') {
 
 // edit_file, read_file offset/limit, and pure-Node searchFilesInNode fallback.
 {
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'jarvis-tools-test-'));
+  const tmp = realpathSync.native(await fs.mkdtemp(path.join(os.homedir(), 'jarvis-tools-test-')));
   try {
     const roDir = path.join(tmp, 'ro');
     await fs.mkdir(roDir, { recursive: true });
@@ -262,9 +263,11 @@ if (process.platform === 'darwin') {
 
     // run_command honors cwd and blocks secret cwd.
     const runCmd = t.find((x) => x.name === 'run_command');
-    const outCwd = await runCmd.execute({ command: 'pwd', cwd: path.join(tmp, 'src') }, {});
-    assert.ok(outCwd.includes(path.join(tmp, 'src')), `expected cwd in output: ${outCwd}`);
-    await assert.rejects(runCmd.execute({ command: 'pwd', cwd: path.join(os.homedir(), '.ssh') }, {}), /Blocked for safety/);
+    const pwdCmd = process.platform === 'win32' ? 'cd' : 'pwd';
+    const srcDir = path.join(tmp, 'src');
+    const outCwd = await runCmd.execute({ command: pwdCmd, cwd: srcDir }, {});
+    assert.ok(outCwd.toLowerCase().includes(srcDir.toLowerCase()), `expected cwd in output: ${outCwd}`);
+    await assert.rejects(runCmd.execute({ command: pwdCmd, cwd: path.join(os.homedir(), '.ssh') }, {}), /Blocked for safety/);
 
     // clipboard tool is registered with flat schema and converts for Live.
     const clipTool = t.find((x) => x.name === 'clipboard');

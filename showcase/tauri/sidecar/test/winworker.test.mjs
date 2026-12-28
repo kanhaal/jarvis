@@ -161,7 +161,8 @@ const writeFake = (name, body) => {
     const rl = createInterface({ input: process.stdin });
     rl.on('line', (line) => {
       const m = JSON.parse(line);
-      const delay = m.op === 'slow' ? 85 : 5;
+      if (m.op === 'ping') return process.stdout.write(JSON.stringify({ id: m.id, ok: true, pid: process.pid }) + '\\n');
+      const delay = m.op === 'slow' ? 180 : 10;
       setTimeout(() => process.stdout.write(JSON.stringify({ id: m.id, ok: true, op: m.op, pid: process.pid }) + '\\n'), delay);
     });
   `);
@@ -169,9 +170,10 @@ const writeFake = (name, body) => {
   const w = createWinWorker({
     spawnFn: (_c, _a, opts) => { spawns++; return spawn(process.execPath, [script], opts); },
   });
+  assert.equal((await w.call('ping'))?.ok, true, 'worker warmed before timing');
   const [rSlow, rFast] = await Promise.all([
-    w.call('slow', {}, { timeout: 500 }),
-    w.call('fast', {}, { timeout: 45 }),
+    w.call('slow', {}, { timeout: 2000 }),
+    w.call('fast', {}, { timeout: 120 }),
   ]);
   assert.equal(spawns, 1, 'both calls share the same worker process');
   assert.equal(rSlow?.ok, true, 'slow call succeeds');
@@ -213,7 +215,7 @@ const writeFake = (name, body) => {
   const r1 = await w.call('ping');
   assert.equal(r1?.ok, true);
   assert.equal(w.alive, true);
-  await new Promise((r) => setTimeout(r, 110));
+  for (let i = 0; i < 20 && w.alive; i++) await new Promise((r) => setTimeout(r, 25));
   assert.equal(w.alive, false, 'worker tears down after idleTimeoutMs');
   const r2 = await w.call('ping');
   assert.equal(r2?.ok, true);

@@ -497,7 +497,7 @@ export function createWinWorker({
   spawnFn,
   platform = process.platform,
   timeoutMs = 8000,
-  idleTimeoutMs = spawnFn ? 0 : 90_000,
+  idleTimeoutMs = spawnFn ? 0 : 180_000,
 } = {}) {
   const active = platform === 'win32' || typeof spawnFn === 'function';
   const doSpawn = spawnFn ?? spawn;

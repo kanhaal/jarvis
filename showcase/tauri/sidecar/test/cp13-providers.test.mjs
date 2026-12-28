@@ -67,9 +67,13 @@ const callbacks = (log) => ({ onOpenUrl: (u) => log.push(['open', u]), onStatus:
   assert.equal(oauthOn.anthropic, false);
   assert.equal(await auth.hasProviderAuth('anthropic'), false);
   const ac = new AbortController();
-  const p = signInWithClaudeCode(auth, callbacks([]), claudeOpts(ac.signal));
-  setTimeout(() => ac.abort(), 100);
-  await assert.rejects(p, /cancelled/i);
+  process.env.FAKE_CLAUDE_MODE = 'wait';
+  try {
+    const cb = { ...callbacks([]), onOpenUrl: () => ac.abort() };
+    await assert.rejects(signInWithClaudeCode(auth, cb, claudeOpts(ac.signal)), /cancelled/i);
+  } finally {
+    delete process.env.FAKE_CLAUDE_MODE;
+  }
   assert.equal(await auth.hasClaudeCodeLogin(), false);
 }
 

@@ -169,6 +169,7 @@ const hasFormat = (node) => {
 // Direct Windows exe resolution & detached hidden spawn bypass PowerShell.
 {
   const env = {
+    APPDATA: 'C:\\Users\\Me\\AppData\\Roaming',
     LOCALAPPDATA: 'C:\\Users\\Me\\AppData\\Local',
     ProgramFiles: 'C:\\Program Files',
     'ProgramFiles(x86)': 'C:\\Program Files (x86)',
@@ -178,6 +179,8 @@ const hasFormat = (node) => {
     'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
     'C:\\Users\\Me\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe',
     'C:\\Users\\Me\\AppData\\Local\\Discord\\Update.exe',
+    'C:\\Users\\Me\\AppData\\Roaming\\Telegram Desktop\\Telegram.exe',
+    'C:\\Users\\Me\\AppData\\Local\\Programs\\Windsurf\\Windsurf.exe',
   ]);
   const exists = (p) => present.has(p);
   assert.deepEqual(resolveWinAppExe('Brave Browser', { env, exists }), {
@@ -187,6 +190,8 @@ const hasFormat = (node) => {
   assert.equal(resolveWinAppExe('brave', { env, exists })?.exe, 'C:\\Users\\Me\\AppData\\Local\\BraveSoftware\\Brave-Browser\\Application\\brave.exe');
   assert.equal(resolveWinAppExe('Google Chrome', { env, exists })?.exe, 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe');
   assert.equal(resolveWinAppExe('vs code', { env, exists })?.exe, 'C:\\Users\\Me\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe');
+  assert.equal(resolveWinAppExe('Telegram', { env, exists })?.exe, 'C:\\Users\\Me\\AppData\\Roaming\\Telegram Desktop\\Telegram.exe');
+  assert.equal(resolveWinAppExe('Windsurf', { env, exists })?.exe, 'C:\\Users\\Me\\AppData\\Local\\Programs\\Windsurf\\Windsurf.exe');
   assert.deepEqual(resolveWinAppExe('Discord', { env, exists }), {
     exe: 'C:\\Users\\Me\\AppData\\Local\\Discord\\Update.exe',
     args: ['--processStart', 'Discord.exe'],
