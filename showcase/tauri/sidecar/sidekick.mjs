@@ -55,7 +55,7 @@ import { createSpeaker, voiceProblemText, voiceWhy } from './speaker.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
 import { DELEGATE_MODES, SUBAGENTS, activeCrew, crewText, delegateNote, findSubagent } from './subagents.mjs';
-import { JOB_KINDS, findModelByName, findModelMention, hybridOn, isChitchat, jobKinds, kindOfTool, parseSpec, pickAutoRoute, pickHeavy } from './route.mjs';
+import { JOB_KINDS, autoCrewModels, findModelByName, findModelMention, hybridOn, isChitchat, jobKinds, kindOfTool, parseSpec, pickAgentRoute, pickAutoRoute, pickHeavy } from './route.mjs';
 import { becauseOf, createLimits, firstFree, isQuota, limitFrom, untilWords } from './limits.mjs';
 import { SLOTS, isSetting, resolveEffort } from './effort.mjs';
 import { pickNotch } from './notch.mjs';
@@ -159,7 +159,7 @@ const DEFAULTS = {
   secondBrain: null, // the user's second brain (secondbrain.mjs): { root, raw, context, research, projects, agents }, '' = found in root; null = off
   heavy: { code: '', computer: '', web: '', draw: '', agents: '' }, // hybrid models: a model for each kind of heavy job ('provider:model'), '' = the default model (route.mjs)
   hybrid: false, // the master switch for hybrid models (a model per kind of job, or named in a request)
-  subagents: false, // the master switch for subagents: specialists the chat hands background work to (subagents.mjs)
+  subagents: true, // the master switch for subagents: specialists the chat hands background work to (subagents.mjs)
   delegate: 'ask', // 'ask': hand work to subagents only when they ask for an agent or background work; 'auto': also by itself
   crew: {}, // the model picked for each specialist ('provider:model'); one with none follows hybrid models if they are on
   backups: false, // the master switch for backup models when one is at its limit or unavailable
@@ -715,8 +715,14 @@ const limits = createLimits();
 let turnNamed = null; // the model they named this turn: a background agent started this turn follows it
 let retryInfo = null; // a request being retried on the next model after a limit: { sent, from, untilText, count }
 let retryNext = null;
-// The subagents that can be handed work now: the models picked for them, else hybrid's for their kind of job.
-const crewNow = () => (config.subagents ? activeCrew(config.crew, crewRunnable, hybridActive() ? config.heavy : null) : []);
+// The subagents that can be handed work now: the models picked for them, else hybrid's, else zero-config auto defaults.
+const crewDefaults = () => autoCrewModels({ current: defaultSpecPick(), candidates: candidates() });
+const crewNow = () => (config.subagents ? activeCrew(config.crew, crewRunnable, hybridActive() ? config.heavy : null, crewDefaults()) : []);
+async function geminiSearchKey() {
+  try {
+    return cachedGeminiVoiceKey || (await voiceKey('gemini').catch(() => [null]))[0] || (await credsFor('gemini').catch(() => null))?.accessToken || null;
+  } catch { return null; }
+}
 // Codex (headless) is an engine for subagents only, never the chat's model: checked once per panel open.
 let codexState = { ok: false, reason: 'Checking for the Codex CLI…' };
 const refreshCodex = () => probeCodex(resolveCodex()).then((st) => { const was = JSON.stringify(codexState); codexState = st; if (JSON.stringify(st) !== was) panel(); }, () => {});
@@ -885,13 +891,16 @@ const { tools, hands, focusWindow, whereNow, frontNow: frontData, frontLite, fro
   onActBusy: (on) => screenStream?.setActionBusy(on),
   jobs: { changed: () => { scheduleJobs(); panel(); }, run: (id) => runJob(getJob(id), { now: true }) },
   skills: { changed: () => panel(), used: (s) => { skillsUsed.add(s.slug); } },
-  // web_search's side search runs on the chat's own Anthropic sign-in; other providers use the keyless engines.
+  // web_search's side search runs on Anthropic when active, else native Gemini Google Search grounding, else keyless engines.
   sideSearch: async () => {
-    if (config.provider !== 'anthropic') return null;
-    const cc = await claudeCodeRoute();
-    if (cc) return { cc, cwd: WORKDIR };
-    const c = await credsFor();
-    return c?.accessToken ? { apiKey: c.accessToken, baseUrl: c.baseUrl } : null;
+    if (config.provider === 'anthropic') {
+      const cc = await claudeCodeRoute();
+      if (cc) return { cc, cwd: WORKDIR };
+      const c = await credsFor();
+      return c?.accessToken ? { apiKey: c.accessToken, baseUrl: c.baseUrl } : null;
+    }
+    const gk = await geminiSearchKey();
+    return gk ? { geminiApiKey: gk } : null;
   },
 });
 // The app's own manual, read when they ask about Jarvis rather than sent with every request.
@@ -908,7 +917,9 @@ const agents = createAgents({
   fork, ui, root: agentsRoot(), userName, runner: fileURLToPath(new URL('./agentrun.mjs', import.meta.url)),
   safety: { checkRead, checkWrite: (p, h, o = {}) => checkWrite(p, h, { ...o, readOnly: rawDirs() }), checkOpen, checkLink }, log: (kind, data) => { logLine(kind, data); if (kind === 'agent_end') panel(); }, // a scheduled job's row shows how its run went
   config: {
-    model: agentModel, subagent: (name) => { const s = config.subagents ? findSubagent(name, crewNow()) : null; return s ? { id: s.id, label: s.label, type: s.type, role: s.role, spec: s.spec.spec, slot: s.slot } : null; }, userWords: () => turnWords, openUrl: (u) => openUrl(u), creds: (m) => credsFor(m.provider, m.model), allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow, readOnly: rawDirs, image: () => turnImage,
+    model: agentModel, subagent: (name) => { const s = config.subagents ? findSubagent(name, crewNow()) : null; return s ? { id: s.id, label: s.label, type: s.type, role: s.role, spec: s.spec.spec, slot: s.slot } : null; }, userWords: () => turnWords, openUrl: (u) => openUrl(u), creds: (m) => credsFor(m.provider, m.model), geminiKey: geminiSearchKey,
+    context: (brief) => ({ os: MAC ? 'macOS' : LINUX ? 'Linux' : 'Windows', secondBrain: brainDir() || '', front: frontNow || '', facts: pickFacts(brief || '', 8).map((f) => f.text), ragDir: DATA_DIR }),
+    allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow, readOnly: rawDirs, image: () => turnImage,
     open: (p) => (process.platform === 'win32' ? winOpen(p) : new Promise((r) => execFile(MAC ? 'open' : 'xdg-open', [p], () => r()))),
     reveal: async (p) => reveal(p),
   },
@@ -1339,11 +1350,12 @@ async function claudeCodeRoute(provider = config.provider) {
   return { executable: claudeCode.binary(), env: claudeCodeEnv() };
 }
 // What a new agent runs on: the provider, model and route picked right now, with the chat's thinking level.
-async function agentModel(override) {
+async function agentModel(override, opts = {}) {
   await refreshAuth();
   if (!ensureModel()) throw new Error(`No AI model is signed in. Tell ${userName} to sign in on the Model page in ${PANEL}.`);
   // The model for an agent: one they named for it, the one they named this turn, the one set for background agents,
-  // else the default; the first of those whose platform isn't at its limit (then the backups).
+  // else smart role routing (fast for operator/organizer/simple research, frontier for makers/complex research), else default;
+  // the first of those whose platform isn't at its limit (then the backups).
   // A subagent's model (an object: its pick and its effort slot) is used as it is; a name in words needs hybrid models on.
   const given = override && typeof override === 'object' ? override : null;
   const named = !given && override && config.hybrid ? findModelByName(override, candidates(), defaultsByProvider()) : null;
@@ -1351,7 +1363,11 @@ async function agentModel(override) {
   const h = hybridActive() ? pickHeavy(['agents'], config.heavy, runnableSpec) : null;
   const gp = given ? parseSpec(given.spec) : null;
   // Their own words win: a model they named this turn beats the one picked for the specialist.
-  const want = named ? pickOf(named.provider, named.model, null) : turnNamed ?? (gp ? pickOf(gp.provider, gp.model, given.slot) : null) ?? (h ? pickOf(h.provider, h.model, 'agents') : null);
+  let want = named ? pickOf(named.provider, named.model, null) : turnNamed ?? (gp ? pickOf(gp.provider, gp.model, given.slot) : null) ?? (h ? pickOf(h.provider, h.model, 'agents') : null);
+  if (!want && opts?.type && config.smartRoute !== false) {
+    const auto = pickAgentRoute(opts.type, opts.brief ?? '', { current: defaultSpecPick(), candidates: candidates() });
+    if (auto) want = pickOf(auto.provider, auto.model, auto.slot);
+  }
   // A subagent set to Codex runs on the Codex CLI with its own sign-in (codex.mjs): nothing to look up here, no backups.
   if (want?.provider === 'codex') {
     if (!codexState.ok) throw new Error(`${codexState.reason} (Codex is picked for this subagent on the Subagents page in ${PANEL}.)`);
@@ -2946,7 +2962,7 @@ function panelState() {
       mics: mics.list, mic: config.mic ?? '', micAuto: mics.list.find((x) => x.id === mics.auto)?.name ?? '',
       download: NEEDS_MODEL && config.voice && !voiceReady() ? { status: voiceModel.status, pct: voiceModel.total ? Math.floor((voiceModel.done / voiceModel.total) * 100) : 0, size: sizeLabel() } : null,
     } : null,
-    sound: !!config.sound, actions: !!config.allowActions, skipAllow: !!config.skipAllow, lite: !!config.lite, hybrid: { on: !!config.hybrid, jobs: JOB_KINDS.map((j) => ({ ...j, value: parseSpec(config.heavy?.[j.kind])?.spec ?? '' })), active: routed?.spec ?? '' }, subagents: { on: !!config.subagents, delegate: DELEGATE_MODES.includes(config.delegate) ? config.delegate : 'ask', codex: { ...codexState, models: codexModels(codexState) }, crew: SUBAGENTS.map((s) => { const c = activeCrew(config.crew, crewRunnable, hybridActive() ? config.heavy : null).find((x) => x.id === s.id); return { id: s.id, label: s.label, hint: s.hint, value: parseSpec(config.crew?.[s.id])?.spec ?? '', via: c?.via ?? '', uses: c?.spec.spec ?? '' }; }) }, efforts: Object.fromEntries(SLOTS.map((k) => [k, config.efforts?.[k] ?? ''])), fallbacks: { on: !!config.backups, slots: [0, 1].map((i) => parseSpec(config.fallbacks?.[i])?.spec ?? ''), limited: limits.list().filter((l) => !l.key.includes(':') && (isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? l.key, until: l.until })), unavailable: limits.list().filter((l) => !(isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? modelName(l.key.split(':').slice(1).join(':')) ?? l.key, why: becauseOf(l.kind), until: l.until })), using: routed && /^backup/.test(routed.slot ?? '') ? routed.spec : '' }, notch: notchMode(), notchReal: notchScreen, brief: { on: !!config.morningBrief, todoist: !!config.briefTodoist, canTodoist: HANDS_OK }, focus: HANDS_OK ? { until: focusBlock?.until ?? null, task: focusBlock?.task ?? '', list: distractionList(), custom: !!config.distractions } : null, sync: { dir: config.syncDir || '', at: syncInfo.at, error: syncInfo.error, paused: !!syncInfo.paused }, secondBrain: brainState(), gameMode: HANDS_OK ? config.gameSidebar !== false : null,
+    sound: !!config.sound, actions: !!config.allowActions, skipAllow: !!config.skipAllow, lite: !!config.lite, hybrid: { on: !!config.hybrid, jobs: JOB_KINDS.map((j) => ({ ...j, value: parseSpec(config.heavy?.[j.kind])?.spec ?? '' })), active: routed?.spec ?? '' }, subagents: { on: !!config.subagents, delegate: DELEGATE_MODES.includes(config.delegate) ? config.delegate : 'ask', codex: { ...codexState, models: codexModels(codexState) }, crew: SUBAGENTS.map((s) => { const c = activeCrew(config.crew, crewRunnable, hybridActive() ? config.heavy : null, crewDefaults()).find((x) => x.id === s.id); return { id: s.id, label: s.label, hint: s.hint, value: parseSpec(config.crew?.[s.id])?.spec ?? '', via: c?.via ?? '', uses: c?.spec.spec ?? '' }; }) }, efforts: Object.fromEntries(SLOTS.map((k) => [k, config.efforts?.[k] ?? ''])), fallbacks: { on: !!config.backups, slots: [0, 1].map((i) => parseSpec(config.fallbacks?.[i])?.spec ?? ''), limited: limits.list().filter((l) => !l.key.includes(':') && (isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? l.key, until: l.until })), unavailable: limits.list().filter((l) => !(isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? modelName(l.key.split(':').slice(1).join(':')) ?? l.key, why: becauseOf(l.kind), until: l.until })), using: routed && /^backup/.test(routed.slot ?? '') ? routed.spec : '' }, notch: notchMode(), notchReal: notchScreen, brief: { on: !!config.morningBrief, todoist: !!config.briefTodoist, canTodoist: HANDS_OK }, focus: HANDS_OK ? { until: focusBlock?.until ?? null, task: focusBlock?.task ?? '', list: distractionList(), custom: !!config.distractions } : null, sync: { dir: config.syncDir || '', at: syncInfo.at, error: syncInfo.error, paused: !!syncInfo.paused }, secondBrain: brainState(), gameMode: HANDS_OK ? config.gameSidebar !== false : null,
     login: login.supported ? { on: login.on } : null,
     update: { available: update.available, installing: update.installing, checking: update.checking, result: update.result, page: update.page, done: update.done },
     intro: !!intro,

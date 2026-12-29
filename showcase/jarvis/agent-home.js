@@ -190,7 +190,7 @@
   const refit = () => { for (const s of shelves) fitNames(s.el); };
   document.fonts?.load('400 11px "Martian Mono"').then(refit, () => {});
   document.fonts?.addEventListener?.('loadingdone', refit);
-  const statusOf = (a) => (a.state === 'waiting' ? 'Waiting for your yes' : a.state === 'failed' ? `Couldn't finish: ${a.reason ?? 'something went wrong'}` : a.step || 'Starting');
+  const statusOf = (a) => (a.state === 'waiting' ? 'Waiting for your yes' : a.state === 'failed' ? `Couldn't finish: ${a.reason ?? 'something went wrong'}` : a.step || a.action || 'Starting');
   function makeRow(a) {
     const el = mk('li', 'ah-row shut'), inner = mk('div', 'ah-row-in'), line = mk('div', 'ah-line');
     const mini = mk('canvas', 'ah-mini'); mini.setAttribute('aria-hidden', 'true');
@@ -233,7 +233,7 @@
     row.title.textContent = a.title;
     row.title.title = a.title;
     if (!row.x.disabled || a.state === 'failed') row.status.textContent = statusOf(a);
-    row.status.title = row.status.textContent;
+    row.status.title = a.step && a.action && a.step !== a.action ? `${a.step} — ${a.action}` : row.status.textContent;
     const failed = a.state === 'failed';
     if (failed && armed === row) disarm();
     row.x.setAttribute('aria-label', armed === row ? `Confirm: stop ${a.title}` : `${failed ? 'Dismiss' : 'Stop'} ${a.title}`);

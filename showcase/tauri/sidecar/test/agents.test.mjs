@@ -39,7 +39,7 @@ for (const type of AGENT_TYPES.filter((t) => t !== 'operator')) {
 // The operator: a long task in other apps, handed over from a Live call. It gets the same screen tools the chat has
 // (act_in_app with its own allowActions and Allow prompts), and nothing that edits files, runs commands or draws.
 assert.ok(AGENT_TYPES.includes('operator'));
-assert.deepEqual(toolsFor('operator', [...all, { name: 'read_window' }, { name: 'list_windows' }]).map((t) => t.name).sort(), ['act_in_app', 'list_windows', 'open', 'read_window', 'take_screenshot']);
+assert.deepEqual(toolsFor('operator', [...all, { name: 'read_window' }, { name: 'list_windows' }]).map((t) => t.name).sort(), ['act_in_app', 'list_files', 'list_windows', 'open', 'read_file', 'read_window', 'search_files', 'take_screenshot', 'web_fetch', 'web_search']);
 {
   const s = agentSystem('operator', { dir: '/x/job', userName: 'Ken' });
   assert.ok(!/can't see the screen/.test(s), 'the operator can see the screen');
@@ -102,10 +102,11 @@ assert.deepEqual(toolsFor('hacker', all), [], 'an unknown type gets nothing');
     fs.symlinkSync(path.join(root, 'secret.txt'), path.join(dir, 'files', 'link.txt'));
     assert.match(checkFinish({ outcome: 'ok', files: [{ path: 'files/link.txt' }] }, { dir }).error, /isn't in your folder/, 'a link out of the folder is not its file');
   } catch (e) { if (process.platform !== 'win32') throw e; }
-  // report: needed for an answer, at most 1,200 characters; place: a real folder or file, or a web address.
+  // report: needed for an answer, at most 4,000 characters; place: a real folder or file, or a web address.
   assert.match(checkFinish({ outcome: 'Found it.' }, { dir, returns: 'answer' }).error, /report is missing/);
   assert.equal(checkFinish({ outcome: 'Made it.', files: [{ path: 'files/index.html' }] }, { dir }).result.report, null, 'optional for files');
-  assert.match(checkFinish({ outcome: 'ok', report: 'r'.repeat(1201) }, { dir, returns: 'answer' }).error, /under 1200/);
+  assert.match(checkFinish({ outcome: 'ok', report: 'r'.repeat(4001) }, { dir, returns: 'answer' }).error, /under 4000/);
+  assert.equal(checkFinish({ outcome: 'ok', report: 'r'.repeat(2500) }, { dir, returns: 'answer' }).error, undefined, 'allows richer reports up to 4000 chars');
   const ans = checkFinish({ outcome: 'GPT-6 is the newest.', report: '  GPT-6 came out.\n\n\n\nSources: x  ', place: 'https://example.com/news' }, { dir, returns: 'answer' });
   assert.equal(ans.error, undefined);
   assert.deepEqual([ans.result.report, ans.result.place, ans.result.files], ['GPT-6 came out.\n\nSources: x', { kind: 'url', url: 'https://example.com/news', name: 'example.com' }, []]);
@@ -127,6 +128,7 @@ for (const type of AGENT_TYPES) {
   assert.match(s, /~\/Desktop/);
 }
 assert.match(agentSystem('organizer', { dir: '/x' }), /one yes for all of it/);
+assert.match(agentSystem('organizer', { dir: '/x' }), /file_ops.*PowerShell Move-Item.*mv -n/);
 // Research goes through the web tools, which need no yes, never through curl in run_command, which does.
 for (const type of AGENT_TYPES) assert.match(agentSystem(type, { dir: '/x' }), /web_search[^\n]*web_fetch \(offset continues a long page\); never curl or wget/);
 assert.ok(!/files\/notes\.md/.test(agentSystem('researcher', { dir: '/x' })), 'a researcher answers by default');
@@ -135,6 +137,12 @@ assert.match(agentSystem('researcher', { dir: '/x', userName: 'Ken' }), /Ken wan
 assert.match(agentSystem('organizer', { dir: '/x' }), /work\/plan\.md[^\n]*report says what moved where; place is the folder you tidied/);
 assert.match(agentSystem('maker', { dir: '/x', userName: 'Ken' }), /Ken asked for something made/);
 assert.match(agentSystem('maker', { dir: '/x', returns: 'answer' }), /report is what you found or did/);
+const withCtx = agentSystem('researcher', { dir: '/x', userName: 'Ken', context: { os: 'Windows', secondBrain: 'C:\\Brain', front: 'VS Code', facts: ['Prefers concise bullets'], ragDir: 'C:\\Data' } });
+assert.match(withCtx, /Environment & context:/);
+assert.match(withCtx, /OS: Windows/);
+assert.match(withCtx, /Second brain folder: C:\\Brain/);
+assert.match(withCtx, /search_documents is available/);
+assert.match(withCtx, /- Prefers concise bullets/);
 
 // The inbox: untold news, asks first; stopped ones never; ended before this launch is old.
 {
@@ -285,8 +293,12 @@ assert.match(agentSystem('maker', { dir: '/x', returns: 'answer' }), /report is 
   c.emit('message', { t: 'creds', id: 7 }); await tick();
   assert.deepEqual(c.sent.at(-1), { t: 'reply', id: 7, value: { apiKey: 'k', accountId: 'acc' } });
   // Progress, then a yes/no: waiting doesn't count as work time.
-  c.emit('message', { t: 'plan', text: 'Writing the page' }); c.emit('message', { t: 'tool', name: 'write_file' }); await tick();
-  assert.equal(lastOf('update').agent.step, 'Writing the page');
+  c.emit('message', { t: 'tool', name: 'read_file', detail: 'Reading brief.md' }); await tick();
+  assert.equal(lastOf('update').agent.step, 'Reading brief.md', 'tool detail populates step before any plan');
+  assert.equal(lastOf('update').agent.action, 'Reading brief.md');
+  c.emit('message', { t: 'plan', text: 'Writing the page' }); c.emit('message', { t: 'tool', name: 'write_file', detail: 'Writing index.html' }); await tick();
+  assert.equal(lastOf('update').agent.step, 'Writing the page', 'plan step is not overwritten by tool detail');
+  assert.equal(lastOf('update').agent.action, 'Writing index.html');
   assert.equal(lastOf('update').agent.tool, 'pen');
   T += 60_000;
   c.emit('message', { t: 'ask', id: 3, question: 'Run `npm install`?' });

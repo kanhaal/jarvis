@@ -20,10 +20,10 @@ const returnsOf = (a) => (RETURNS.includes(a?.returns) ? a.returns : DEFAULT_RET
 // Every type works with files, commands and the web; the screen and the user's lists stay the chat's. The operator is
 // the exception: a long task in other apps, handed over from a Live call, with the chat's own screen tools (their
 // allowActions and Allow prompts come with them, through agentrun.mjs) and nothing else.
-const WORK_TOOLS = ['read_file', 'list_files', 'search_files', 'write_file', 'edit_file', 'file_ops', 'run_command', 'web_search', 'web_fetch'];
-export const OPERATOR_TOOLS = ['take_screenshot', 'list_windows', 'read_window', 'act_in_app', 'switch_tab', 'focus_window', 'find_file', 'open', 'clipboard'];
+const WORK_TOOLS = ['read_file', 'list_files', 'search_files', 'find_file', 'write_file', 'edit_file', 'file_ops', 'run_command', 'web_search', 'web_fetch'];
+export const OPERATOR_TOOLS = ['take_screenshot', 'list_windows', 'read_window', 'act_in_app', 'switch_tab', 'focus_window', 'find_file', 'open', 'clipboard', 'read_file', 'list_files', 'search_files', 'web_search', 'web_fetch'];
 export const TYPE_TOOLS = { maker: WORK_TOOLS, researcher: WORK_TOOLS, organizer: WORK_TOOLS, operator: OPERATOR_TOOLS };
-export const SCREEN_TOOLS = ['take_screenshot', 'list_windows', 'read_window', 'act_in_app', 'switch_tab', 'focus_window', 'find_file', 'clipboard', 'draw', 'open', 'see_photo',
+export const SCREEN_TOOLS = ['take_screenshot', 'list_windows', 'read_window', 'act_in_app', 'switch_tab', 'focus_window', 'clipboard', 'draw', 'open', 'see_photo',
   'remember_commitment', 'update_commitment', 'forget_fact', 'plan_steps', 'show_list', 'list_commitments', 'about_jarvis'];
 /** The tools an agent of this type gets, from the full set createTools made. */
 export const toolsFor = (type, all) => all.filter((t) => (TYPE_TOOLS[type] ?? []).includes(t.name) && (type === 'operator' || !SCREEN_TOOLS.includes(t.name)));
@@ -163,7 +163,7 @@ function checkPlace(raw, dir) {
 /** Claude Code and Codex run their own CLI loop: a message sent meanwhile is taken after the current turn. */
 export const steersAfterTurn = (route) => route === 'claude-code' || route === 'codex';
 
-const REPORT_MAX = 1200;
+const REPORT_MAX = 4000;
 /** finish's arguments checked: a short outcome, a report (needed when it returns an answer), where it worked, and
  *  files that really exist in the agent's folder (or where it delivers).
  *  → { error } or { result: { outcome, report, place, needs_you, files: [{ path, rel, name, what }] } } */
@@ -190,7 +190,7 @@ export function checkFinish(args, { dir, deliverTo = null, returns = 'files' } =
   const needs = args?.needs_you == null ? '' : String(args.needs_you).replace(/\s+/g, ' ').trim();
   if (needs.length > 70) return { error: `needs_you is ${needs.length} characters; keep it under 70.` };
   const report = String(args?.report ?? '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
-  if (!report && returns === 'answer') return { error: 'report is missing: they asked for an answer, so write what you found or did (answer first, plain text, under 1,200 characters).' };
+  if (!report && returns === 'answer') return { error: 'report is missing: they asked for an answer, so write what you found or did (answer first, plain text, under 4,000 characters).' };
   if (report.length > REPORT_MAX) return { error: `report is ${report.length} characters; keep it under ${REPORT_MAX}, answer first.` };
   const pl = checkPlace(args?.place, dir);
   if (pl.error) return { error: pl.error };
@@ -214,25 +214,35 @@ export function checkFinish(args, { dir, deliverTo = null, returns = 'files' } =
 }
 
 /** The system prompt for an agent of this type. */
-export function agentSystem(type, { dir, userName = 'the user', deliverTo = null, returns = DEFAULT_RETURNS[type] ?? 'files', now = new Date() } = {}) {
+export function agentSystem(type, { dir, userName = 'the user', deliverTo = null, returns = DEFAULT_RETURNS[type] ?? 'files', now = new Date(), context = null } = {}) {
   const answer = returns === 'answer';
   const how = {
-    maker: 'You make things: documents, web pages, pictures (SVG), code, spreadsheets (CSV) and slides (one HTML file). Make the real, finished thing, never a plan or a placeholder. A web page is one self-contained index.html (CSS and JS inside it, no build step) unless the brief asks for more. For coding and iterative work, inspect project structure with recursive list_files, read targeted slices with read_file (offset/limit), apply atomic batch edits with edit_file (edits: [...]), manage files with file_ops, run builds/tests with run_command (cwd/timeout_sec), iterate until checks pass, and read your files back and check them before you finish.',
+    maker: 'You make things: documents, web pages, pictures (SVG), code, spreadsheets (CSV) and slides (one HTML file). Make the real, finished thing, never a plan or a placeholder. A web page is one self-contained index.html (CSS and JS inside it, no build step) unless the brief asks for more. Run independent read_file, list_files, and write_file calls in parallel in the same turn, and skip unnecessary plan calls between small steps. For coding and iterative work, inspect project structure with recursive list_files, read targeted slices with read_file (offset/limit), apply atomic batch edits with edit_file (edits: [...]), manage files with file_ops, verify syntax/builds/tests (node --check, test runner, etc.) with run_command (cwd/timeout_sec), iterate until checks pass, and read your files back and check them before you finish.',
     researcher: answer
-      ? 'You find things out. Search the web and read pages, enumerate every sub-question or source to verify, note partial counts and citations as you go, then finish with the answer in report: the answer first, then the key points, then the sources as links. Keep it short and specific. The outcome you finish with is the one-line answer itself.'
-      : 'You find things out. Search the web and read pages, enumerate every sub-question or source to verify, note partial counts and citations as you go, then write the answer to files/notes.md: the answer first, then the key points, then the sources as links. Keep it short and specific. The outcome you finish with is the one-line answer itself.',
-    operator: `You work other apps on ${userName}'s screen for them: the task in the brief, start to finish, with read_window, act_in_app (supports wait_for, hover, drag with button, click_text, fill, choose, switch_tab, key_hold, mouse_move, mouse_hold, repeat/interval_ms, and see_after: true for games/canvas apps), switch_tab (omit tab to list tabs), focus_window, find_file, open, clipboard and take_screenshot. Look before you act (read_window or take_screenshot), and take_screenshot after each step (or use see_after: true) to check it really happened before the next one. For iterative tasks across multiple items or tabs, list them first, process them one by one without skipping or duplicating, verify each result before moving on, and adapt from the visible controls returned on any error. Nothing changed? Don't repeat the step: look at what's actually on screen and try a different one (open the menu or control first, scroll the panel the item is in, pick another button). Never submit payments, send messages or delete things unless the brief clearly asks for exactly that. If you're stuck after a few different tries, stop and say what's in the way in report.`,
-    organizer: `You tidy files and folders. Look first, list every item to handle so nothing is missed, then write every move or rename you plan to work/plan.md, then do the whole batch in one run_command (one mv -n per line), so ${userName} gives one yes for all of it. Verify the resulting folders before finishing. Never delete anything: put duplicates and junk in a folder named "To check" instead. ${answer ? 'Your report says what moved where; place is the folder you tidied.' : 'Write what you did to files/changes.md.'}`,
+      ? 'You find things out. Batch multiple independent web_search and web_fetch calls in parallel in the same turn, check search_documents when available for local notes/PDFs, enumerate every sub-question or source to verify, note partial counts and citations as you go, and finish as soon as facts are verified with the answer in report: the answer first, then the key points, then the sources as links. Keep it short and specific. The outcome you finish with is the one-line answer itself.'
+      : 'You find things out. Batch multiple independent web_search and web_fetch calls in parallel in the same turn, check search_documents when available for local notes/PDFs, enumerate every sub-question or source to verify, note partial counts and citations as you go, then write the answer to files/notes.md: the answer first, then the key points, then the sources as links. Keep it short and specific. The outcome you finish with is the one-line answer itself.',
+    operator: `You work other apps on ${userName}'s screen for them: the task in the brief, start to finish, with read_window, act_in_app (supports wait_for, hover, drag with button, click_text, fill, choose, switch_tab, key_hold, mouse_move, mouse_hold, repeat/interval_ms, and see_after: true for games/canvas apps), switch_tab (omit tab to list tabs), focus_window, find_file, open, clipboard, read_file, list_files, search_files, web_search, web_fetch and take_screenshot. Batch ordered UI steps into ONE act_in_app call instead of one click per turn, and use read_file/web_search/find_file directly when reference data is needed. Look before you act (read_window or take_screenshot), rely on the controls/text returned by act_in_app (Now showing:) between UIA steps, and take_screenshot after each step (or use see_after: true) when working on canvases/games or when controls didn't change. For iterative tasks across multiple items or tabs, list them first, process them one by one without skipping or duplicating, verify each result before moving on, and adapt from the visible controls returned on any error. Nothing changed? Don't repeat the step: look at what's actually on screen and try a different one (open the menu or control first, scroll the panel the item is in, pick another button). Never submit payments, send messages or delete things unless the brief clearly asks for exactly that. If you're stuck after a few different tries, stop and say what's in the way in report.`,
+    organizer: `You tidy files and folders. Look first, list every item to handle so nothing is missed, then write every move or rename you plan to work/plan.md, then use file_ops (cross-platform move/copy/mkdir) or do the whole batch in one run_command (PowerShell Move-Item on Windows, mv -n per line on macOS/Linux), so ${userName} gives one yes for all of it. Verify the resulting folders before finishing. Never delete anything: put duplicates and junk in a folder named "To check" instead. ${answer ? 'Your report says what moved where; place is the folder you tidied.' : 'Write what you did to files/changes.md.'}`,
   }[type] ?? '';
   const mode = answer
     ? `${userName} wants an answer, not a file: what you found or did goes in finish's report, which is passed on to them. Notes, plans and downloads go in work/; use files/ only if the brief asks for a file.`
     : `${userName} asked for something made: the finished files are the result.`;
   const done = answer
-    ? `When you're done, call finish once: outcome is one plain sentence under 90 characters; report is what you found or did, in plain text under 1,200 characters, the answer first and complete on its own; place (optional) is the folder, file or http(s) web address you worked on (the folder you tidied, the site you checked); files only if the brief asked for a file (paths from your folder, each with a few words on what it is); needs_you (under 70 characters) only if they must do something. Then stop: finish is all they see.`
-    : `When you're done, call finish once: outcome is one plain sentence under 90 characters, files lists what they should open (paths from your folder, each with a few words on what it is), report (optional, under 1,200 characters) only for something they should know, place (optional) only if the result lives somewhere else (a folder, file or http(s) web address), and needs_you (under 70 characters) only if they must do something. Then stop: finish is all they see.`;
+    ? `When you're done, call finish once: outcome is one plain sentence under 90 characters; report is what you found or did, in plain text under 4,000 characters, the answer first and complete on its own; place (optional) is the folder, file or http(s) web address you worked on (the folder you tidied, the site you checked); files only if the brief asked for a file (paths from your folder, each with a few words on what it is); needs_you (under 70 characters) only if they must do something. Then stop: finish is all they see.`
+    : `When you're done, call finish once: outcome is one plain sentence under 90 characters, files lists what they should open (paths from your folder, each with a few words on what it is), report (optional, under 4,000 characters) only for something they should know, place (optional) only if the result lives somewhere else (a folder, file or http(s) web address), and needs_you (under 70 characters) only if they must do something. Then stop: finish is all they see.`;
+  const ctxLines = [];
+  if (context && typeof context === 'object') {
+    if (context.os) ctxLines.push(`OS: ${one(context.os, 40)}`);
+    if (context.secondBrain) ctxLines.push(`Second brain folder: ${one(context.secondBrain, 240)}`);
+    if (context.front) ctxLines.push(`Current screen focus: ${one(context.front, 240)}`);
+    if (context.ragDir && type !== 'operator') ctxLines.push('Local knowledge search: search_documents is available to search indexed notes and PDFs.');
+    const facts = Array.isArray(context.facts) ? context.facts.map((f) => one(f, 140)).filter(Boolean).slice(0, 8) : [];
+    if (facts.length) ctxLines.push(`Relevant facts about ${userName}:\n${facts.map((f) => `- ${f}`).join('\n')}`);
+  }
+  const ctxBlock = ctxLines.length ? `\nEnvironment & context:\n${ctxLines.join('\n')}` : '';
   return `You are a background agent working for ${userName} in Jarvis, a desktop app. You work alone: nobody reads your messages while you work${type === 'operator' ? '' : ", and you can't see the screen"}. The brief is all you know about the request, so do what it says without asking questions.
 ${how}
-${mode}
+${mode}${ctxBlock}
 Your folder is ${dir}. What you make for ${userName} goes in files/ (only finished things, with clear names); scratch work, downloads and installed libraries go in work/; anything they sent you is in inputs/. Save what you make with paths starting files/ (like files/poem.md), and save each thing once: no second copies. Relative paths and run_command start in your folder.${deliverTo ? ` When you finish, a copy of what you list is also put in ${deliverTo} for them; don't copy it there yourself.` : ''}
 Find pages with web_search and read them with web_fetch (offset continues a long page); never curl or wget.
 Each time you start a new stage, call plan with one short line (under 60 characters) saying what you're doing now; it shows on your row.
@@ -244,7 +254,18 @@ Today is ${now.toDateString()}.`;
 
 // ---------- the manager ----------
 const LIMITS = { running: 3, local: 1, workMs: 45 * 60_000, turns: 160, beatMs: 60_000, stuckMs: 3 * 60_000, killMs: 3000 };
-const GLYPH = { act_in_app: 'gear', read_window: 'eye', take_screenshot: 'eye', list_windows: 'eye', write_file: 'pen', web_fetch: 'lens', web_search: 'lens', run_command: 'gear', read_file: 'eye', list_files: 'eye', search_files: 'eye' };
+const GLYPH = {
+  act_in_app: 'gear', read_window: 'eye', take_screenshot: 'eye', list_windows: 'eye', switch_tab: 'gear', focus_window: 'eye', open: 'gear', clipboard: 'pen',
+  write_file: 'pen', edit_file: 'pen', file_ops: 'gear', web_fetch: 'lens', web_search: 'lens', run_command: 'gear',
+  read_file: 'eye', list_files: 'eye', search_files: 'eye', find_file: 'lens', search_documents: 'lens',
+};
+const TOOL_LABEL = {
+  web_search: 'Searching web', web_fetch: 'Reading web page', read_file: 'Reading files', write_file: 'Writing files',
+  edit_file: 'Editing files', list_files: 'Scanning folder', search_files: 'Searching code', find_file: 'Finding files',
+  file_ops: 'Organizing files', run_command: 'Running command', search_documents: 'Searching notes',
+  act_in_app: 'Acting in app', read_window: 'Reading window', take_screenshot: 'Viewing screen', list_windows: 'Checking windows',
+  switch_tab: 'Switching tab', focus_window: 'Focusing window', open: 'Opening target', clipboard: 'Using clipboard', finish: 'Wrapping up',
+};
 const IMAGE = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 const one = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const exists = (p) => fs.promises.stat(p).then(() => true, () => false);
@@ -259,15 +280,15 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
   const agents = new Map(), procs = new Map();
   const running = () => [...agents.values()].filter((a) => a.state === 'working' || a.state === 'waiting');
   const pub = (a) => ({
-    id: a.id, title: a.title, type: a.type, sub: a.subLabel ?? null, state: a.state, step: a.step ?? '', tool: a.tool ?? null, started: a.started, ended: a.ended ?? null,
+    id: a.id, title: a.title, type: a.type, sub: a.subLabel ?? null, state: a.state, step: a.step ?? '', action: a.action ?? '', turns: a.turns ?? 0, tool: a.tool ?? null, started: a.started, ended: a.ended ?? null,
     workMs: a.workMs + (a.state === 'working' && a.workFrom ? now() - a.workFrom : 0), live: a.state === 'working',
     ask: a.ask ? { question: a.ask.question } : null, reason: a.reason ?? null,
     result: a.result ? { outcome: a.result.outcome, needs_you: a.result.needs_you, files: a.result.files.map((f) => ({ name: f.name, rel: f.rel, what: f.what, dir: !!f.dir })),
       place: a.result.place ? { kind: a.result.place.kind, name: a.result.place.name } : null } : null,
   });
   const tell = (type, a) => ui({ kind: 'agents', e: { type, agent: pub(a) } });
-  const pending = new Map(); // id → timer: progress updates go out at most every 300 ms
-  const update = (a) => { if (pending.has(a.id)) return; pending.set(a.id, setTimeout(() => { pending.delete(a.id); if (agents.get(a.id) === a) tell('update', a); }, 300)); };
+  const pending = new Map(); // id → timer: progress updates go out at most every 150 ms
+  const update = (a) => { if (pending.has(a.id)) return; pending.set(a.id, setTimeout(() => { pending.delete(a.id); if (agents.get(a.id) === a) tell('update', a); }, 150)); };
   const saveState = (a) => {
     const { workFrom, ...keep } = a;
     return fs.promises.writeFile(path.join(a.dir, '.agent.json'), JSON.stringify({ ...keep, workMs: pub(a).workMs }, null, 2)).catch((e) => log('agent_save', { id: a.id, error: String(e.message) }));
@@ -313,7 +334,7 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
     if (!AGENT_TYPES.includes(type)) throw new Error(`type must be one of ${AGENT_TYPES.join(', ')}.`);
     if (returns != null && !RETURNS.includes(returns)) throw new Error(`returns must be one of ${RETURNS.join(', ')}.`);
     if (!String(brief ?? '').trim()) throw new Error('The brief is empty: say everything the agent needs, it sees none of this conversation.');
-    const md = await config.model(sub ? { spec: sub.spec, slot: sub.slot } : modelName ? String(modelName) : undefined); // a model they named for it, else the usual
+    const md = await config.model(sub ? { spec: sub.spec, slot: sub.slot } : modelName ? String(modelName) : undefined, { type, brief }); // a model they named for it, else the usual
     // What they said this turn, verbatim (sidekick.mjs); a scheduled run belongs to no turn.
     const words = scheduled ? '' : String(config.userWords?.() ?? '').trim();
     if (type === 'operator' && running().some((x) => x.type === 'operator')) throw new Error(`An operator is already working on the screen, and two would fight over the mouse and keys. Tell ${userName}: wait for it, or stop it and ask again.`);
@@ -330,7 +351,7 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
       a = agents.get(String(cont));
       if (!a) throw new Error(`No agent ${cont}. The ids are in the Agents part of the live state.`);
       if (a.state === 'working' || a.state === 'waiting') throw new Error(`${a.id} is still working: use tell_agent to steer it.`);
-      Object.assign(a, { brief: String(brief), runs: (a.runs ?? 1) + 1, result: null, reason: null, step: '', tool: null, ended: null, seen: false, delivered: [] });
+      Object.assign(a, { brief: String(brief), runs: (a.runs ?? 1) + 1, result: null, reason: null, step: '', planStep: '', action: '', tool: null, ended: null, seen: false, delivered: [] });
       if (to) a.deliverTo = to;
       if (returns) a.returns = returns;
       if (words) a.request = words;
@@ -341,7 +362,7 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
       for (const sub of ['files', 'work', 'inputs']) await fs.promises.mkdir(path.join(a.dir, sub), { recursive: true });
     }
     a.returns = returnsOf(a);
-    Object.assign(a, { state: 'working', told: true, started: now(), workMs: 0, workFrom: now(), turns: 0, tokens: { in: 0, out: 0 }, ask: null, model: { provider: md.provider, model: md.model, route: md.route } });
+    Object.assign(a, { state: 'working', told: true, started: now(), workMs: 0, workFrom: now(), turns: 0, tokens: { in: 0, out: 0 }, ask: null, planStep: '', action: '', model: { provider: md.provider, model: md.model, route: md.route } });
     const images = [], given = [];
     for (const item of (Array.isArray(inputs) ? inputs : []).slice(0, 10)) {
       if (item === 'snap') {
@@ -368,13 +389,24 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
       const hist = await fs.promises.readFile(path.join(a.dir, 'history.md'), 'utf8').catch(() => '');
       before = `\n\nThis continues earlier work in your folder. Earlier runs:\n${hist.slice(-4000)}\nFiles so far:\n${(await listFiles(a.dir)).join('\n') || '(none)'}`;
     }
+    const context = await Promise.resolve(config.context?.(String(brief), type)).catch(() => null);
     // Their own words first (the agent sees none of the conversation), then the assistant's brief written from them.
     const opening = a.request ? `${userWordsBlock(userName, a.request)}\n\nBrief from ${userName}'s assistant:\n${a.brief}` : `Brief from ${userName}:\n${a.brief}`;
     const text = `${opening}${given.length ? `\n\nThey sent: ${given.join(', ')}.` : ''}${before}`;
     const content = images.length ? [{ type: 'text', text }, ...images] : text;
     await saveState(a);
     agents.set(a.id, a);
-    spawn(a, { t: 'start', agent: { id: a.id, type: a.type, dir: a.dir, deliverTo: a.deliverTo, returns: a.returns, userName, allow: config.allowActions(), readOnly: config.readOnly?.() ?? [], maxTurns: LIMITS.turns }, model: md, content });
+    spawn(a, {
+      t: 'start',
+      agent: {
+        id: a.id, type: a.type, dir: a.dir, deliverTo: a.deliverTo, returns: a.returns, userName,
+        allow: config.allowActions(), readOnly: config.readOnly?.() ?? [], maxTurns: LIMITS.turns,
+        ...(context ? { context } : {}),
+        ...(context?.ragDir ? { ragDir: context.ragDir } : {}),
+      },
+      model: md,
+      content,
+    });
     tell('launch', a);
     log('agent_start', { id: a.id, type: a.type, provider: md.provider, model: md.model, route: md.route, run: a.runs });
     return a;
@@ -396,12 +428,18 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
     if (!m || typeof m !== 'object') return;
     p.beat = now();
     if (m.t === 'tick') p.event = now();
-    else if (m.t === 'tool') { p.event = now(); a.tool = GLYPH[m.name] ?? null; update(a); }
+    else if (m.t === 'tool') {
+      p.event = now();
+      a.tool = GLYPH[m.name] ?? null;
+      a.action = one(m.detail || TOOL_LABEL[m.name] || '', 50);
+      if (!a.planStep && a.action) a.step = a.action;
+      update(a);
+    }
     else if (m.t === 'ui' && m.m?.kind === 'hands') ui(m.m); // an operator acting: clicks go through the overlay
     else if (m.t === 'turn') {
       p.event = now(); a.turns++; a.tokens.in += m.usage?.in ?? 0; a.tokens.out += m.usage?.out ?? 0;
       if (a.turns > LIMITS.turns) stop(a.id, { state: 'failed', reason: `Used all its ${LIMITS.turns} turns` });
-    } else if (m.t === 'plan') { p.event = now(); a.step = one(m.text, 60); update(a); }
+    } else if (m.t === 'plan') { p.event = now(); a.planStep = one(m.text, 60); a.step = a.planStep; update(a); }
     else if (m.t === 'ask' && config.skipAllow?.()) {
       // "Skip Allow prompts": the agent's yes/no is answered yes here, and nothing else changes (BLOCK verdicts never ask).
       if (p.child.connected) p.child.send({ t: 'reply', id: m.id, value: true });
@@ -412,6 +450,9 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
     } else if (m.t === 'ask_cancel') { if (a.ask?.id === m.id) resume(a); }
     else if (m.t === 'creds') {
       Promise.resolve().then(() => config.creds(a.model)).then((c) => ({ apiKey: c?.accessToken ?? c?.apiKey, accountId: c?.accountId }), (e) => ({ error: String(e?.message ?? e) }))
+        .then((value) => { if (p.child.connected) p.child.send({ t: 'reply', id: m.id, value }); });
+    } else if (m.t === 'gemini_key') {
+      Promise.resolve().then(() => config.geminiKey?.()).then((value) => value || null, () => null)
         .then((value) => { if (p.child.connected) p.child.send({ t: 'reply', id: m.id, value }); });
     } else if (m.t === 'finish') a.result = m.result;
     else if (m.t === 'end') p.end = m;

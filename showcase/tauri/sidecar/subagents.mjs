@@ -6,15 +6,15 @@ import { isChitchat, jobKinds, parseSpec } from './route.mjs';
 
 export const SUBAGENTS = [
   { id: 'scout', label: 'Scout', type: 'researcher', hint: 'Web research.',
-    role: 'You are the Scout: you find things out. Search widely, open the sources, cross-check, and report what is true with where it came from. Say plainly what you could not confirm.' },
+    role: 'You are the Scout: you find things out. Run independent web_search and web_fetch calls in parallel in the same turn, check local notes with search_documents when relevant, cross-check sources, and report verified facts with links concisely. Say plainly what you could not confirm.' },
   { id: 'builder', label: 'Builder', type: 'maker', hint: 'Code, pages and scripts.',
-    role: 'You are the Builder: you make working things. Write the code or page, run it, fix what breaks, and hand back something that works rather than a plan.' },
+    role: 'You are the Builder: you make working things. Inspect project files in parallel, write independent files in the same turn, run checks/builds/tests (node --check, test runner, etc.), fix what breaks, and hand back something that works rather than a plan.' },
   { id: 'writer', label: 'Writer', type: 'maker', hint: 'Documents, slides and copy.',
-    role: 'You are the Writer: you produce finished text. Match the tone and length asked for, keep every name, number and quote as given, and hand back the finished piece.' },
+    role: 'You are the Writer: you produce complete, finished text. Match the tone and length asked for, keep every name, number and quote exact, and hand back the finished piece.' },
   { id: 'reviewer', label: 'Reviewer', type: 'researcher', hint: 'Checks work for mistakes.',
-    role: 'You are the Reviewer: you check work. Read it carefully, run what can be run, and report real problems first, with where they are and how to fix them. Do not rewrite what is fine.' },
+    role: 'You are the Reviewer: you check work. Read files directly, run checks or tests when runnable, and report concrete bugs ordered by severity with file/line and exact fixes. Do not rewrite what is fine.' },
   { id: 'tidier', label: 'Tidier', type: 'organizer', hint: 'Sorts, renames and moves files.',
-    role: 'You are the Tidier: you put files in order. Propose one clear structure, move and rename with care, never delete, and say what went where.' },
+    role: 'You are the Tidier: you put files in order. Inspect first, use cross-platform file_ops (or one batched command), verify results, never delete, and report what moved where.' },
 ];
 export const SUBAGENT_IDS = SUBAGENTS.map((s) => s.id);
 export const MAX_AT_ONCE = 3;
@@ -24,15 +24,23 @@ export const MAX_AT_ONCE = 3;
 export const JOB_OF = { scout: 'web', builder: 'code', reviewer: 'code', tidier: 'code' };
 
 /** The crew: specialists with a model of their own (crew = { id: 'provider:model' }), or else the one hybrid models set
- *  for their kind of job (heavy = { kind: 'provider:model' }, passed only while hybrid is on), that can run now.
- *  Each has spec (parsed), slot (the effort slot it thinks with) and via ('own' | 'hybrid'). */
-export function activeCrew(crew, canRun = () => true, heavy = null) {
+ *  for their kind of job (heavy = { kind: 'provider:model' }, passed only while hybrid is on), or else zero-config
+ *  auto defaults ({ fast, frontier, current }), that can run now.
+ *  Each has spec (parsed), slot (the effort slot it thinks with) and via ('own' | 'hybrid' | 'auto'). */
+export function activeCrew(crew, canRun = () => true, heavy = null, defaults = null) {
   const out = [];
   for (const s of SUBAGENTS) {
     const own = parseSpec(crew?.[s.id]), kind = JOB_OF[s.id], mine = own && canRun(own.provider, own.model);
     const h = !mine && heavy && kind ? parseSpec(heavy[kind]) : null;
     if (mine) out.push({ ...s, spec: own, slot: `sub_${s.id}`, via: 'own' });
     else if (h && canRun(h.provider, h.model)) out.push({ ...s, spec: h, slot: kind, via: 'hybrid' });
+    else if (defaults) {
+      const isFast = s.id === 'scout' || s.id === 'tidier';
+      const autoSpec = parseSpec(isFast ? (defaults.fast || defaults.current) : (defaults.frontier || defaults.current));
+      if (autoSpec && canRun(autoSpec.provider, autoSpec.model)) {
+        out.push({ ...s, spec: autoSpec, slot: isFast ? 'auto_fast' : 'auto_heavy', via: 'auto' });
+      }
+    }
   }
   return out;
 }

@@ -224,3 +224,56 @@ export function pickAutoRoute(text, { current, candidates = [], kinds = null, en
   return null;
 }
 
+/** Picks same-provider fast and frontier sibling specs for zero-config subagent crew defaults. */
+export function autoCrewModels({ current, candidates = [] } = {}) {
+  if (!current?.provider || !current?.model) return null;
+  const list = Array.isArray(candidates) ? [...candidates] : [];
+  if (!list.some((c) => c.provider === current.provider && c.id === current.model)) {
+    list.push({ provider: current.provider, id: current.model, name: current.name ?? current.model });
+  }
+  const same = list.filter((c) => c.provider === current.provider && c.id);
+  const byRank = (rankFn) => (a, b) => rankFn(a) - rankFn(b) || a.id.length - b.id.length || b.id.localeCompare(a.id);
+  const fast = same.filter((c) => modelTier(c.id, c.name) === 'fast').sort(byRank(rankFast))[0] ?? null;
+  const frontier = same.filter((c) => modelTier(c.id, c.name) === 'frontier').sort(byRank(rankFrontier))[0] ?? null;
+  return {
+    current: `${current.provider}:${current.model}`,
+    fast: fast ? `${fast.provider}:${fast.id}` : null,
+    frontier: frontier ? `${frontier.provider}:${frontier.id}` : null,
+  };
+}
+
+/** Picks the optimal same-provider model and effort slot for a background agent by type and brief complexity. */
+export function pickAgentRoute(type, brief = '', { current, candidates = [], enabled = true } = {}) {
+  if (!enabled || !current?.provider || !current?.model) return null;
+  const defs = autoCrewModels({ current, candidates });
+  if (!defs) return null;
+  let slot;
+  let rawSpec;
+  if (type === 'operator' || type === 'organizer') {
+    slot = 'auto_fast';
+    rawSpec = defs.fast || defs.current;
+  } else if (type === 'researcher') {
+    if (isComplexTurn(brief)) {
+      slot = 'auto_heavy';
+      rawSpec = defs.frontier || defs.current;
+    } else {
+      slot = 'auto_fast';
+      rawSpec = defs.fast || defs.current;
+    }
+  } else if (type === 'maker') {
+    slot = 'auto_heavy';
+    rawSpec = defs.frontier || defs.current;
+  } else {
+    return null;
+  }
+  const parsed = parseSpec(rawSpec);
+  if (!parsed) return null;
+  return {
+    provider: parsed.provider,
+    model: parsed.model,
+    spec: parsed.spec,
+    slot,
+    tier: slot === 'auto_fast' ? 'fast' : 'frontier',
+    kind: type,
+  };
+}

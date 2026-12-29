@@ -1,6 +1,6 @@
 // Hybrid models: which kind of job a request is, and which model it should run on (route.mjs). Run: npm test
 import assert from 'node:assert/strict';
-import { findModelByName, findModelMention, hybridOn, isChitchat, isComplexTurn, isSimpleTurn, jobKinds, kindOfTool, modelTier, parseSpec, pickAutoRoute, pickHeavy } from '../route.mjs';
+import { autoCrewModels, findModelByName, findModelMention, hybridOn, isChitchat, isComplexTurn, isSimpleTurn, jobKinds, kindOfTool, modelTier, parseSpec, pickAgentRoute, pickAutoRoute, pickHeavy } from '../route.mjs';
 
 const no = () => false; // the agent check: not under test here
 const kinds = (t) => jobKinds(t, { agentCheck: no });
@@ -189,6 +189,46 @@ assert.equal(hybridOn(undefined), false);
     }),
     null,
     'returns null when no sibling tier exists',
+  );
+
+  // autoCrewModels & pickAgentRoute: zero-config role-based agent routing.
+  assert.deepEqual(
+    autoCrewModels({ current: { provider: 'gemini', model: 'gemini-3.1-pro-preview' }, candidates: cands }),
+    { current: 'gemini:gemini-3.1-pro-preview', fast: 'gemini:gemini-3.8-flash', frontier: 'gemini:gemini-3.1-pro-preview' },
+  );
+  assert.equal(autoCrewModels({ current: null, candidates: cands }), null);
+  assert.equal(
+    pickAgentRoute('operator', 'Add cards in Studio', { current: { provider: 'gemini', model: 'gemini-3.1-pro-preview' }, candidates: cands })?.spec,
+    'gemini:gemini-3.8-flash',
+    'operator routes to fast model',
+  );
+  assert.equal(
+    pickAgentRoute('operator', 'Add cards in Studio', { current: { provider: 'gemini', model: 'gemini-3.1-pro-preview' }, candidates: cands })?.slot,
+    'auto_fast',
+  );
+  assert.equal(
+    pickAgentRoute('organizer', 'Sort my Downloads', { current: { provider: 'anthropic', model: 'claude-opus-5-5' }, candidates: cands })?.spec,
+    'anthropic:claude-haiku-5-5',
+    'organizer routes to fast model',
+  );
+  assert.equal(
+    pickAgentRoute('researcher', 'latest Node 22 release date', { current: { provider: 'anthropic', model: 'claude-opus-5-5' }, candidates: cands })?.spec,
+    'anthropic:claude-haiku-5-5',
+    'simple researcher routes to fast model',
+  );
+  assert.equal(
+    pickAgentRoute('researcher', 'debug and analyze the distributed database architecture across three cloud regions and compare trade-offs with full code benchmarks', { current: { provider: 'anthropic', model: 'claude-haiku-5-5' }, candidates: cands })?.spec,
+    'anthropic:claude-sonnet-5-5',
+    'complex researcher routes to frontier model',
+  );
+  assert.equal(
+    pickAgentRoute('maker', 'Build a small page', { current: { provider: 'gemini', model: 'gemini-3.8-flash' }, candidates: cands })?.spec,
+    'gemini:gemini-3.1-pro-preview',
+    'maker always prefers frontier model',
+  );
+  assert.equal(
+    pickAgentRoute('maker', 'Build a page', { current: { provider: 'gemini', model: 'gemini-3.8-flash' }, candidates: cands, enabled: false }),
+    null,
   );
 }
 

@@ -28,12 +28,17 @@ assert.equal(out[8].content, big, 'an assistant message is never trimmed');
 for (let i = msgs.length - 12; i < msgs.length; i++) assert.equal(out[i].content[0].content, big, `latest result ${i} stays whole`);
 assert.equal(msgs[2].content[0].content, big, 'the original run is not mutated');
 
-// Images count toward the budget (about 6,000 each) and a short text part is left as it is.
+// Images count toward the budget (about 6,000 each): brief/recent images fit 20k untouched,
+// while old images outside the last 4 messages collapse promptly even under budget.
 const img = { role: 'tool', content: [{ id: 'i', content: [{ type: 'image' }, { type: 'text', text: 'ok' }] }] };
+const recentImg = [{ role: 'user', content: 'b' }, img, ...Array.from({ length: 12 }, () => ({ role: 'user', content: 'u' })), img, img];
+assert.equal(trimRun(recentImg, 20_000), recentImg, 'brief and recent images fit 20k untouched');
 const withImg = [{ role: 'user', content: 'b' }, img, img, img, ...Array.from({ length: 12 }, () => ({ role: 'user', content: 'u' }))];
-assert.equal(trimRun(withImg, 20_000), withImg, 'three images and short text fit 20k');
-const t = trimRun(withImg, 10_000);
-assert.equal(t[2].content[0].content, 'ok', 'an old image result collapses to its text');
+const t = trimRun(withImg, 20_000);
+assert.equal(t[1].content[0].content[0].type, 'image', 'the brief image stays whole');
+assert.deepEqual(t[2].content[0].content, [{ type: 'text', text: '[earlier screenshot omitted]' }, { type: 'text', text: 'ok' }], 'an old image result collapses to placeholder plus its text');
+assert.deepEqual(t[3].content[0].content, [{ type: 'text', text: '[earlier screenshot omitted]' }, { type: 'text', text: 'ok' }], 'older image results collapse too');
+assert.equal(withImg[2].content[0].content[0].type, 'image', 'the original image run is not mutated');
 
 console.log('regress-trim: ok');
 process.exit(0);

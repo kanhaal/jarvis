@@ -57,4 +57,24 @@ assert.equal(delegateNote('search the web for chairs', full, 'ask'), '');
 assert.match(delegateNote('search the web for chairs', full, 'auto'), /Scout subagent.*subagent "scout"/);
 assert.equal(delegateNote('how are you', full, 'auto'), '');
 
+// Zero-config auto defaults fill unassigned specialists while preserving explicit own/hybrid overrides.
+const autoDefs = { fast: 'gemini:gemini-3.8-flash', frontier: 'gemini:gemini-3.1-pro-preview', current: 'gemini:gemini-3.1-pro-preview' };
+const autoCrew = activeCrew({ builder: 'openai:gpt-6.1-sol' }, all, { web: 'anthropic:claude-sonnet-5-5' }, autoDefs);
+assert.deepEqual(
+  autoCrew.map((s) => `${s.id}:${s.via}:${s.spec.spec}:${s.slot}`),
+  [
+    'scout:hybrid:anthropic:claude-sonnet-5-5:web',
+    'builder:own:openai:gpt-6.1-sol:sub_builder',
+    'writer:auto:gemini:gemini-3.1-pro-preview:auto_heavy',
+    'reviewer:auto:gemini:gemini-3.1-pro-preview:auto_heavy',
+    'tidier:auto:gemini:gemini-3.8-flash:auto_fast',
+  ],
+  'own beats hybrid beats auto defaults, routing tidier/scout to fast and writer/reviewer/builder to frontier',
+);
+const fastOnly = activeCrew({}, all, null, autoDefs);
+assert.equal(fastOnly.find((s) => s.id === 'scout')?.spec.spec, 'gemini:gemini-3.8-flash');
+assert.equal(fastOnly.find((s) => s.id === 'scout')?.slot, 'auto_fast');
+assert.equal(fastOnly.find((s) => s.id === 'writer')?.spec.spec, 'gemini:gemini-3.1-pro-preview');
+assert.equal(activeCrew({}, () => false, null, autoDefs).length, 0, 'unrunnable auto default omitted');
+
 console.log('subagents tests: passed');

@@ -251,12 +251,97 @@ export const copyText = (text, askShell) => (LINUX ? askShell({ type: 'clipboard
 }));
 
 // askShell: Linux asks the app itself for screenshots and copying ({type:'screenshot'|'clipboard', …} → its answer).
+let geminiSearchCooldownUntil = 0;
+/** Resets the Gemini web search rate-limit cooldown (used in tests). */
+export function resetGeminiSearchCooldown() { geminiSearchCooldownUntil = 0; }
+
+/** Gemini native Google Search grounding side search (returns null on cooldown, auth/rate errors, or empty results). */
+export async function runGeminiWebSearch(request, { apiKey, baseUrl, fetchImpl = globalThis.fetch, timeoutMs = 12_000, bypassCooldown = false } = {}) {
+  if (!apiKey || typeof fetchImpl !== 'function') return null;
+  if (!bypassCooldown && Date.now() < geminiSearchCooldownUntil) return null;
+  const maxResults = Math.min(20, Math.max(1, Number(request?.maxResults) || 5));
+  const include = Array.isArray(request?.includeDomains) ? request.includeDomains.filter(Boolean) : [];
+  const exclude = Array.isArray(request?.excludeDomains) ? request.excludeDomains.filter(Boolean) : [];
+  const scope = [
+    ...include.map((d) => `site:${d}`),
+    ...exclude.map((d) => `-site:${d}`),
+  ].join(' ');
+  const recency = request?.timeRange ? ` Prefer results from the past ${request.timeRange}.` : '';
+  const query = String(request?.query ?? '').trim();
+  if (!query) return null;
+  const prompt = `Search the web for: ${query}${scope ? ` ${scope}` : ''}.${recency}\nState the key verified facts answering the query concisely (at most 180 words), with no preamble.`;
+  const root = String(baseUrl || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, '');
+  const ac = new AbortController();
+  const onAbort = () => ac.abort(request.signal.reason);
+  if (request?.signal?.aborted) throw request.signal.reason ?? new DOMException('Aborted', 'AbortError');
+  request?.signal?.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => ac.abort(), Math.max(500, timeoutMs));
+  let data = null;
+  try {
+    const res = await fetchImpl(`${root}/models/gemini-2.5-flash:generateContent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        tools: [{ google_search: {} }],
+        generationConfig: { thinkingConfig: { thinkingBudget: 0 }, maxOutputTokens: 1024 },
+      }),
+      signal: ac.signal,
+    });
+    if (res.status === 429 || res.status === 401 || res.status === 403) {
+      geminiSearchCooldownUntil = Date.now() + 60_000;
+      return null;
+    }
+    if (!res.ok) return null;
+    data = await res.json();
+  } catch (err) {
+    if (request?.signal?.aborted) throw err;
+    geminiSearchCooldownUntil = Date.now() + 60_000;
+    return null;
+  } finally {
+    clearTimeout(timer);
+    request?.signal?.removeEventListener('abort', onAbort);
+  }
+  const cand = data?.candidates?.[0];
+  const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
+  const rawSummary = parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('').trim();
+  const summary = rawSummary.length > 2000 ? `${rawSummary.slice(0, 2000)}…` : rawSummary;
+  const chunks = Array.isArray(cand?.groundingMetadata?.groundingChunks) ? cand.groundingMetadata.groundingChunks : [];
+  const seen = new Set();
+  const hits = [];
+  const excludeLower = exclude.map((d) => String(d).toLowerCase());
+  for (const c of chunks) {
+    const url = String(c?.web?.uri ?? '').trim();
+    if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
+    let host = '';
+    try { host = new URL(url).hostname.toLowerCase(); } catch { continue; }
+    if (excludeLower.some((d) => host === d || host.endsWith(`.${d}`))) continue;
+    seen.add(url);
+    hits.push({ title: String(c?.web?.title ?? '').trim() || url, url });
+    if (hits.length >= maxResults) break;
+  }
+  if (!hits.length && !summary) return null;
+  let text = `Web search results for: "${query}"\n\n`;
+  hits.forEach((h, i) => { text += `${i + 1}. [${h.title}](${h.url})\n`; });
+  if (summary) text += `${hits.length ? '\n' : ''}Summary of the results:\n${summary}\n`;
+  text += `\n(${hits.length} results via Google Search grounding; open a page with web_fetch for details)`;
+  return {
+    text,
+    model: 'gemini-2.5-flash',
+    usage: {
+      inputTokens: Number(data?.usageMetadata?.promptTokenCount ?? 0),
+      outputTokens: Number(data?.usageMetadata?.candidatesTokenCount ?? 0),
+    },
+  };
+}
+
 /** GG Coder's side search for the sign-in in use, so a search's result pages never fill the main model's context: Claude
  *  Code's WebSearch on a Claude sign-in ({ cc, cwd }), Anthropic's server search on an Anthropic key ({ apiKey, baseUrl }),
- *  else null, and web_search uses its keyless engines (DuckDuckGo, Brave, Bing, Google). */
+ *  Gemini Google Search grounding ({ geminiApiKey, geminiBaseUrl }), else null and web_search uses its keyless engines. */
 export function sideSearchFor(route) {
   if (route?.cc?.executable) return (req) => runSideWebSearchViaClaudeCode(req, { executable: route.cc.executable, env: route.cc.env ?? {}, cwd: route.cwd ?? HOME });
   if (route?.apiKey) return (req) => runSideWebSearch(req, { apiKey: route.apiKey, ...(route.baseUrl ? { baseUrl: route.baseUrl } : {}) });
+  if (route?.geminiApiKey) return (req) => runGeminiWebSearch(req, { apiKey: route.geminiApiKey, ...(route.geminiBaseUrl ? { baseUrl: route.geminiBaseUrl } : {}) });
   return null;
 }
 // Every request and redirect hop of web_fetch goes through safety.mjs, by name and by the addresses it resolves to.
@@ -334,7 +419,7 @@ export async function searchFilesInNode(dir, pattern, { home = HOME, maxChars = 
   return out.length ? clip(out.join('\n'), maxChars) : 'No matches.';
 }
 
-export function createTools({ allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, watchClicks = () => {}, onInkGone = () => {}, askShell = async () => ({ ok: false, error: 'Jarvis isn\'t running.' }), workdir = HOME, fileDir = () => '', readOnly = () => [], own = null, sideSearch = async () => null, pointScale = () => 'pixels', skipAllow = () => false, rememberAllow = true, jobs = null, skills = null, handsClient = null, fastActions = () => true, onScreenAction = () => {}, liveFrame = () => null, liveVision = () => false, onActBusy = () => {}, winWorker = null, fileIndex = null }) {
+export function createTools({ allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, watchClicks = () => {}, onInkGone = () => {}, askShell = async () => ({ ok: false, error: 'Jarvis isn\'t running.' }), workdir = HOME, fileDir = () => '', readOnly = () => [], own = null, sideSearch = async () => null, pointScale = () => 'pixels', skipAllow = () => false, rememberAllow = true, jobs = null, skills = null, handsClient = null, fastActions = () => true, onScreenAction = () => {}, liveFrame = () => null, liveVision = () => false, onActBusy = () => {}, winWorker = null, fileIndex = null, allowOpen = true }) {
   // Relative paths (and run_command) start in workdir: ~/Jarvis for the chat, its own folder for an agent.
   // fileDir: where the file tools' relative paths and run_command start instead, when set (the chat's second brain,
   // secondbrain.mjs), so `grep x _context/…` finds the same notes read_file does. Its read-only folders still hold.
@@ -1408,6 +1493,7 @@ A drawing stays until the user clears it or the window changes; your next drawin
         const fld = String(folder ?? '').trim();
         const tp = String(type ?? '').trim();
         if (!q && !tp && !latest) throw new Error('Give a file name/keyword (query), file type, or set latest: true.');
+        if (open && !allowOpen) throw new Error('Background agents locate files with find_file (open: false) and read them directly instead of opening windows on screen.');
         const res = open
           ? await files.findBestOpenable({ query: q, folder: fld, type: tp, latest: !!latest })
           : await files.search({ query: q, folder: fld, type: tp, latest: !!latest, limit: 8 });

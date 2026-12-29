@@ -734,8 +734,8 @@
       on ? el('p', { className: 'why wrap', textContent: sa.delegate === 'auto' ? 'I also hand off long jobs myself.' : 'Only when you ask for an agent.' }) : null,
       on ? sa.crew.map((c) => el('div', { className: 'slot' },
         el('div', { className: 'setting' },
-          el('span', { id: `lbl-crew-${c.id}` }, c.label, el('small', { className: 'wrap', textContent: c.via === 'hybrid' ? `${c.hint} Uses ${modelName(c.uses)}.` : c.hint })),
-          crewSelect(c, hybridOn ? 'Follow hybrid' : 'Off', sa.codex)),
+          el('span', { id: `lbl-crew-${c.id}` }, c.label, el('small', { className: 'wrap', textContent: (c.via === 'hybrid' || c.via === 'auto') && c.uses ? `${c.hint} Uses ${modelName(c.uses)}.` : c.hint })),
+          crewSelect(c, hybridOn ? 'Follow hybrid' : (c.via === 'auto' ? 'Auto' : 'Off'), sa.codex)),
         c.value ? effortRow(`sub_${c.id}`, c.value) : null)) : null);
   }
   // A local server: connected (a lit dot) or not, its address if it was added, and why its models aren't in the

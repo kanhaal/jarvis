@@ -24,10 +24,10 @@ if (a[0] === 'capture') { fs.writeFileSync(a[1], 'x'); o = { ok: true, file: a[1
 console.log(JSON.stringify(o));
 `);
 process.env.JARVIS_HANDS = fake;
-const { createTools, guardFetch, sideSearchFor } = await import('../tools.mjs');
+const { createTools, guardFetch, resetGeminiSearchCooldown, runGeminiWebSearch, sideSearchFor } = await import('../tools.mjs');
 const { guardTools, LOOP_MESSAGE } = await import('../loopguard.mjs');
 const { checkFetch, checkRead, checkWrite, checkOpen, checkLink, inReadOnly, READ_ONLY_REASON, BLOCK } = await import('../safety.mjs');
-const { createAgents, toolsFor, OPERATOR_TOOLS } = await import('../agents.mjs');
+const { createAgents, toolsFor, OPERATOR_TOOLS, SCREEN_TOOLS } = await import('../agents.mjs');
 
 // A temp second brain: notes plus a read-only _raw folder.
 const brain = path.join(dir, 'brain');
@@ -117,6 +117,54 @@ const textOf = (r) => (typeof r === 'string' ? r : (r?.content ?? []).filter((c)
   assert.equal(sideSearchFor({}), null);
   assert.equal(typeof sideSearchFor({ apiKey: 'k' }), 'function');
   assert.equal(typeof sideSearchFor({ cc: { executable: '/x/claude' } }), 'function');
+  assert.equal(typeof sideSearchFor({ geminiApiKey: 'gk' }), 'function');
+
+  // Native Gemini Google Search grounding formatting, domain exclusion, and 429 cooldown.
+  resetGeminiSearchCooldown();
+  let gemCalls = 0;
+  let gemStatus = 200;
+  const gemFetch = async (url, init) => {
+    gemCalls++;
+    assert.match(String(url), /gemini-2\.5-flash:generateContent$/);
+    assert.equal(init.headers['x-goog-api-key'], 'gk-test');
+    const body = JSON.parse(init.body);
+    assert.deepEqual(body.tools, [{ google_search: {} }]);
+    if (gemStatus !== 200) return { ok: false, status: gemStatus, json: async () => ({}) };
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        candidates: [{
+          content: { parts: [{ text: 'Node 22 is the current LTS release.' }] },
+          groundingMetadata: {
+            groundingChunks: [
+              { web: { uri: 'https://nodejs.org/en/about', title: 'Node.js' } },
+              { web: { uri: 'https://nodejs.org/en/about', title: 'Node.js duplicate' } },
+              { web: { uri: 'https://blocked.example/post', title: 'Blocked' } },
+            ],
+          },
+        }],
+        usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 8 },
+      }),
+    };
+  };
+  const gs = await runGeminiWebSearch(
+    { query: 'Node 22 LTS', maxResults: 5, includeDomains: [], excludeDomains: ['blocked.example'] },
+    { apiKey: 'gk-test', fetchImpl: gemFetch },
+  );
+  assert.ok(gs, 'Gemini grounding returned a result');
+  assert.equal(gs.model, 'gemini-2.5-flash');
+  assert.deepEqual(gs.usage, { inputTokens: 12, outputTokens: 8 });
+  assert.match(gs.text, /1\. \[Node\.js\]\(https:\/\/nodejs\.org\/en\/about\)/);
+  assert.ok(!/blocked\.example/.test(gs.text), 'excludeDomains filtered out');
+  assert.ok(!/duplicate/.test(gs.text), 'duplicate URLs deduplicated');
+  assert.match(gs.text, /Summary of the results:\nNode 22 is the current LTS release\./);
+  gemStatus = 429;
+  assert.equal(await runGeminiWebSearch({ query: 'rate limit' }, { apiKey: 'gk-test', fetchImpl: gemFetch }), null);
+  const callsAfter429 = gemCalls;
+  assert.equal(await runGeminiWebSearch({ query: 'cooldown' }, { apiKey: 'gk-test', fetchImpl: gemFetch }), null);
+  assert.equal(gemCalls, callsAfter429, 'cooldown skips network call after 429');
+  resetGeminiSearchCooldown();
 }
 
 // ---------- CP-5 / CP-6 / CP-7: the screen and app control through the fake hands helper ----------
@@ -217,7 +265,7 @@ else {
   await assert.rejects(send.execute({ type: 'operator', title: 'Other', brief: 'Click things.' }), /An operator is already working on the screen/, 'CP-8 a second operator is refused');
   assert.equal(children.length, 2, 'CP-8 the refused operator forked nothing');
   assert.deepEqual(toolsFor('operator', raw).map((t) => t.name).sort(), [...OPERATOR_TOOLS].filter((n) => raw.some((t) => t.name === n)).sort(), 'CP-8 operator tools');
-  assert.ok(!toolsFor('researcher', raw).some((t) => OPERATOR_TOOLS.includes(t.name) && t.name !== 'open'), 'CP-8 a researcher gets no screen tools');
+  assert.ok(!toolsFor('researcher', raw).some((t) => SCREEN_TOOLS.includes(t.name)), 'CP-8 a researcher gets no screen tools');
 
   // CP-8 with actions off, send_agent is refused with the Allow message.
   allow = false;
