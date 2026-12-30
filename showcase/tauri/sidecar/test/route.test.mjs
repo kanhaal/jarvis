@@ -230,6 +230,12 @@ assert.equal(hybridOn(undefined), false);
     pickAgentRoute('maker', 'Build a page', { current: { provider: 'gemini', model: 'gemini-3.8-flash' }, candidates: cands, enabled: false }),
     null,
   );
+  assert.equal(modelTier('gpt-6-luna', 'GPT-6 Luna'), 'fast', 'gpt-6-luna is classified as fast tier');
+  assert.equal(isSimpleTurn('search the web for 2026 benchmarks'), false, 'web research stays on frontier');
+  assert.equal(isSimpleTurn('click publish and fill the form on my screen'), false, 'interactive UI stays on frontier');
+  assert.equal(isSimpleTurn('Explain why Rust outperforms JS on CPU tasks'), false, 'expanded COMPLEX_PROMPT_RE stays on frontier');
+  assert.equal(isSimpleTurn('कृपया मेरे प्रोजेक्ट में इस बग का विश्लेषण करें और चरण दर चरण समाधान बताएं और कोड भी जांचें'), false, 'long non-English prompt stays on frontier');
+  assert.equal(isSimpleTurn('open Spotify'), true, 'simple app launch stays fast');
 }
 
 console.log('route tests: passed');

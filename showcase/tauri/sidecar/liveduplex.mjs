@@ -30,18 +30,26 @@ const COMPACT_TOOL_DESCS = {
   switch_tab: "Switch directly to a browser or app tab by visible title, number (1..N), ordinal ('first', 'second'), or 'last'. Omit tab (or pass 'list') to list all open tabs with numbers and active marker. target defaults to 'front' (auto-falls back to open browser).",
   read_window: "List visible controls (id, role, label, value), screen text, and offscreen text in a window. Needed before act_in_app steps that use numeric ids; not needed for click_text or switch_tab.",
   edit_file: "Edit an existing text file by replacing old_text with new_text, or pass edits: [{old_text, new_text, replace_all?}] to apply multiple atomic replacements in one write.",
-  read_file: "Read a text file. Pass optional offset (1-based start line) and limit (line count) to read large files in slices with line numbers.",
+  read_file: "Read a text file. Supports offset/limit slices, tail: true for large logs, PDF (pages like '1-5'), DOCX, XLSX (sheet), PPTX, RTF, ZIP (omit entry to list or pass entry to read), or local image (PNG/JPEG/GIF/WebP).",
   list_files: "List files in a directory. Pass recursive: true and optional max_depth (1..6) to inspect a project tree (skips .git, node_modules, target, dist, build).",
-  file_ops: "Manage files cross-platform: mkdir, move, copy, delete (recursive for non-empty dirs), or stat (type, size, mtime).",
-  clipboard: "Read ('read') or write ('write' with text) the system clipboard.",
+  search_files: "Search file contents under a folder for a regex pattern. Optional glob, context_lines (0..5), files_only, case_sensitive.",
+  git_info: "Safe read-only git inspection: action 'status', 'diff', 'log', 'show', 'blame', 'branches', or 'stash_list' (optional dir, ref, file, staged, limit).",
+  file_ops: "Cross-platform file ops: mkdir, move, copy, delete, trash (Recycle Bin/Trash), stat, hash (SHA-256), or unzip (safe extract with dest).",
+  clipboard: "System clipboard: 'read' or 'history' (RAM-only, works without Allow actions), 'write' (text), or 'paste' (text or history index).",
   run_command: "Run a shell command with optional cwd (project directory) and timeout_sec (5..300) and return its output.",
-  draw: "Draw rings, arrows, boxes, highlights, or text marks on screen to point out buttons, text, or areas. Pass target text, element bounds, or normalized coords.",
-  google_workspace: "Access Gmail, Calendar, Drive, Docs, Sheets, and Tasks via the user's Apps Script Web App bridge. Use action 'configure' to set up once, or 'gmail_list_unread', 'gmail_search', 'calendar_get_events', 'drive_list_files', 'sheets_read', 'tasks_list', etc.",
+  draw: "Draw marks/cards on screen: beats: [{say?, marks: [{kind: 'ring'|'frame'|'arrow'|'label'|'flow'|'table'|'bars'|'graph'|'map'|'timeline'|'math'|'geometry'|'model'|'photo'|'quiz'|'molecule'|'cards', ...}]}], optional keep/edit. For labels on a photo, call see_photo first.",
+  deep_think: "Consult the strongest frontier reasoning model for hard coding, debugging, math, architecture, or multi-step planning (question, optional context, files).",
+  send_agent: "Start a background agent: type ('maker'|'researcher'|'organizer'|'operator'), title, brief, optional subagent, inputs, deliver_to, continue, returns ('files'|'answer'), model.",
+  remember_commitment: "Save a commitment or reminder: text, optional due (natural time or ISO), kind ('commitment'|'reminder'), repeat rule (e.g. 'daily 9am', 'every weekday').",
+  add_connection: "Connect an MCP server (name, url or command/args, optional env_keys/header_keys/import_from). Never ask for API keys in chat.",
+  google_workspace: "Gmail, Calendar, Drive, Docs, Sheets, and Tasks via Apps Script bridge: configure/disconnect/test, gmail_list_unread/search/read_thread/summarize/detect_urgent/draft_reply/mark_read/archive/send, calendar_get_events/create_event/update_event/delete_event, drive_list_files/search/read_doc/create_doc/rename_file/move_file/delete_file, sheets_read/write/append, tasks_list/create/complete.",
   open: "Open a URL, search URL, app, file, or folder directly and bring it to front. Prefer this over typing URLs into a browser address bar.",
   find_file: "Find files in Downloads, Desktop, Documents, Pictures, Videos, or OneDrive by name, type, or latest. Pass open: true to launch the file immediately.",
   focus_window: "Bring an open app/window to the front, or maximize, minimize, restore, snap_left, or snap_right it. Launches the app if not open when action is 'focus'.",
-  system_control: "Control volume, mute, brightness, battery status, power/lock, close_app, start_app, or quit_jarvis directly.",
-  media_control: "Control media playback (play_pause, next, previous, stop) or browser navigation shortcuts (browser_new_tab, browser_reload, browser_next_tab, browser_prev_tab, etc.).",
+  system_control: "Control volume, mute, brightness, battery, system_info, disk_info, network_info, top_processes, wifi_*, bluetooth_*, lock, sleep, restart, shutdown, start_app, close_app, quit_app, or quit_jarvis.",
+  media_control: "Media playback (play_pause, next, previous, stop, play_music with service/query), YouTube (youtube_play/search/mute/fullscreen/captions/seek_forward/seek_backward), and browser shortcuts (browser_new_tab, browser_close_tab, browser_refresh, browser_back, browser_forward, browser_next_tab, browser_prev_tab, browser_reopen_tab, browser_zoom_in/out, browser_fullscreen, browser_private_window).",
+  run_workflow: "Run a named workspace workflow (coding, research, video, or custom) with optional vars: [{key, value}] substitutions.",
+  manage_workflow: "List, save (steps: url/app/folder/focus_window/wait/system/media), delete, or capture_current open windows as a workflow.",
 };
 
 /** Compact tool description for Live modes without stripping step syntax or critical arguments. */
@@ -50,10 +58,10 @@ export function compactDesc(name, desc) {
     return COMPACT_TOOL_DESCS[name];
   }
   const s = String(desc ?? '');
-  if (s.length <= 600) return s;
-  const cut = s.slice(0, 600);
+  if (s.length <= 900) return s;
+  const cut = s.slice(0, 900);
   const lastEnd = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '), cut.lastIndexOf('\n'));
-  return lastEnd >= 200 ? cut.slice(0, lastEnd + 1).trimEnd() : `${cut.slice(0, 597).trimEnd()}…`;
+  return lastEnd >= 250 ? cut.slice(0, lastEnd + 1).trimEnd() : `${cut.slice(0, 897).trimEnd()}…`;
 }
 
 const duplexToolCache = new WeakMap();

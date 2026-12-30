@@ -1,14 +1,18 @@
 // The agent's tools: screen capture, reading and working other apps (the "hands" helper), files, commands,
 // web pages and memory. Every file, command, URL and open goes through safety.mjs first.
 import { execFile, spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createReadStream, existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import readline from 'node:readline';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
 import { z } from 'zod';
+import { redactKeys } from './diagnostics.mjs';
+import { IMAGE_EXTS, extractDocx, extractPdfPages, extractPptx, extractRtf, extractXlsx, extractZipSafe, listZipEntries, readLocalImage, readZipEntry } from './docparse.mjs';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
-import { ASK, BLOCK, SAFE, checkClipboardAction, checkDrawAction, checkFetch, checkFileOp, checkOpen, checkRead, checkWrite, classifyCommand, isRiskyClick, isYes, riskyKind } from './safety.mjs';
+import { ASK, BLOCK, SAFE, checkArchivePath, checkClipboardAction, checkDrawAction, checkFetch, checkFileOp, checkGitInfo, checkOpen, checkRead, checkSearchGlob, checkWrite, classifyCommand, isRiskyClick, isYes, riskyKind } from './safety.mjs';
 import { CARDS, DrawArgs, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, faviconFor, pickTextMatch, quizNote, resolveTargets, wholeLines } from './draw.mjs';
 import { plain } from './intro.mjs';
 import { linuxSession, seesPointer } from './platform.mjs';
@@ -22,7 +26,7 @@ import { launchWinExeDirect, resolveAppProcessNames } from './system.mjs';
 
 /** Tools slow enough to want a spoken beat first ("One sec."). In a Live call they also don't block it: she says the
  *  beat and stays free (livebrain.mjs). */
-export const SLOW_TOOLS = new Set(['web_search', 'web_fetch', 'see_photo', 'take_screenshot', 'read_window', 'act_in_app', 'run_command', 'search_files', 'list_windows', 'system_control', 'get_weather', 'media_control', 'run_workflow', 'google_workspace', 'send_whatsapp', 'trigger_webhook', 'index_documents', 'search_documents', 'camera_snapshot']);
+export const SLOW_TOOLS = new Set(['web_search', 'web_fetch', 'see_photo', 'take_screenshot', 'read_window', 'act_in_app', 'run_command', 'search_files', 'list_windows', 'system_control', 'get_weather', 'media_control', 'run_workflow', 'google_workspace', 'send_whatsapp', 'trigger_webhook', 'index_documents', 'search_documents', 'camera_snapshot', 'add_connection', 'use_connection', 'install_skill', 'telegram_bot', 'deep_think', 'git_info']);
 
 const HOME = os.homedir();
 export const expand = (p) => path.resolve(String(p).replace(/^~(?=$|\/|\\)/, HOME));
@@ -366,15 +370,38 @@ export function oneYesNoAtATime(ask) {
 
 const SEARCH_SKIP_DIRS = new Set(['.git', 'node_modules', 'target', 'dist', '.next', 'build']);
 const SEARCH_MAX_BYTES = 2 * 1024 * 1024;
+function globToRegex(glob) {
+  const g = String(glob ?? '').trim().replace(/\\/g, '/');
+  if (!g) return null;
+  let re = '';
+  for (let i = 0; i < g.length; i++) {
+    const ch = g[i];
+    if (ch === '*') {
+      if (g[i + 1] === '*') { re += '.*'; i++; if (g[i + 1] === '/') i++; }
+      else re += '[^/]*';
+    } else if (ch === '?') {
+      re += '[^/]';
+    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
+      re += `\\${ch}`;
+    } else {
+      re += ch;
+    }
+  }
+  return new RegExp(g.includes('/') ? `^${re}$` : `(?:^|/)${re}$`, 'i');
+}
+
 /** Pure-Node recursive regex/substring search fallback (skips build dirs, huge/binary files, and blocked paths). */
-export async function searchFilesInNode(dir, pattern, { home = HOME, maxChars = 12_000 } = {}) {
+export async function searchFilesInNode(dir, pattern, { home = HOME, maxChars = 12_000, glob = '', contextLines = 0, filesOnly = false, caseSensitive = false } = {}) {
+  const flags = caseSensitive ? '' : 'i';
   let re;
   try {
-    re = new RegExp(pattern, 'i');
+    re = new RegExp(pattern, flags);
   } catch {
     const lit = String(pattern ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    re = new RegExp(lit, 'i');
+    re = new RegExp(lit, flags);
   }
+  const globRe = glob ? globToRegex(glob) : null;
+  const ctxN = Math.max(0, Math.min(5, Math.floor(Number(contextLines) || 0)));
   const root = path.resolve(dir);
   const out = [];
   let total = 0;
@@ -391,6 +418,8 @@ export async function searchFilesInNode(dir, pattern, { home = HOME, maxChars = 
         continue;
       }
       if (!ent.isFile()) continue;
+      const rel = path.relative(root, full).split(path.sep).join('/');
+      if (globRe && !globRe.test(rel)) continue;
       if (checkRead(full, home).level === BLOCK) continue;
       let st;
       try { st = await fs.stat(full); } catch { continue; }
@@ -401,17 +430,30 @@ export async function searchFilesInNode(dir, pattern, { home = HOME, maxChars = 
       if (head.includes(0)) continue;
       const text = buf.toString('utf8');
       const lines = text.split(/\r?\n/);
-      const rel = path.relative(root, full).split(path.sep).join('/');
       let hits = 0;
+      const emitted = new Set();
       for (let i = 0; i < lines.length; i++) {
         if (!re.test(lines[i])) continue;
-        const snippet = lines[i].length > 200 ? `${lines[i].slice(0, 200)}…` : lines[i];
-        const entry = `${rel}:${i + 1}:${snippet}`;
-        out.push(entry);
-        total += entry.length + 1;
+        if (filesOnly) {
+          out.push(rel);
+          total += rel.length + 1;
+          if (total > maxChars) capped = true;
+          break;
+        }
+        const from = Math.max(0, i - ctxN);
+        const to = Math.min(lines.length - 1, i + ctxN);
+        for (let j = from; j <= to; j++) {
+          if (emitted.has(j)) continue;
+          emitted.add(j);
+          const snippet = lines[j].length > 200 ? `${lines[j].slice(0, 200)}…` : lines[j];
+          const sep = j === i ? ':' : '-';
+          const entry = `${rel}${sep}${j + 1}${sep}${snippet}`;
+          out.push(entry);
+          total += entry.length + 1;
+          if (total > maxChars) { capped = true; break; }
+        }
         hits++;
-        if (total > maxChars) { capped = true; break; }
-        if (hits >= 5) break;
+        if (capped || hits >= 5) break;
       }
     }
   };
@@ -453,6 +495,18 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   // Risky clicks the user allowed this request, as "app|kind": one Allow covers that kind in that app until the next request.
   // rememberAllow false (the operator agent: its whole job, up to 30 minutes, is one request) asks for each plan.
   let allowedClicks = { turn: -1, keys: new Set() };
+  // RAM-only clipboard history ring buffer (never persisted to disk, skips secrets/keys/cards).
+  const clipHistory = [];
+  const CLIP_HISTORY_MAX = 10;
+  const recordClip = (text) => {
+    const s = String(text ?? '');
+    if (!s || s.length > 4000) return;
+    if (redactKeys(s) !== s || /\b(?:\d[ -]?){12,19}\b/.test(s)) return;
+    const prevIdx = clipHistory.indexOf(s);
+    if (prevIdx >= 0) clipHistory.splice(prevIdx, 1);
+    clipHistory.unshift(s);
+    if (clipHistory.length > CLIP_HISTORY_MAX) clipHistory.length = CLIP_HISTORY_MAX;
+  };
   // Stops a plan before any of it ran, for something one fresh look fixes (no screenshot, or one that's out of date or
   // of a window that moved; a read_window list from before): ranNothing tells the loop guard it wasn't a try
   // (loopguard.mjs, a few per request). Not a screenshot that never lines up with its window, nor a stale id: a new
@@ -470,6 +524,10 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     if (lastShot.win != null) {
       const now = await hands('locate', `window:${lastShot.win}`).catch(() => null);
       if (!sameBounds(now?.window?.bounds, lastShot.bounds)) throw beforeRunning('That window moved or closed since the screenshot. Take a new screenshot first.');
+    }
+    const [w, h] = lastShot.size ?? [];
+    if (w && h && (x < -2 || y < -2 || x > w + 2 || y > h + 2)) {
+      throw beforeRunning(`${Math.round(x)}, ${Math.round(y)} is outside the screenshot (${lastShot.scale === 'norm1000' ? 'its 0–1000 grid' : `${w}×${h} px`}).`);
     }
     return toScreen(lastShot, x, y);
   }
@@ -656,12 +714,12 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     const t = String(target || 'screen').trim();
     if (t === 'screen') {
       const cached = liveFrame(500);
-      if (cached?.data) {
+      if (cached?.data && Array.isArray(cached.pixels) && cached.pixels.length === 2 && Math.max(cached.pixels[0], cached.pixels[1]) >= 1280) {
         const scale = pointScale();
-        if (Array.isArray(cached.pixels) && cached.pixels.length === 2 && Array.isArray(cached.bounds) && cached.bounds.length === 4) {
+        if (Array.isArray(cached.bounds) && cached.bounds.length === 4) {
           lastShot = shotFits(cached.bounds, ...cached.pixels) ? { ...shotMap(cached.bounds, ...cached.pixels, scale), bounds: cached.bounds, win: null, turn } : { unmapped: true, turn };
         }
-        const dims = lastShot?.unmapped ? '' : cached.pixels ? shotUnits(...cached.pixels, scale) : '';
+        const dims = lastShot?.unmapped ? '' : shotUnits(...cached.pixels, scale);
         return { content: [{ type: 'text', text: `Screenshot of the whole screen${dims}.` }, { type: 'image', mediaType: cached.mime || 'image/jpeg', data: cached.data }] };
       }
     }
@@ -804,7 +862,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     ink.watch.unref?.();
   }
   // Steps that change what a window shows: the agent doing one is the screen changing under a drawing.
-  const CHANGING = new Set(['click', 'click_text', 'press_button', 'key', 'key_hold', 'click_at', 'mouse_move', 'mouse_hold', 'choose', 'switch_tab', 'drag']);
+  const CHANGING = new Set(['click', 'click_text', 'press_button', 'key', 'key_hold', 'click_at', 'mouse_move', 'mouse_hold', 'choose', 'switch_tab', 'drag', 'fill', 'type', 'scroll', 'hover', 'set']);
   const agentChangesScreen = () => { if (windowBound() && !ink.active) screenChanged('agent'); };
   const toClipboard = async (text) => {
     if (process.platform === 'win32') {
@@ -1301,7 +1359,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
             }
             delete s.label;
           }
-          const pureNav = mapped.every((s) => ['scroll', 'key', 'key_hold', 'mouse_move', 'mouse_hold', 'switch_tab', 'wait'].includes(s.do));
+          const pureNav = mapped.every((s) => ['key', 'key_hold', 'mouse_move', 'mouse_hold', 'switch_tab', 'wait'].includes(s.do));
           const canSkipRead = !!see_after || (fastActions() && (pureNav || (liveVision() && mapped.every((s) => ['click_at', 'scroll', 'key', 'key_hold', 'mouse_move', 'mouse_hold', 'type', 'switch_tab', 'wait'].includes(s.do)))));
           const plan = { steps: mapped, ...(fastActions() ? { fast: true } : {}), ...(canSkipRead ? { skip_read: true } : {}), ...(rememberAllow ? { keep_front: true } : {}), ...(t === 'front' ? {} : t.startsWith('window:') ? { window: +t.slice(7) } : { app: t }) };
           const act = () => runAct(plan, ctx);
@@ -1434,18 +1492,116 @@ A drawing stays until the user clears it or the window changes; your next drawin
       },
     },
     {
-      name: 'read_file', description: 'Read a text file. Pass optional offset (1-based start line) and limit (line count) to read large files in slices with line numbers. Paths may start with ~. Files with passwords or keys (.ssh, .env, auth.json, keychains) are off limits.',
+      name: 'read_file', description: 'Read a text file. Pass optional offset (1-based start line) and limit (line count) to read large files in slices with line numbers, or tail: true to read the end of a large log. Also reads PDF (optional pages like "1-5"), DOCX, XLSX (optional sheet), PPTX, RTF, ZIP (omit entry to list or pass entry to read), and local images (PNG/JPEG/GIF/WebP). Paths may start with ~. Files with passwords or keys (.ssh, .env, auth.json, keychains) are off limits.',
       parameters: z.object({
         path: z.string(),
         offset: z.number().int().min(1).optional(),
         limit: z.number().int().min(1).max(2000).optional(),
+        pages: z.string().max(40).optional(),
+        sheet: z.string().max(80).optional(),
+        entry: z.string().max(260).optional(),
+        tail: z.boolean().optional(),
       }),
-      execute: async ({ path: p, offset, limit }) => {
+      execute: async ({ path: p, offset, limit, pages, sheet, entry, tail }) => {
         const filePath = allowed(checkRead(at(p), HOME));
-        const MAX_READ = 4 * 1024 * 1024;
-        let raw;
+        const ext = path.extname(filePath).toLowerCase();
         const st = await fs.stat(filePath);
-        if (st.size > MAX_READ && offset == null) {
+        if (!st.isFile()) throw new Error(`Not a file: ${filePath}`);
+
+        const sliceTextLines = (rawText, note = '') => {
+          if (offset == null && limit == null) return clip(rawText, 60_000);
+          const lines = rawText.split(/\r?\n/);
+          const total = lines.length;
+          const start = Math.max(1, offset ?? 1);
+          const count = Math.min(2000, Math.max(1, limit ?? 400));
+          if (start > total) return `[Lines ${start}–${start} of ${total}: past end of file]`;
+          const end = Math.min(total, start + count - 1);
+          const body = lines.slice(start - 1, end).map((l, i) => `${start + i}: ${l}`).join('\n');
+          return clip(`[Lines ${start}–${end} of ${total}${note}]\n${body}`, 60_000);
+        };
+
+        if (IMAGE_EXTS.has(ext)) {
+          const img = await readLocalImage(filePath);
+          return {
+            content: [
+              { type: 'text', text: `Image ${path.basename(filePath)} (${img.width}×${img.height}, ${img.bytes} bytes).` },
+              { type: 'image', mediaType: img.mediaType, data: img.data },
+            ],
+          };
+        }
+        if (ext === '.pdf') {
+          if (st.size > 30 * 1024 * 1024) throw new Error(`PDF too large to read inline (${st.size} bytes; max 30 MB).`);
+          const buf = await fs.readFile(filePath);
+          const res = await extractPdfPages(buf, { pages });
+          return sliceTextLines(res.text || '(No extractable text in selected PDF pages.)');
+        }
+        if (ext === '.docx' || ext === '.pptx' || ext === '.rtf') {
+          if (st.size > 20 * 1024 * 1024) throw new Error(`Document too large to read inline (${st.size} bytes; max 20 MB).`);
+          const buf = await fs.readFile(filePath);
+          const rawDoc = ext === '.docx' ? extractDocx(buf) : ext === '.pptx' ? extractPptx(buf) : extractRtf(buf.toString('latin1'));
+          return sliceTextLines(rawDoc || '(Document contains no extractable text.)');
+        }
+        if (ext === '.xlsx') {
+          if (st.size > 20 * 1024 * 1024) throw new Error(`Spreadsheet too large to read inline (${st.size} bytes; max 20 MB).`);
+          const buf = await fs.readFile(filePath);
+          return clip(extractXlsx(buf, { sheet, offset: offset ?? 1, limit: limit ?? 200 }), 60_000);
+        }
+        if (ext === '.zip') {
+          if (st.size > 50 * 1024 * 1024) throw new Error(`ZIP archive too large to inspect inline (${st.size} bytes; max 50 MB).`);
+          const buf = await fs.readFile(filePath);
+          if (!entry) {
+            const listing = listZipEntries(buf);
+            const lines = listing.entries.map((e) => `- ${e.name}${e.isDir ? '' : ` (${e.uncompressedSize} bytes)`}${e.safe ? '' : ` [BLOCKED: ${e.reason}]`}`);
+            return clip(`Archive ${path.basename(filePath)} (${listing.total} entries${listing.truncated ? ', showing first 500' : ''}):\n${lines.join('\n')}`, 60_000);
+          }
+          const eCheck = checkArchivePath(entry);
+          if (eCheck.level === BLOCK) throw new Error(`Blocked for safety: ${eCheck.reason}`);
+          allowed(checkRead(path.join(path.dirname(filePath), entry), HOME));
+          const data = readZipEntry(buf, entry);
+          if (data.subarray(0, Math.min(4096, data.length)).includes(0)) {
+            return `Archive entry "${entry}" is binary (${data.length} bytes). Use file_ops unzip to extract it.`;
+          }
+          return sliceTextLines(data.toString('utf8'));
+        }
+
+        const MAX_READ = 4 * 1024 * 1024;
+        if (tail && st.size > MAX_READ) {
+          const fh = await fs.open(filePath, 'r');
+          try {
+            const buf = Buffer.alloc(MAX_READ);
+            const { bytesRead } = await fh.read(buf, 0, MAX_READ, st.size - MAX_READ);
+            const chunk = buf.subarray(0, bytesRead).toString('utf8');
+            const lines = chunk.split(/\r?\n/);
+            if (lines.length > 1) lines.shift(); // drop partial leading line after seek
+            const count = Math.min(2000, Math.max(1, limit ?? 200));
+            const picked = lines.slice(-count);
+            return clip(`[Tail: last ${picked.length} line(s) of ${st.size} bytes]\n${picked.join('\n')}`, 60_000);
+          } finally {
+            await fh.close();
+          }
+        }
+        if (offset != null && st.size > MAX_READ) {
+          const start = Math.max(1, offset);
+          const count = Math.min(2000, Math.max(1, limit ?? 400));
+          const endTarget = start + count - 1;
+          const picked = [];
+          let lineNo = 0;
+          const rl = readline.createInterface({ input: createReadStream(filePath, { encoding: 'utf8' }), crlfDelay: Infinity });
+          try {
+            for await (const line of rl) {
+              lineNo++;
+              if (lineNo >= start && lineNo <= endTarget) picked.push(`${lineNo}: ${line}`);
+              if (lineNo >= endTarget) break;
+            }
+          } finally {
+            rl.close();
+          }
+          if (!picked.length) return `[Lines ${start}–${start} of ${lineNo}: past end of file]`;
+          const end = start + picked.length - 1;
+          return clip(`[Lines ${start}–${end}${lineNo >= endTarget ? '+' : ` of ${lineNo}`} (streamed)]\n${picked.join('\n')}`, 60_000);
+        }
+        let raw;
+        if (st.size > MAX_READ) {
           const fh = await fs.open(filePath, 'r');
           try {
             const buf = Buffer.alloc(MAX_READ);
@@ -1457,15 +1613,14 @@ A drawing stays until the user clears it or the window changes; your next drawin
         } else {
           raw = await fs.readFile(filePath, 'utf8');
         }
+        if (tail) {
+          const lines = raw.split(/\r?\n/);
+          const count = Math.min(2000, Math.max(1, limit ?? 200));
+          const picked = lines.slice(-count);
+          return clip(`[Tail: last ${picked.length} of ${lines.length} line(s)]\n${picked.join('\n')}`, 60_000);
+        }
         if (offset == null && limit == null) return clip(raw, 60_000);
-        const lines = raw.split(/\r?\n/);
-        const total = lines.length;
-        const start = Math.max(1, offset ?? 1);
-        const count = Math.min(2000, Math.max(1, limit ?? 400));
-        if (start > total) return `[Lines ${start}–${start} of ${total}: past end of file]`;
-        const end = Math.min(total, start + count - 1);
-        const body = lines.slice(start - 1, end).map((l, i) => `${start + i}: ${l}`).join('\n');
-        return clip(`[Lines ${start}–${end} of ${total}${st.size > MAX_READ && offset == null ? ' (preview of first 4 MB)' : ''}]\n${body}`, 60_000);
+        return sliceTextLines(raw, st.size > MAX_READ && offset == null ? ' (preview of first 4 MB)' : '');
       },
     },
     {
@@ -1511,17 +1666,37 @@ A drawing stays until the user clears it or the window changes; your next drawin
       },
     },
     {
-      name: 'search_files', description: `Search file contents under a specific folder for a text pattern (regex). Not your whole home folder: that trips macOS privacy prompts. To find files by name anywhere, use find_file.`,
-      parameters: z.object({ pattern: z.string(), dir: z.string() }),
-      execute: async ({ pattern, dir }, ctx) => {
+      name: 'search_files', description: `Search file contents under a specific folder for a text pattern (regex). Optional glob (e.g. "*.mjs"), context_lines (0..5), files_only, case_sensitive. Not your whole home folder: that trips macOS privacy prompts. To find files by name anywhere, use find_file.`,
+      parameters: z.object({
+        pattern: z.string(),
+        dir: z.string(),
+        glob: z.string().max(120).optional(),
+        context_lines: z.number().int().min(0).max(5).optional(),
+        files_only: z.boolean().optional(),
+        case_sensitive: z.boolean().optional(),
+      }),
+      execute: async ({ pattern, dir, glob, context_lines = 0, files_only = false, case_sensitive }, ctx) => {
         const d = allowed(checkRead(at(dir), HOME, { recursive: true }));
+        if (glob) {
+          const gv = checkSearchGlob(glob);
+          if (gv.level === BLOCK) throw new Error(`Blocked for safety: ${gv.reason}`);
+        }
         const sigOpt = ctx?.signal ? { signal: ctx.signal } : {};
+        const ctxN = Math.max(0, Math.min(5, Math.floor(Number(context_lines) || 0)));
+        const ci = case_sensitive === false;
+        const rgArgs = ['-H', '--max-columns', '200'];
+        if (files_only) rgArgs.push('-l');
+        else rgArgs.push('-n', '--max-count', '5');
+        if (ctxN > 0 && !files_only) rgArgs.push('-C', String(ctxN));
+        if (ci) rgArgs.push('-i');
+        if (glob) rgArgs.push('-g', glob);
         // -e and -- keep a pattern like "--pre=cmd" from being read as an option (rg --pre runs programs).
-        let r = await run('rg', ['-H', '-n', '--max-count', '5', '--max-columns', '200', '-e', pattern, '--', d], sigOpt);
+        rgArgs.push('-e', pattern, '--', d);
+        let r = await run('rg', rgArgs, sigOpt);
         if (r.err?.code === 'ENOENT') {
-          if (handsClient?.callJson && pattern && !/[\\^$.*+?()[\]{}|]/.test(pattern)) {
+          if (!glob && !files_only && !ctxN && handsClient?.callJson && pattern && !/[\\^$.*+?()[\]{}|]/.test(pattern)) {
             const g = await handsClient
-              .callJson(['grep-files', JSON.stringify({ dir: d, pattern, maxChars: 12_000, maxPerFile: 5, caseInsensitive: true })], { timeout: 10_000, ...sigOpt })
+              .callJson(['grep-files', JSON.stringify({ dir: d, pattern, maxChars: 12_000, maxPerFile: 5, caseInsensitive: ci || case_sensitive == null })], { timeout: 10_000, ...sigOpt })
               .catch(() => null);
             if (g?.ok && Array.isArray(g.hits)) {
               const lines = [];
@@ -1533,10 +1708,80 @@ A drawing stays until the user clears it or the window changes; your next drawin
               return lines.length ? clip(lines.join('\n'), 12_000) : 'No matches.';
             }
           }
-          r = await run('grep', ['-rnIH', '-m', '5', '-E', '-e', pattern, '--', d], sigOpt);
+          const grepArgs = files_only ? ['-rlI'] : ['-rnIH', '-m', '5'];
+          if (ctxN > 0 && !files_only) grepArgs.push('-C', String(ctxN));
+          if (ci) grepArgs.push('-i');
+          if (glob) grepArgs.push(`--include=${glob}`);
+          grepArgs.push('-E', '-e', pattern, '--', d);
+          r = await run('grep', grepArgs, sigOpt);
         }
-        if (r.err?.code === 'ENOENT') return searchFilesInNode(d, pattern, { home: HOME, maxChars: 12_000 });
+        if (r.err?.code === 'ENOENT') {
+          return searchFilesInNode(d, pattern, {
+            home: HOME,
+            maxChars: 12_000,
+            glob: glob || '',
+            contextLines: ctxN,
+            filesOnly: !!files_only,
+            caseSensitive: case_sensitive === true,
+          });
+        }
+        if (files_only) {
+          const kept = String(r.stdout ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).filter((rawPath) => {
+            const absPath = path.isAbsolute(rawPath) || /^[a-zA-Z]:[\\/]/i.test(rawPath) ? rawPath : path.resolve(d, rawPath);
+            return checkRead(absPath, HOME).level !== BLOCK;
+          });
+          return kept.length ? clip(kept.join('\n'), 12_000) : 'No matches.';
+        }
+        if (ctxN > 0) {
+          const kept = [];
+          for (const line of String(r.stdout ?? '').split(/\r?\n/)) {
+            if (!line || line === '--') { if (line === '--') kept.push(line); continue; }
+            const m = /^((?:[a-zA-Z]:[\\/])?.+?)[:-](\d+)[:-]/.exec(line);
+            if (!m) continue;
+            const rawPath = m[1];
+            const absPath = path.isAbsolute(rawPath) || /^[a-zA-Z]:[\\/]/i.test(rawPath) ? rawPath : path.resolve(d, rawPath);
+            if (checkRead(absPath, HOME).level === BLOCK) continue;
+            kept.push(line);
+          }
+          return kept.length ? clip(kept.join('\n'), 12_000) : 'No matches.';
+        }
         return clip(filterSearchOutput(r.stdout, d, HOME), 12_000);
+      },
+    },
+    {
+      name: 'git_info',
+      description: 'Safe read-only git inspection without triggering Allow prompts (disables fsmonitor, external diff, textconv, and pager). Actions: status, diff, log, show, blame, branches, stash_list.',
+      parameters: z.object({
+        action: z.enum(['status', 'diff', 'log', 'show', 'blame', 'branches', 'stash_list']),
+        dir: z.string().optional(),
+        ref: z.string().max(120).optional(),
+        file: z.string().max(260).optional(),
+        staged: z.boolean().optional(),
+        limit: z.number().int().min(1).max(50).optional(),
+      }),
+      execute: async ({ action, dir, ref, file, staged = false, limit = 15 }, ctx) => {
+        const targetDir = dir ? at(dir) : (fileDir() || workdir);
+        const v = checkGitInfo({ action, dir: targetDir, ref, file, limit }, HOME);
+        if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
+        const sigOpt = ctx?.signal ? { signal: ctx.signal } : {};
+        const n = Math.max(1, Math.min(50, Math.floor(Number(limit) || 15)));
+        const safeArgs = ['-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'diff.textconv=', '-c', 'core.pager=cat', '--no-optional-locks'];
+        let subArgs;
+        if (action === 'status') subArgs = ['status', '-sb'];
+        else if (action === 'branches') subArgs = ['branch', '-a', '-v'];
+        else if (action === 'stash_list') subArgs = ['stash', 'list'];
+        else if (action === 'log') subArgs = ['log', '--no-color', '-n', String(n), '--oneline', '--decorate', ...(ref ? [ref] : []), ...(file ? ['--', file] : [])];
+        else if (action === 'diff') subArgs = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', ...(staged ? ['--staged'] : []), ...(ref ? [ref] : []), ...(file ? ['--', file] : [])];
+        else if (action === 'show') subArgs = ['show', '--no-color', '--no-ext-diff', '--no-textconv', '--stat', '-p', ...(ref ? [ref] : ['HEAD']), ...(file ? ['--', file] : [])];
+        else {
+          if (!file) throw new Error('git_info blame requires a file path.');
+          subArgs = ['blame', '--', file];
+        }
+        const r = await run('git', [...safeArgs, ...subArgs], { cwd: v.dir, timeout: 15_000, env: { ...process.env, ...GIT_SAFE }, ...sigOpt });
+        const out = String(r.stdout || '').trim();
+        const err = String(r.stderr || '').trim();
+        if (r.err && !out) throw new Error(err || r.err.message || 'git command failed.');
+        return clip(out || (action === 'diff' ? '(No differences.)' : '(Empty output.)'), 24_000);
       },
     },
     {
@@ -1640,16 +1885,16 @@ A drawing stays until the user clears it or the window changes; your next drawin
     },
     {
       name: 'file_ops',
-      description: 'Cross-platform file operations: mkdir, move, copy, delete, or stat (type, size, mtime). For copy/move, pass dest; pass recursive: true when copying or deleting non-empty directories.',
+      description: 'Cross-platform file operations: mkdir, move, copy, delete, trash (move to OS Recycle Bin/Trash), stat (type, size, mtime), hash (SHA-256), or unzip (safe extract with dest). For copy/move/unzip, pass dest; pass recursive: true when copying, deleting, or trashing non-empty directories.',
       parameters: z.object({
-        action: z.enum(['mkdir', 'move', 'copy', 'delete', 'stat']),
+        action: z.enum(['mkdir', 'move', 'copy', 'delete', 'trash', 'stat', 'hash', 'unzip']),
         path: z.string(),
         dest: z.string().optional(),
         recursive: z.boolean().optional(),
       }),
       executionMode: 'sequential',
       execute: async ({ action, path: rawPath, dest = '', recursive = false }, ctx) => {
-        if (action !== 'stat' && !allowActions()) throw new Error(actionsOff);
+        if (action !== 'stat' && action !== 'hash' && !allowActions()) throw new Error(actionsOff);
         const p = at(rawPath);
         const d = dest ? at(dest) : '';
         const destExists = d ? await fs.stat(expand(d)).then(() => true, () => false) : false;
@@ -1662,6 +1907,27 @@ A drawing stays until the user clears it or the window changes; your next drawin
           const st = await fs.stat(v.path);
           const kind = st.isDirectory() ? 'directory' : st.isFile() ? 'file' : 'other';
           return `${v.path}: ${kind}, ${st.size} bytes, modified ${st.mtime.toISOString()}`;
+        }
+        if (action === 'hash') {
+          const st = await fs.stat(v.path);
+          if (!st.isFile()) throw new Error(`${v.path} is not a regular file.`);
+          const h = createHash('sha256');
+          await new Promise((resolve, reject) => {
+            const rs = createReadStream(v.path);
+            rs.on('data', (chunk) => h.update(chunk));
+            rs.on('error', reject);
+            rs.on('end', resolve);
+          });
+          return `${v.path}: sha256=${h.digest('hex')} (${st.size} bytes)`;
+        }
+        if (action === 'unzip') {
+          const st = await fs.stat(v.src);
+          if (!st.isFile()) throw new Error(`${v.src} is not a file.`);
+          if (st.size > 50 * 1024 * 1024) throw new Error(`ZIP archive too large to extract (${st.size} bytes; max 50 MB).`);
+          const buf = await fs.readFile(v.src);
+          const res = await extractZipSafe(buf, v.dest, { home: HOME });
+          const skipNote = res.skipped.length ? ` Skipped ${res.skipped.length} unsafe/blocked item(s): ${res.skipped.slice(0, 5).map((s) => `${s.name} (${s.reason})`).join(', ')}.` : '';
+          return `Extracted ${res.extracted.length} file(s) (${res.totalBytes} bytes) to ${v.dest}.${skipNote}`;
         }
         if (action === 'mkdir') {
           await fs.mkdir(v.path, { recursive: true });
@@ -1685,7 +1951,35 @@ A drawing stays until the user clears it or the window changes; your next drawin
         }
         const st = await fs.stat(v.path);
         if (st.isDirectory() && !recursive) {
-          throw new Error(`${v.path} is a directory. Pass recursive: true to delete it.`);
+          throw new Error(`${v.path} is a directory. Pass recursive: true to ${action} it.`);
+        }
+        if (action === 'trash') {
+          if (process.platform === 'win32') {
+            const ps = st.isDirectory()
+              ? "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($env:JARVIS_TRASH, 'OnlyErrorDialogs', 'SendToRecycleBin')"
+              : "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:JARVIS_TRASH, 'OnlyErrorDialogs', 'SendToRecycleBin')";
+            const r = await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { env: { ...process.env, JARVIS_TRASH: v.path } });
+            if (r.err) throw new Error(r.stderr.trim() || `Couldn't move ${v.path} to Recycle Bin.`);
+            return `Moved ${v.path} to the Recycle Bin.`;
+          }
+          if (process.platform === 'darwin') {
+            const r = await run('osascript', ['-e', 'on run argv', '-e', 'tell application "Finder" to delete (POSIX file (item 1 of argv) as alias)', '-e', 'end run', v.path]);
+            if (r.err) throw new Error(r.stderr.trim() || `Couldn't move ${v.path} to Trash.`);
+            return `Moved ${v.path} to Trash.`;
+          }
+          const g = await run('gio', ['trash', '--', v.path]);
+          if (!g.err) return `Moved ${v.path} to Trash.`;
+          const trashDir = path.join(HOME, '.local', 'share', 'Trash', 'files');
+          await fs.mkdir(trashDir, { recursive: true });
+          const destName = `${path.basename(v.path)}-${Date.now()}`;
+          const trashDest = path.join(trashDir, destName);
+          try { await fs.rename(v.path, trashDest); }
+          catch (e) {
+            if (e?.code !== 'EXDEV') throw e;
+            await fs.cp(v.path, trashDest, { recursive: true, force: true });
+            await fs.rm(v.path, { recursive: true });
+          }
+          return `Moved ${v.path} to Trash (${trashDest}).`;
         }
         await fs.rm(v.path, { recursive: !!recursive });
         return `Deleted ${v.path}.`;
@@ -1693,22 +1987,50 @@ A drawing stays until the user clears it or the window changes; your next drawin
     },
     {
       name: 'clipboard',
-      description: 'Read ("read") or write ("write" with text) the system clipboard. Useful for pasting long messages, code snippets, or copying text between apps.',
+      description: 'System clipboard: "read" or "history" (RAM-only ring buffer of up to 10 recent non-secret entries; works even when Allow actions is off), "write" (with text), or "paste" (writes text or history index and sends Ctrl+V / Cmd+V).',
       parameters: z.object({
-        action: z.enum(['read', 'write']),
+        action: z.enum(['read', 'write', 'history', 'paste']),
         text: z.string().optional(),
+        index: z.number().int().min(1).max(10).optional(),
       }),
       executionMode: 'sequential',
-      execute: async ({ action, text = '' }) => {
-        if (!allowActions()) throw new Error(actionsOff);
+      execute: async ({ action, text = '', index }, ctx) => {
+        if (action !== 'read' && action !== 'history' && !allowActions()) throw new Error(actionsOff);
         allowed(checkClipboardAction({ action }));
         if (action === 'read') {
           const val = await readClipboard();
+          if (val) recordClip(val);
           return val ? clip(val, 30_000) : '(clipboard is empty)';
+        }
+        if (action === 'history') {
+          if (!clipHistory.length) return '(clipboard history is empty)';
+          return clipHistory.map((item, i) => {
+            const oneLine = item.replace(/\s+/g, ' ').trim();
+            return `${i + 1}. ${oneLine.length > 160 ? `${oneLine.slice(0, 157)}…` : oneLine} (${item.length} chars)`;
+          }).join('\n');
+        }
+        if (action === 'paste') {
+          const s = index != null ? clipHistory[index - 1] : String(text ?? '');
+          if (index != null && s == null) throw new Error(`No clipboard history entry at index ${index} (have ${clipHistory.length}).`);
+          const ok = await toClipboard(s);
+          if (!ok) throw new Error("Couldn't write to the clipboard.");
+          recordClip(s);
+          const combo = process.platform === 'darwin' ? 'cmd+v' : 'ctrl+v';
+          const sigOpt = ctx?.signal ? { signal: ctx.signal } : {};
+          if (handsClient?.callJson && process.platform === 'win32') {
+            const f = await handsClient.callJson(['key-fast', combo], { timeout: 3000, priority: 'high', ...sigOpt }).catch(() => null);
+            if (f?.ok) return `Pasted ${s.length} characters.`;
+          }
+          if (HANDS) {
+            await hands('act', JSON.stringify({ fast: true, skip_read: true, steps: [{ do: 'key', key: combo }] }), sigOpt);
+            return `Pasted ${s.length} characters.`;
+          }
+          return `Copied ${s.length} characters to the clipboard (paste shortcut requires the Jarvis app helper).`;
         }
         const s = String(text ?? '');
         const ok = await toClipboard(s);
         if (!ok) throw new Error("Couldn't write to the clipboard.");
+        recordClip(s);
         return `Copied ${s.length} characters to the clipboard.`;
       },
     },
@@ -2050,8 +2372,14 @@ A drawing stays until the user clears it or the window changes; your next drawin
   // What's in front, for the live state. Quick and never fails: '' if the helper is missing, slow or denied.
   async function whereNow() {
     if (!HANDS) return '';
-    const r = await callHands(['front'], { timeout: 900, priority: 'low' });
-    try { return frontLine(JSON.parse(r.stdout.trim().split('\n').pop() || '{}'), userName); } catch { return ''; }
+    const r = await callHands(['front'], { timeout: 1200, priority: 'low' }).catch(() => null);
+    let line = '';
+    try { line = frontLine(JSON.parse(r?.stdout?.trim().split('\n').pop() || '{}'), userName); } catch { line = ''; }
+    if (!line && process.platform === 'win32') {
+      const f = await frontLite().catch(() => null);
+      if (f) line = frontLine(f, userName);
+    }
+    return line;
   }
   // The window in front as data ({ app, title, url }), for focus mode; null if the helper is missing or slow.
   async function frontNow() {

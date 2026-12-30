@@ -115,6 +115,9 @@ const hasFormat = (node) => {
   const fakeCtrl = {
     battery: async () => ({ text: 'Battery is at 80%.' }),
     systemInfo: async () => ({ text: 'Info ok.' }),
+    diskInfo: async () => ({ text: 'Disk ok.' }),
+    networkInfo: async () => ({ text: 'Network ok.' }),
+    topProcesses: async () => ({ text: 'Processes ok.' }),
     volume: async () => ({ text: 'Volume ok.' }),
     brightness: async () => ({ text: 'Brightness ok.' }),
     wifi: async (op) => ({ text: `Wi-Fi ${op}.` }),
@@ -138,6 +141,9 @@ const hasFormat = (node) => {
     onQuit: async () => { quitCalls++; },
   });
   assert.equal(await tool.execute({ action: 'battery' }), 'Battery is at 80%.');
+  assert.equal(await tool.execute({ action: 'disk_info' }), 'Disk ok.');
+  assert.equal(await tool.execute({ action: 'network_info' }), 'Network ok.');
+  assert.equal(await tool.execute({ action: 'top_processes' }), 'Processes ok.');
   assert.equal(await tool.execute({ action: 'start_app', app: 'Spotify' }), 'Started Spotify.');
   await assert.rejects(tool.execute({ action: 'close_app', app: 'explorer' }), /Blocked for safety/);
   await assert.rejects(tool.execute({ action: 'wifi_off' }), /Allow actions is off/);
@@ -164,6 +170,13 @@ const hasFormat = (node) => {
   answer = 'yes';
   assert.equal(await tool.execute({ action: 'restart' }), 'restart ok.');
   assert.equal(asks, 4, 'restart ALWAYS asks even with skipAllow');
+  const realCtrl = createSystemController({
+    platform: 'linux',
+    exec: async (cmd) => (cmd === 'ps' ? { err: null, stdout: '  PID %CPU %MEM COMMAND\n  100 12.5  3.1 /usr/bin/node\n', stderr: '' } : { err: null, stdout: '', stderr: '' }),
+  });
+  assert.match((await realCtrl.diskInfo()).text, /Disk .*GB free of/);
+  assert.equal(typeof (await realCtrl.networkInfo()).text, 'string');
+  assert.match((await realCtrl.topProcesses()).text, /node \(PID 100\)/);
 }
 
 // Direct Windows exe resolution & detached hidden spawn bypass PowerShell.

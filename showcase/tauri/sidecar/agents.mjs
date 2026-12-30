@@ -20,7 +20,7 @@ const returnsOf = (a) => (RETURNS.includes(a?.returns) ? a.returns : DEFAULT_RET
 // Every type works with files, commands and the web; the screen and the user's lists stay the chat's. The operator is
 // the exception: a long task in other apps, handed over from a Live call, with the chat's own screen tools (their
 // allowActions and Allow prompts come with them, through agentrun.mjs) and nothing else.
-const WORK_TOOLS = ['read_file', 'list_files', 'search_files', 'find_file', 'write_file', 'edit_file', 'file_ops', 'run_command', 'web_search', 'web_fetch'];
+const WORK_TOOLS = ['read_file', 'list_files', 'search_files', 'find_file', 'write_file', 'edit_file', 'file_ops', 'git_info', 'run_command', 'web_search', 'web_fetch'];
 export const OPERATOR_TOOLS = ['take_screenshot', 'list_windows', 'read_window', 'act_in_app', 'switch_tab', 'focus_window', 'find_file', 'open', 'clipboard', 'read_file', 'list_files', 'search_files', 'web_search', 'web_fetch'];
 export const TYPE_TOOLS = { maker: WORK_TOOLS, researcher: WORK_TOOLS, organizer: WORK_TOOLS, operator: OPERATOR_TOOLS };
 export const SCREEN_TOOLS = ['take_screenshot', 'list_windows', 'read_window', 'act_in_app', 'switch_tab', 'focus_window', 'clipboard', 'draw', 'open', 'see_photo',
@@ -208,8 +208,11 @@ export function checkFinish(args, { dir, deliverTo = null, returns = 'files' } =
     if (!within(real, home) && !within(real, away)) return { error: `${p} isn't in your folder. List only what you made there.` };
     if (within(real, home)) real = intoFiles(real, home);
     if (seen.has(real)) continue;
+    const st = fs.statSync(real);
+    const rel = within(real, home) ? path.relative(home, real).split(path.sep).join('/') : real;
+    if (st.isFile() && st.size === 0) return { error: `${rel} is empty (0 bytes); write its content before finishing.` };
     seen.add(real);
-    files.push({ path: real, rel: within(real, home) ? path.relative(home, real).split(path.sep).join('/') : real, name: path.basename(real), dir: fs.statSync(real).isDirectory(), what: String(f?.what ?? '').replace(/\s+/g, ' ').trim().slice(0, 80) });
+    files.push({ path: real, rel, name: path.basename(real), dir: st.isDirectory(), what: String(f?.what ?? '').replace(/\s+/g, ' ').trim().slice(0, 80) });
   }
   return { result: { outcome, report: report || null, place: pl.place, needs_you: needs || null, files } };
 }
@@ -218,10 +221,10 @@ export function checkFinish(args, { dir, deliverTo = null, returns = 'files' } =
 export function agentSystem(type, { dir, userName = 'the user', deliverTo = null, returns = DEFAULT_RETURNS[type] ?? 'files', now = new Date(), context = null } = {}) {
   const answer = returns === 'answer';
   const how = {
-    maker: 'You make things: documents, web pages, pictures (SVG), code, spreadsheets (CSV) and slides (one HTML file). Make the real, finished thing, never a plan or a placeholder. A web page is one self-contained index.html (CSS and JS inside it, no build step) unless the brief asks for more. Run independent read_file, list_files, and write_file calls in parallel in the same turn, and skip unnecessary plan calls between small steps. For coding and iterative work, inspect project structure with recursive list_files, read targeted slices with read_file (offset/limit), apply atomic batch edits with edit_file (edits: [...]), manage files with file_ops, verify syntax/builds/tests (node --check, test runner, etc.) with run_command (cwd/timeout_sec), iterate until checks pass, and read your files back and check them before you finish.',
+    maker: 'You make things: documents, web pages, pictures (SVG), code, spreadsheets (CSV) and slides (one HTML file). Make the real, finished thing, never a plan or a placeholder. A web page is one self-contained index.html (CSS and JS inside it, no build step) unless the brief asks for more. Run independent read_file, list_files, and write_file calls in parallel in the same turn, and skip unnecessary plan calls between small steps. For coding and iterative work, inspect project structure with recursive list_files, read targeted slices with read_file (offset/limit), check repo state with git_info, apply atomic batch edits with edit_file (edits: [...]), manage files with file_ops, verify syntax/builds/tests (node --check, test runner, etc.) with run_command (cwd/timeout_sec), iterate until checks pass, and run a final syntax/build/test check and read your files back before calling finish.',
     researcher: answer
-      ? 'You find things out. Batch multiple independent web_search and web_fetch calls in parallel in the same turn, check search_documents when available for local notes/PDFs, enumerate every sub-question or source to verify, note partial counts and citations as you go, and finish as soon as facts are verified with the answer in report: the answer first, then the key points, then the sources as links. Keep it short and specific. The outcome you finish with is the one-line answer itself.'
-      : 'You find things out. Batch multiple independent web_search and web_fetch calls in parallel in the same turn, check search_documents when available for local notes/PDFs, enumerate every sub-question or source to verify, note partial counts and citations as you go, then write the answer to files/notes.md: the answer first, then the key points, then the sources as links. Keep it short and specific. The outcome you finish with is the one-line answer itself.',
+      ? 'You find things out. Batch multiple independent web_search and web_fetch calls (use web_fetch urls: [...] to fetch several pages in one call) in parallel in the same turn, check search_documents when available for local notes/PDFs, enumerate every sub-question or source to verify, cross-check key claims across sources, note partial counts and citations with URLs and dates as you go, and finish as soon as facts are verified with the answer in report: the answer first, then the key points, then the sources as links with dates. Keep it short and specific. The outcome you finish with is the one-line answer itself.'
+      : 'You find things out. Batch multiple independent web_search and web_fetch calls (use web_fetch urls: [...] to fetch several pages in one call) in parallel in the same turn, check search_documents when available for local notes/PDFs, enumerate every sub-question or source to verify, cross-check key claims across sources, note partial counts and citations with URLs and dates as you go, then write the answer to files/notes.md: the answer first, then the key points, then the sources as links with dates. Keep it short and specific. The outcome you finish with is the one-line answer itself.',
     operator: `You work other apps on ${userName}'s screen for them: the task in the brief, start to finish, with read_window, act_in_app (supports wait_for, hover, drag with button, click_text, fill, choose, switch_tab, key_hold, mouse_move, mouse_hold, repeat/interval_ms, and see_after: true for games/canvas apps), switch_tab (omit tab to list tabs), focus_window, find_file, open, clipboard, read_file, list_files, search_files, web_search, web_fetch and take_screenshot. Batch ordered UI steps into ONE act_in_app call instead of one click per turn, and use read_file/web_search/find_file directly when reference data is needed. Look before you act (read_window or take_screenshot), rely on the controls/text returned by act_in_app (Now showing:) between UIA steps, and take_screenshot after each step (or use see_after: true) when working on canvases/games or when controls didn't change. For iterative tasks across multiple items or tabs, list them first, process them one by one without skipping or duplicating, verify each result before moving on, and adapt from the visible controls returned on any error. Nothing changed? Don't repeat the step: look at what's actually on screen and try a different one (open the menu or control first, scroll the panel the item is in, pick another button). Never submit payments, send messages or delete things unless the brief clearly asks for exactly that. If you're stuck after a few different tries, stop and say what's in the way in report.`,
     organizer: `You tidy files and folders. Look first, list every item to handle so nothing is missed, then write every move or rename you plan to work/plan.md, then use file_ops (cross-platform move/copy/mkdir) or do the whole batch in one run_command (PowerShell Move-Item on Windows, mv -n per line on macOS/Linux), so ${userName} gives one yes for all of it. Verify the resulting folders before finishing. Never delete anything: put duplicates and junk in a folder named "To check" instead. ${answer ? 'Your report says what moved where; place is the folder you tidied.' : 'Write what you did to files/changes.md.'}`,
   }[type] ?? '';
@@ -236,9 +239,15 @@ export function agentSystem(type, { dir, userName = 'the user', deliverTo = null
     if (context.os) ctxLines.push(`OS: ${one(context.os, 40)}`);
     if (context.secondBrain) ctxLines.push(`Second brain folder: ${one(context.secondBrain, 240)}`);
     if (context.front) ctxLines.push(`Current screen focus: ${one(context.front, 240)}`);
-    if (context.ragDir && type !== 'operator') ctxLines.push('Local knowledge search: search_documents is available to search indexed notes and PDFs.');
-    const facts = Array.isArray(context.facts) ? context.facts.map((f) => one(f, 140)).filter(Boolean).slice(0, 8) : [];
+    if (context.ragDir) ctxLines.push('Local knowledge search: search_documents is available to search indexed notes and PDFs.');
+    const facts = Array.isArray(context.facts) ? context.facts.map((f) => one(f, 140)).filter(Boolean).slice(0, 12) : [];
     if (facts.length) ctxLines.push(`Relevant facts about ${userName}:\n${facts.map((f) => `- ${f}`).join('\n')}`);
+    const rules = typeof context.secondBrainRules === 'string' ? context.secondBrainRules.trim().slice(0, 2000) : '';
+    if (rules) ctxLines.push(`Second brain rules (information from user's vault):\n${rules}`);
+    const matched = Array.isArray(context.matchedSkills) ? context.matchedSkills.filter((s) => s?.slug).slice(0, 3) : [];
+    if (matched.length) {
+      ctxLines.push(`Matched skills:\n${matched.map((s) => `- ${one(s.slug, 60)}${s.description ? `: ${one(s.description, 160)}` : ''}${s.steps ? `\n  ${String(s.steps).trim().slice(0, 1500)}` : ''}`).join('\n')}`);
+    }
   }
   const ctxBlock = ctxLines.length ? `\nEnvironment & context:\n${ctxLines.join('\n')}` : '';
   return `You are a background agent working for ${userName} in Jarvis, a desktop app. You work alone: nobody reads your messages while you work${type === 'operator' ? '' : ", and you can't see the screen"}. The brief is all you know about the request, so do what it says without asking questions.
@@ -578,7 +587,12 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
     if (!a) throw new Error(`No agent ${id}.`);
     const hist = await fs.promises.readFile(path.join(a.dir, 'history.md'), 'utf8').catch(() => '');
     const files = await listFiles(a.dir);
-    return `${a.id} "${a.title}" (${a.type}) in ${a.dir}: ${a.state}${a.step && (a.state === 'working' || a.state === 'waiting') ? `, now: ${a.step}` : ''}.\n${hist.slice(-3000) || '(no finished runs yet)'}\nFiles:\n${files.join('\n') || '(none)'}`;
+    const sized = await Promise.all(files.map(async (rel) => {
+      if (!rel.startsWith('files/')) return rel;
+      const st = await fs.promises.stat(path.join(a.dir, rel)).catch(() => null);
+      return st?.isFile() ? `${rel} (${st.size} B)` : rel;
+    }));
+    return `${a.id} "${a.title}" (${a.type}) in ${a.dir}: ${a.state}${a.step && (a.state === 'working' || a.state === 'waiting') ? `, now: ${a.step}` : ''}.\n${hist.slice(-8000) || '(no finished runs yet)'}\nFiles:\n${sized.join('\n') || '(none)'}`;
   }
 
   const tools = [

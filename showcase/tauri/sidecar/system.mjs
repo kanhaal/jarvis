@@ -525,6 +525,80 @@ export function createSystemController({
     };
   }
 
+  async function diskInfo() {
+    const target = platform === 'win32' ? `${process.env.SystemDrive || 'C:'}\\` : '/';
+    if (typeof fs.promises?.statfs !== 'function') {
+      throw new Error('Disk info is unavailable on this Node runtime.');
+    }
+    const st = await fs.promises.statfs(target);
+    const total = Number(st.bsize) * Number(st.blocks);
+    const free = Number(st.bsize) * Number(st.bavail);
+    const used = Math.max(0, total - free);
+    const pct = total > 0 ? Math.round((used / total) * 100) : 0;
+    return {
+      mount: target,
+      totalGb: toGb(total),
+      freeGb: toGb(free),
+      usedGb: toGb(used),
+      usedPercent: pct,
+      text: `Disk ${target}: ${toGb(free)} GB free of ${toGb(total)} GB (${pct}% used).`,
+    };
+  }
+
+  async function networkInfo() {
+    const nets = os.networkInterfaces() || {};
+    const active = [];
+    for (const [name, addrs] of Object.entries(nets)) {
+      if (!Array.isArray(addrs)) continue;
+      for (const a of addrs) {
+        if (a.internal) continue;
+        if (a.family === 'IPv4' || a.family === 4 || a.family === 'IPv6' || a.family === 6) {
+          active.push({ name, family: String(a.family).includes('6') ? 'IPv6' : 'IPv4', address: a.address });
+        }
+      }
+    }
+    const i = info();
+    if (!active.length) {
+      return { hostname: i.hostname, interfaces: [], text: `${i.hostname}: no active external network interfaces found.` };
+    }
+    const lines = active.map((x) => `${x.name} (${x.family}): ${x.address}`);
+    return { hostname: i.hostname, interfaces: active, text: `${i.hostname} network:\n${lines.join('\n')}` };
+  }
+
+  async function topProcesses() {
+    if (platform === 'win32') {
+      const r = await exec('powershell', [
+        '-NoProfile', '-NonInteractive', '-Command',
+        'Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 10 Name,Id,CPU,WorkingSet64 | ConvertTo-Json -Compress',
+      ]);
+      if (r.err && !r.stdout.trim()) throw new Error(r.stderr.trim() || 'Could not list running processes.');
+      const parsed = parseJson(r.stdout);
+      const list = (Array.isArray(parsed) ? parsed : parsed ? [parsed] : []).map((p) => ({
+        name: String(p.Name || 'unknown'),
+        pid: Number(p.Id) || 0,
+        memMb: Math.round(Number(p.WorkingSet64 || 0) / (1024 * 1024)),
+        cpu: p.CPU != null && Number.isFinite(Number(p.CPU)) ? Number(p.CPU).toFixed(1) : '0.0',
+      }));
+      if (!list.length) return { processes: [], text: 'No process data returned.' };
+      return {
+        processes: list,
+        text: `Top processes by RAM:\n${list.map((p) => `- ${p.name} (PID ${p.pid}): ${p.memMb} MB RAM, ${p.cpu}s CPU`).join('\n')}`,
+      };
+    }
+    const r = await exec('ps', ['-axo', 'pid,pcpu,pmem,comm']);
+    if (r.err && !r.stdout.trim()) throw new Error(r.stderr.trim() || 'Could not list running processes.');
+    const rows = String(r.stdout ?? '').split(/\r?\n/).slice(1).map((l) => l.trim()).filter(Boolean).map((l) => {
+      const m = /^(\d+)\s+([\d.]+)\s+([\d.]+)\s+(.+)$/.exec(l);
+      if (!m) return null;
+      return { pid: Number(m[1]), cpu: Number(m[2]), memPct: Number(m[3]), name: path.basename(m[4].trim()) };
+    }).filter(Boolean).sort((a, b) => b.memPct - a.memPct || b.cpu - a.cpu).slice(0, 10);
+    if (!rows.length) return { processes: [], text: 'No process data returned.' };
+    return {
+      processes: rows,
+      text: `Top processes by memory:\n${rows.map((p) => `- ${p.name} (PID ${p.pid}): ${p.memPct.toFixed(1)}% RAM, ${p.cpu.toFixed(1)}% CPU`).join('\n')}`,
+    };
+  }
+
   async function battery() {
     if (platform === 'win32') {
       const f = fastHands ? await fastHands(['battery']).catch(() => null) : null;
@@ -910,7 +984,7 @@ export function createSystemController({
     return { found: true, closed: 1, text: `Sent close signal to ${name}.` };
   }
 
-  return { systemInfo, battery, volume, brightness, wifi, bluetooth, power, startApp, closeApp };
+  return { systemInfo, diskInfo, networkInfo, topProcesses, battery, volume, brightness, wifi, bluetooth, power, startApp, closeApp };
 }
 
 /** Ref-counted, non-blocking audio session ducker for Windows so other media dims while Jarvis speaks. */
@@ -1015,10 +1089,10 @@ export function createSystemTools({
 } = {}) {
   return [{
     name: 'system_control',
-    description: 'Start or quit applications, quit Jarvis, check battery or system info, control volume and screen brightness, check or toggle Wi-Fi and Bluetooth, or lock/sleep/restart/shutdown.',
+    description: 'Start or quit applications, quit Jarvis, check battery, system info, disk space, network addresses, or top processes, control volume and screen brightness, check or toggle Wi-Fi and Bluetooth, or lock/sleep/restart/shutdown.',
     parameters: z.object({
       action: z.enum([
-        'battery', 'system_info',
+        'battery', 'system_info', 'disk_info', 'network_info', 'top_processes',
         'volume_get', 'volume_up', 'volume_down', 'volume_set', 'volume_mute', 'volume_unmute', 'volume_toggle_mute',
         'brightness_get', 'brightness_up', 'brightness_down', 'brightness_set',
         'wifi_status', 'wifi_on', 'wifi_off',
@@ -1044,6 +1118,9 @@ export function createSystemTools({
       }
       if (action === 'battery') return (await controller.battery()).text;
       if (action === 'system_info') return (await controller.systemInfo()).text;
+      if (action === 'disk_info') return (await controller.diskInfo()).text;
+      if (action === 'network_info') return (await controller.networkInfo()).text;
+      if (action === 'top_processes') return (await controller.topProcesses()).text;
       if (action.startsWith('volume_')) return (await controller.volume(action.slice('volume_'.length), level)).text;
       if (action.startsWith('brightness_')) return (await controller.brightness(action.slice('brightness_'.length), level)).text;
       if (action.startsWith('wifi_')) return (await controller.wifi(action.slice('wifi_'.length))).text;

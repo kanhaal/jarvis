@@ -619,7 +619,9 @@ async function backfillFactEmbeddings() {
   if (!conn) return;
   factBgRunning = true;
   try {
-    const activeModel = typeof factEmbedder.model === 'string' && factEmbedder.model ? factEmbedder.model : null;
+    const activeModel = (typeof factEmbedder.model === 'string' && factEmbedder.model)
+      ? factEmbedder.model
+      : (typeof factEmbedder.activeModel === 'function' ? await factEmbedder.activeModel().catch(() => null) : null);
     const missing = activeModel
       ? conn.prepare('SELECT id, text FROM facts WHERE sem_vec IS NULL OR sem_model IS NULL OR sem_model != ? LIMIT 40').all(activeModel)
       : conn.prepare('SELECT id, text FROM facts WHERE sem_vec IS NULL LIMIT 40').all();

@@ -87,6 +87,47 @@ try {
   assert.equal(wf.get('design'), null);
   await assert.rejects(manageTool.execute({ action: 'delete', name: 'coding' }), /built-in workflow/);
   await assert.rejects(runTool.execute({ name: 'nope' }), /No workflow found/);
+
+  // Extended workflows: {{var}} substitution, safe re-validation, rich steps, capture_current.
+  const calls = [];
+  const richWf = createWorkflows({
+    dir: tmp,
+    home,
+    openTarget: async (target) => calls.push({ kind: 'open', target }),
+    focusWindow: async (target, action) => { calls.push({ kind: 'focus', target, action }); return { ok: true }; },
+    runSystem: async (s) => calls.push({ kind: 'system', action: s.action, level: s.level }),
+    runMedia: async (s) => calls.push({ kind: 'media', action: s.action }),
+    listWindows: async () => [
+      { app: 'Visual Studio Code', title: 'jarvis' },
+      { app: '1Password', title: 'Vault' },
+      { app: 'Jarvis', title: 'Panel' },
+      { app: 'Brave', title: 'Docs' },
+    ],
+  });
+  const [richRun, richManage] = createWorkflowTools({ workflows: richWf });
+  await richManage.execute({
+    action: 'save',
+    name: 'FocusTopic',
+    steps: [
+      { kind: 'url', target: 'https://example.com/search?q={{topic}}' },
+      { kind: 'focus_window', target: 'Code', win_action: 'snap_left' },
+      { kind: 'wait', seconds: 0.2 },
+      { kind: 'system', action: 'volume_set', level: 30 },
+      { kind: 'media', action: 'play_pause' },
+    ],
+  });
+  await assert.rejects(richRun.execute({ name: 'FocusTopic' }), /needs variable/);
+  const richOut = await richRun.execute({ name: 'FocusTopic', vars: [{ key: 'topic', value: 'rust' }] });
+  assert.match(richOut, /https:\/\/example\.com\/search\?q=rust/);
+  assert.deepEqual(calls, [
+    { kind: 'open', target: 'https://example.com/search?q=rust' },
+    { kind: 'focus', target: 'Code', action: 'snap_left' },
+    { kind: 'system', action: 'volume_set', level: 30 },
+    { kind: 'media', action: 'play_pause' },
+  ]);
+  const capOut = await richManage.execute({ action: 'capture_current', name: 'Now' });
+  assert.match(capOut, /Visual Studio Code, Brave/);
+  assert.doesNotMatch(capOut, /1Password|Jarvis/);
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

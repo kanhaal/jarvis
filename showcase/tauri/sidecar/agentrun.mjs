@@ -18,6 +18,7 @@ import { createTools, run } from './tools.mjs';
 import { createHandsClient } from './handsclient.mjs';
 import { guardTools } from './loopguard.mjs';
 import { createRagIndex, createRagTools } from './rag.mjs';
+import { createEmbedder } from './embeddings.mjs';
 import { agentSystem, checkFinish, steersAfterTurn, toolsFor } from './agents.mjs';
 
 const isWorker = typeof process.send === 'function';
@@ -117,8 +118,29 @@ export function trimRun(msgs, budgetChars) {
   if (out.reduce((n, m) => n + msgSize(m), 0) <= budgetChars) return out;
   const keepTail = out.length - 12;
   const cut = keepTail >= 8 ? Math.floor(keepTail / 8) * 8 : Math.max(2, keepTail);
-  const short = (c) => { const t = typeof c === 'string' ? c : (Array.isArray(c) ? c.map((p) => (p?.type === 'image' ? '[earlier screenshot omitted]' : p?.text ?? '')).join('') : ''); return t.length > 300 ? `${t.slice(0, 300)}\n…(trimmed to save space; read it again if you need it)` : t; };
-  return out.map((m, i) => (m.role === 'tool' && i > 1 && i < cut ? { ...m, content: m.content.map((r) => ({ ...r, content: short(r.content) })) } : m));
+  const callNames = new Map();
+  for (const m of out) {
+    if (m.role === 'assistant' && Array.isArray(m.content)) {
+      for (const p of m.content) if (p?.type === 'tool_call' && p.id) callNames.set(p.id, p.name);
+    }
+  }
+  const textOf = (c) => (typeof c === 'string' ? c : (Array.isArray(c) ? c.map((p) => (p?.type === 'image' ? '[earlier screenshot omitted]' : p?.text ?? '')).join('') : ''));
+  const keepReads = new Set();
+  const readHits = [];
+  for (let i = 2; i < cut; i++) {
+    const m = out[i];
+    if (m.role !== 'tool' || !Array.isArray(m.content)) continue;
+    for (let j = 0; j < m.content.length; j++) {
+      const r = m.content[j];
+      const name = callNames.get(r?.toolCallId);
+      if (name === 'read_file' || name === 'read_window') readHits.push(`${i}:${j}`);
+    }
+  }
+  for (const k of readHits.slice(-2)) keepReads.add(k);
+  const short = (c, max) => { const t = textOf(c); return t.length > max ? `${t.slice(0, max)}\n…(trimmed to save space; read it again if you need it)` : t; };
+  return out.map((m, i) => (m.role === 'tool' && i > 1 && i < cut
+    ? { ...m, content: m.content.map((r, j) => ({ ...r, content: short(r.content, keepReads.has(`${i}:${j}`) ? 1200 : 300) })) }
+    : m));
 }
 
 const firstSentence = (text, max = 88) => {
@@ -211,9 +233,26 @@ async function runAgent({ agent: a, model: md, content }) {
   });
 
   const extraTools = [];
-  if (a.ragDir && a.type !== 'operator') {
+  if (a.ragDir) {
     try {
-      ragIndex = createRagIndex({ dir: a.ragDir, home: os.homedir() });
+      const embedder = createEmbedder({
+        resolveCreds: async () => {
+          try {
+            if (md.provider === 'gemini') {
+              const c = await getCreds();
+              if (c?.apiKey) return { provider: 'gemini', apiKey: c.apiKey };
+            }
+            const gk = await getGeminiKey();
+            if (gk) return { provider: 'gemini', apiKey: gk };
+            if (md.provider === 'openai') {
+              const c = await getCreds();
+              if (c?.apiKey && !c.accountId) return { provider: 'openai', apiKey: c.apiKey, baseUrl: md.baseUrl };
+            }
+          } catch {}
+          return null;
+        },
+      });
+      ragIndex = createRagIndex({ dir: a.ragDir, home: os.homedir(), embedder });
       const ragSearch = createRagTools({
         rag: ragIndex,
         defaultDirs: () => [a.context?.secondBrain].filter(Boolean),

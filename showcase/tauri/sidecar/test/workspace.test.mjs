@@ -175,6 +175,14 @@ assert.match(WORKSPACE_SECRET, /^[a-z0-9-]{1,40}$/);
 
   nextRes = { ok: false, status: 404, url: VALID_URL, text: async () => '<html>Page Not Found</html>' };
   await assert.rejects(client.call('test'), /non-JSON response.*404/i);
+
+  assert.match(client.formatResult('gmail_read_thread', { subject: 'Sync', messageCount: 1, messages: [{ from: 'a@b.com', date: '2026-12-30', body: 'Hello world' }] }), /Sync[\s\S]*Hello world/);
+  assert.match(client.formatResult('gmail_mark_read', { threadId: 't1' }), /Marked Gmail thread t1/);
+  assert.match(client.formatResult('gmail_archive', { threadId: 't1' }), /Archived Gmail thread t1/);
+  assert.match(client.formatResult('drive_search', [{ id: 'd1', name: 'Budget', mimeType: 'text/plain' }]), /Budget.*id: d1/);
+  assert.match(client.formatResult('calendar_update_event', { title: 'Moved', start: 's', end: 'e' }), /Updated calendar event "Moved"/);
+  assert.match(client.formatResult('calendar_delete_event', { id: 'e1' }), /Deleted calendar event "e1"/);
+  assert.match(client.formatResult('tasks_complete', { id: 'k1', title: 'Done task' }), /Completed Google Task "Done task"/);
 }
 
 console.log('workspace tests: passed');

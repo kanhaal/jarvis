@@ -39,6 +39,14 @@ console.log('screenshot coordinate tests: passed');
   // Two SETTINGS buttons: take the one nearest where it was.
   const two = [{ id: 1, role: 'button', label: 'SETTINGS', bounds: [10, 10, 50, 20] }, { id: 2, role: 'button', label: 'SETTINGS', bounds: [1070, 640, 230, 40] }];
   assert.equal(rematch(settings, two, 70)?.id, 2, 'nearest match wins');
+  assert.equal(rematch({ role: 'button', label: '', bounds: [100, 200, 32, 32] }, [
+    { id: 1, role: 'button', label: '', bounds: [102, 201, 30, 34] },
+    { id: 2, role: 'button', label: '', bounds: [300, 200, 32, 32] },
+  ], 9)?.id, 1, 'unique unlabelled icon button matches by role, center, and size');
+  assert.equal(rematch({ role: 'button', label: '', bounds: [100, 200, 32, 32] }, [
+    { id: 1, role: 'button', label: '', bounds: [100, 200, 32, 32] },
+    { id: 2, role: 'button', label: '', bounds: [101, 200, 32, 32] },
+  ], 9), null, 'ambiguous unlabelled controls refuse');
   assert.ok(sameBounds([0, 39, 1800, 1066], [0, 40, 1800, 1066]) && !sameBounds([0, 39, 1800, 1066], [200, 39, 1800, 1066]));
   console.log('stale control id tests: passed');
 }

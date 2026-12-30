@@ -579,21 +579,21 @@ impl Ctx {
             return (true, text.to_string());
         }
         if self.real().is_err() {
-            return (false, value(&e.el));
+            return (false, readable_value(&e.el).unwrap_or_default());
         }
         if let Some(f) = live_rect(&e.el) {
-            click(f.mid_x(), f.mid_y().min(f.y + 12.0));
+            click(f.mid_x(), if f.h <= 120.0 { f.mid_y() } else { f.y + (f.h * 0.25).min(24.0) });
         }
         ms(if self.fast { 25 } else { 80 });
         let here = is_focused(&e.el)
             || focused().is_some_and(|(f, _, _)| same(&f, &e.el) || live_rect(&f).zip(live_rect(&e.el)).is_some_and(|(a, b)| a.intersects(&b)));
         if !here {
-            return (false, value(&e.el));
+            return (false, readable_value(&e.el).unwrap_or_default());
         }
         press_key("ctrl+a");
         type_text_for(text, self.fast, self.w.exe.eq_ignore_ascii_case("notepad"));
         ms(if self.fast { 40 } else { 120 });
-        (true, value(&e.el))
+        (true, readable_value(&e.el).unwrap_or_default())
     }
 
     /// The field a form label names: one whose own label or help text matches, else the field nearest the visible
@@ -2055,8 +2055,27 @@ pub fn run_act(arg: &str) -> Value {
         if !["click_at", "click_text", "key", "wait", "type"].contains(&what) {
             c.clicked_spot = false;
         }
-        // An earlier step may have switched apps (a click, alt+tab); check before every action.
+        let is_raw = ["key", "type", "click_at", "drag", "key_hold", "mouse_move", "mouse_hold"].contains(&what);
         if what != "wait" {
+            if let Some(name) = hands_off(&c.w.exe) {
+                return c.stop_json(format!("Blocked for safety: I never type or click in {name}."));
+            }
+        }
+        // Raw keys and typing land in the front app: take the cursor and keyboard and focus the target window before
+        // checking front_hands_off()/window_at(...), so we verify what will actually receive the input.
+        if is_raw {
+            if !take_real() {
+                let msg = c.busy();
+                return c.stop_json(msg);
+            }
+            if !bring_to_front(&c.w) {
+                let other = front_pid().map_or("another app".to_string(), |p| proc_names(p).0);
+                return c.stop_json(format!("Step {}: {other} is in front instead of {}, so I stopped before typing into the wrong app.", i + 1, c.w.app));
+            }
+            if let Some(name) = front_hands_off() {
+                return c.stop_json(format!("Blocked for safety: {name} came to the front, and I never type or click in it."));
+            }
+        } else if what != "wait" && front_pid() == Some(c.w.pid) {
             if let Some(name) = front_hands_off() {
                 return c.stop_json(format!("Blocked for safety: {name} came to the front, and I never type or click in it."));
             }
@@ -2093,18 +2112,6 @@ pub fn run_act(arg: &str) -> Value {
                 if let Some(name) = window_at(gx, gy).and_then(|u| hands_off(&u.exe)) {
                     return c.stop_json(format!("Blocked for safety: that spot is on {name}, and I never click or move the mouse in it."));
                 }
-            }
-        }
-        // Raw keys and typing land in the front app: take the cursor and keyboard, and if another app is in front
-        // stop instead of typing into it.
-        if ["key", "type", "click_at", "drag", "key_hold", "mouse_move", "mouse_hold"].contains(&what) {
-            if !take_real() {
-                let msg = c.busy();
-                return c.stop_json(msg);
-            }
-            if front_pid() != Some(c.w.pid) && !bring_to_front(&c.w) {
-                let other = front_pid().map_or("another app".to_string(), |p| proc_names(p).0);
-                return c.stop_json(format!("Step {}: {other} is in front instead of {}, so I stopped before typing into the wrong app.", i + 1, c.w.app));
             }
         }
         if let Err(e) = c.step(s, what, &mut sig_before, &early, need_refresh) {

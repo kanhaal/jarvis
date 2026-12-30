@@ -55,7 +55,23 @@ export function rematch(expected, fresh, id) {
   if (!expected) return null;
   const now = fresh[id - 1];
   if (now && same(expected, now)) return now;
-  if (!(expected.label ?? '').trim()) return null; // nothing to recognise it by
+  if (!(expected.label ?? '').trim()) {
+    const eb = expected.bounds;
+    if (!Array.isArray(eb) || eb.length !== 4 || eb[2] < 8 || eb[3] < 8) return null;
+    const ecx = eb[0] + eb[2] / 2;
+    const ecy = eb[1] + eb[3] / 2;
+    const hits = fresh.filter((c) => {
+      if (!same(expected, c)) return false;
+      const b = c.bounds;
+      if (!Array.isArray(b) || b.length !== 4 || b[2] < 8 || b[3] < 8) return false;
+      const cx = b[0] + b[2] / 2;
+      const cy = b[1] + b[3] / 2;
+      const wr = b[2] / eb[2];
+      const hr = b[3] / eb[3];
+      return Math.hypot(cx - ecx, cy - ecy) <= 8 && wr >= 0.75 && wr <= 1.25 && hr >= 0.75 && hr <= 1.25;
+    });
+    return hits.length === 1 ? hits[0] : null;
+  }
   const [ex, ey] = expected.bounds ?? [0, 0];
   const hits = fresh.filter((c) => same(expected, c));
   hits.sort((a, b) => Math.hypot(a.bounds[0] - ex, a.bounds[1] - ey) - Math.hypot(b.bounds[0] - ex, b.bounds[1] - ey));

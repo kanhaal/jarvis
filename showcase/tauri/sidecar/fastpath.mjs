@@ -512,7 +512,7 @@ const OPEN_DEDUPE_TTL_MS = 15_000;
 const OPEN_KINDS = new Set(['open', 'focus', 'open_folder', 'open_file']);
 const MEDIA_SHORTCUT_ACTIONS = {
   browser_new_tab: ['ctrl+t', 'cmd+t'],
-  browser_reload: ['ctrl+r', 'cmd+r'],
+  browser_refresh: ['ctrl+r', 'cmd+r'],
   browser_back: ['alt+left', 'cmd+['],
   browser_forward: ['alt+right', 'cmd+]'],
   browser_next_tab: ['ctrl+tab'],

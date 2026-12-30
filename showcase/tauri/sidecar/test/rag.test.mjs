@@ -176,9 +176,63 @@ try {
     failQuery = true;
     const fallbackHits = await semRag.searchAsync('pasta dough');
     assert.equal(fallbackHits[0]?.relPath, 'pasta.md', 'falls back to FTS5 BM25 when embedder throws');
+
+    // ensureFresh skips repeated scan within minIntervalMs and indexes newly added DOCX once interval passes.
+    assert.equal(await gEmb.activeModel(), null, 'activeModel respects cooldown');
+    const zlib = await import('node:zlib');
+    const makeDocx = (text) => {
+      const nameBuf = Buffer.from('word/document.xml', 'utf8');
+      const raw = Buffer.from(`<w:document><w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body></w:document>`, 'utf8');
+      const comp = zlib.deflateRawSync(raw);
+      const lfh = Buffer.alloc(30);
+      lfh.writeUInt32LE(0x04034b50, 0); lfh.writeUInt16LE(20, 4); lfh.writeUInt16LE(8, 8);
+      lfh.writeUInt32LE(comp.length, 18); lfh.writeUInt32LE(raw.length, 22); lfh.writeUInt16LE(nameBuf.length, 26);
+      const cdh = Buffer.alloc(46);
+      cdh.writeUInt32LE(0x02014b50, 0); cdh.writeUInt16LE(20, 4); cdh.writeUInt16LE(20, 6); cdh.writeUInt16LE(8, 10);
+      cdh.writeUInt32LE(comp.length, 20); cdh.writeUInt32LE(raw.length, 24); cdh.writeUInt16LE(nameBuf.length, 28);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(1, 8); eocd.writeUInt16LE(1, 10);
+      eocd.writeUInt32LE(cdh.length + nameBuf.length, 12); eocd.writeUInt32LE(lfh.length + nameBuf.length + comp.length, 16);
+      return Buffer.concat([lfh, nameBuf, comp, cdh, nameBuf, eocd]);
+    };
+    fs.writeFileSync(path.join(semDocs, 'brief.docx'), makeDocx('Telemetry calibration protocol for orbital relays.'));
+    assert.equal(await semRag.ensureFresh([semDocs], { minIntervalMs: 0 }).then((r) => r?.indexed), 1, 'ensureFresh indexes new DOCX');
+    assert.equal(await semRag.ensureFresh([semDocs], { minIntervalMs: 60_000 }), null, 'ensureFresh skips within interval');
+    assert.equal(semRag.search('orbital relays')[0]?.relPath, 'brief.docx', 'DOCX content is searchable via RAG');
+
+    // local_vec fallback when FTS5 returns 0 exact matches (small typo/variant).
+    const fuzzyHits = semRag.search('calibratd telemetr');
+    assert.ok(fuzzyHits.some((h) => h.relPath === 'brief.docx'), 'local_vec fallback recalls DOCX on typo query when FTS5 misses');
+
+    // backfillEmbeddings re-embeds chunks when activeModel changes.
+    let modelVer = 'mock-5';
+    const v2Emb = {
+      get model() { return modelVer; },
+      activeModel: async () => modelVer,
+      embedDocuments: async (texts) => ({ model: modelVer, vectors: texts.map(() => l2Normalize([0, 0, 1, 0])) }),
+      embedQuery: async () => null,
+    };
+    const v2Rag = createRagIndex({ dir: semData, home, embedder: v2Emb });
+    try {
+      const bf = await v2Rag.backfillEmbeddings({ batchSize: 10 });
+      assert.equal(bf.updated, 3, 'backfillEmbeddings updates all chunks to new model');
+      assert.equal(bf.remaining, 0);
+    } finally {
+      v2Rag.close();
+    }
   } finally {
     semRag.close();
   }
+
+  // Embedder exposes model getter and activeModel() before cooldown.
+  const cleanEmb = createEmbedder({
+    dim: 4,
+    resolveCreds: async () => ({ provider: 'openai', apiKey: 'k' }),
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ data: [{ embedding: [1, 0, 0, 0] }] }) }),
+  });
+  assert.equal(cleanEmb.model, null);
+  assert.match(await cleanEmb.activeModel(), /text-embedding-3-small/);
+  assert.equal(cleanEmb.model, await cleanEmb.activeModel());
 } finally {
   rag?.close?.();
   fs.rmSync(tmp, { recursive: true, force: true });

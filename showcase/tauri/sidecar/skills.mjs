@@ -144,6 +144,31 @@ export async function deleteSkill(name) {
 /** One line per skill, for the live state's memory section. */
 export const skillIndex = (list = listSkills()) => list.map((s) => `- ${s.slug}: ${s.description}`).join('\n');
 
+const SKILL_STOP = new Set(['the', 'and', 'for', 'that', 'this', 'with', 'from', 'when', 'you', 'your', 'can', 'use', 'how', 'are', 'was', 'have', 'has', 'want', 'into', 'out', 'all', 'any', 'but', 'not', 'they', 'their', 'ask', 'asks', 'about']);
+/** Lightweight lexical matcher returning up to `limit` skills likely relevant to `query`. */
+export function matchSkills(query, list = listSkills(), { limit = 3 } = {}) {
+  const qRaw = String(query ?? '').toLowerCase();
+  const qTokens = [...new Set((qRaw.match(/[a-z0-9]+/g) ?? []).filter((w) => w.length >= 3 && !SKILL_STOP.has(w)))];
+  if (!qTokens.length || !Array.isArray(list) || !list.length) return [];
+  const scored = [];
+  for (const s of list) {
+    const slugLow = String(s.slug ?? '').toLowerCase();
+    const slugWords = new Set(slugLow.split('-').filter((w) => w.length >= 2));
+    const nameWords = new Set((String(s.name ?? '').toLowerCase().match(/[a-z0-9]+/g) ?? []).filter((w) => w.length >= 3));
+    const descWords = new Set((String(s.description ?? '').toLowerCase().match(/[a-z0-9]+/g) ?? []).filter((w) => w.length >= 3 && !SKILL_STOP.has(w)));
+    let score = 0;
+    if (slugLow.length >= 4 && qRaw.includes(slugLow)) score += 8;
+    for (const tok of qTokens) {
+      if (slugWords.has(tok)) score += 3;
+      if (nameWords.has(tok)) score += 2.5;
+      if (descWords.has(tok)) score += 1.5;
+    }
+    if (score >= 3) scored.push({ skill: s, score });
+  }
+  scored.sort((a, b) => b.score - a.score || (b.skill.updatedAt ?? 0) - (a.skill.updatedAt ?? 0));
+  return scored.slice(0, Math.max(1, limit)).map((x) => x.skill);
+}
+
 // ---------- Installing a skill from a link ----------
 
 export const MAX_INSTALL_FILES = 40, MAX_INSTALL_BYTES = 600_000, MAX_SKILL_MD = 60_000, MAX_PICK = 20;

@@ -21,6 +21,10 @@ assert.equal(sideThinking('huggingface', 'deepseek-ai/DeepSeek-V4.1-Flash', 'low
   assert.deepEqual(tried, ['claude-sonnet-5-5', 'claude-opus-5-5']);
   assert.equal(r.model, 'claude-opus-5-5');
   await assert.rejects(oneShot({ provider: 'anthropic', model: 'claude-haiku-5-5', system: 's', text: 't', run: async () => { throw new Error('down'); } }), /down/, 'no second try on the same model');
+  const exact = [];
+  const exRes = await oneShot({ provider: 'anthropic', model: 'claude-opus-5-5', exactModel: true, thinking: 'high', system: 's', text: 't', run: async (o) => { exact.push([o.model, o.thinking]); return 'ok'; } });
+  assert.deepEqual(exact, [['claude-opus-5-5', 'high']], 'exactModel keeps requested model and thinking');
+  assert.equal(exRes.model, 'claude-opus-5-5');
 }
 
 // The reply: JSON (fenced or not), facts redacted and checked, replaces only for ids that exist.

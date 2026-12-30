@@ -5,11 +5,12 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { z } from 'zod';
+import { extractDocx, extractPptx, extractRtf, extractXlsx } from './docparse.mjs';
 import { cosineSim, localEmbed, packVector, reciprocalRankFusion, unpackVector } from './embeddings.mjs';
 import { BLOCK, RAG_MAX_FILE_BYTES, checkRagDir, checkRead } from './safety.mjs';
 import { readJson, writeJson } from './store.mjs';
 
-const SUPPORTED_EXTS = new Set(['.md', '.txt', '.json', '.csv', '.html', '.htm', '.yml', '.yaml', '.pdf']);
+const SUPPORTED_EXTS = new Set(['.md', '.txt', '.json', '.csv', '.tsv', '.jsonl', '.log', '.xml', '.eml', '.html', '.htm', '.yml', '.yaml', '.pdf', '.docx', '.xlsx', '.pptx', '.rtf']);
 const IGNORED_DIRS = new Set(['.git', 'node_modules', 'dist', 'target', '.next', '__pycache__', '.venv', 'venv']);
 const pathKey = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
 const STOP_WORDS = new Set([
@@ -291,6 +292,10 @@ export function createRagIndex({
       for (const p of pages) out.push(...chunkText(p.text, { page: p.page }));
       return out;
     }
+    if (ext === '.docx') return chunkText(extractDocx(fs.readFileSync(abs)), { page: null });
+    if (ext === '.xlsx') return chunkText(extractXlsx(fs.readFileSync(abs), { limit: 500 }), { page: null });
+    if (ext === '.pptx') return chunkText(extractPptx(fs.readFileSync(abs)), { page: null });
+    if (ext === '.rtf') return chunkText(extractRtf(fs.readFileSync(abs, 'latin1')), { page: null });
     return chunkText(fs.readFileSync(abs, 'utf8'), { page: null });
   }
 
@@ -478,12 +483,31 @@ export function createRagIndex({
 
     const qLocal = localEmbed(q);
     const localScored = [];
-    for (const id of ftsIds) {
-      const r = metaById.get(id);
-      const sim = cosineSim(qLocal, unpackVector(r.local_vec));
-      if (sim > 0) localScored.push([id, sim]);
+    if (ftsIds.length > 0) {
+      for (const id of ftsIds) {
+        const r = metaById.get(id);
+        const sim = cosineSim(qLocal, unpackVector(r.local_vec));
+        if (sim > 0) localScored.push([id, sim]);
+      }
+      localScored.sort((a, b) => b[1] - a[1]);
+    } else {
+      const scanRows = conn.prepare(`
+        SELECT c.id, c.abs_path, f.path_key, f.rel_path, c.page, c.chunk_index, c.text, c.local_vec
+        FROM chunks c
+        JOIN files f ON f.abs_path = c.abs_path
+        LIMIT 1500
+      `).all();
+      for (const r of scanRows) {
+        if (!underAnyRoot(r.path_key, rootFilterKeys)) continue;
+        const sim = cosineSim(qLocal, unpackVector(r.local_vec));
+        if (sim >= 0.28) {
+          localScored.push([r.id, sim]);
+          metaById.set(r.id, r);
+        }
+      }
+      localScored.sort((a, b) => b[1] - a[1]);
+      if (localScored.length > 30) localScored.length = 30;
     }
-    localScored.sort((a, b) => b[1] - a[1]);
 
     const semIds = [];
     if (querySem?.vector && querySem?.model) {
@@ -518,12 +542,12 @@ export function createRagIndex({
       for (const id of topIds) if (metaById.has(id)) semIds.push(id);
     }
 
-    if (!ftsIds.length && !semIds.length) return [];
+    if (!ftsIds.length && !semIds.length && !localScored.length) return [];
 
     const fused = reciprocalRankFusion([
       { ids: ftsIds, weight: 1.0 },
       { ids: semIds, weight: 1.15 },
-      { ids: localScored.map(([id]) => id), weight: 0.45 },
+      { ids: localScored.map(([id]) => id), weight: ftsIds.length ? 0.45 : 0.9 },
     ], { k: 60 });
 
     const out = [];
@@ -623,7 +647,68 @@ export function createRagIndex({
     return { files, chunks, backend: 'memory', semanticChunks: 0 };
   }
 
-  return { indexDirs, search, searchAsync, stats, close };
+  const lastRefresh = new Map();
+  async function ensureFresh(roots = [], { minIntervalMs = 30_000 } = {}) {
+    const resolvedRoots = [...new Set(roots.map((r) => expandHome(r, home)).filter(Boolean))].sort();
+    if (!resolvedRoots.length) return null;
+    const key = resolvedRoots.map(pathKey).join('|');
+    const prev = lastRefresh.get(key) ?? 0;
+    if (Date.now() - prev < minIntervalMs && stats().files > 0) return null;
+    lastRefresh.set(key, Date.now());
+    return indexDirs(resolvedRoots);
+  }
+
+  async function backfillEmbeddings({ batchSize = 80 } = {}) {
+    const conn = openDb();
+    if (!conn || !embedder) return { updated: 0, remaining: 0 };
+    const activeModel = (typeof embedder.model === 'string' && embedder.model)
+      ? embedder.model
+      : (typeof embedder.activeModel === 'function' ? await embedder.activeModel().catch(() => null) : null);
+    const lim = Math.max(1, Math.min(200, Number(batchSize) || 80));
+    const missing = activeModel
+      ? conn.prepare(`
+          SELECT c.id, f.rel_path, c.text
+          FROM chunks c
+          JOIN files f ON f.abs_path = c.abs_path
+          WHERE c.sem_vec IS NULL OR c.sem_model IS NULL OR c.sem_model != ?
+          LIMIT ?
+        `).all(activeModel, lim)
+      : conn.prepare(`
+          SELECT c.id, f.rel_path, c.text
+          FROM chunks c
+          JOIN files f ON f.abs_path = c.abs_path
+          WHERE c.sem_vec IS NULL
+          LIMIT ?
+        `).all(lim);
+    if (!missing.length) return { updated: 0, remaining: 0 };
+    const res = await embedder.embedDocuments(
+      missing.map((r) => `${r.rel_path}\n${r.text}`),
+      { maxChunks: missing.length },
+    ).catch(() => null);
+    if (!res?.vectors?.some(Boolean)) return { updated: 0, remaining: missing.length };
+    const upd = conn.prepare('UPDATE chunks SET sem_vec = ?, sem_model = ? WHERE id = ?');
+    let updated = 0;
+    conn.exec('BEGIN IMMEDIATE');
+    try {
+      for (let i = 0; i < missing.length; i++) {
+        const v = res.vectors[i];
+        if (!v) continue;
+        upd.run(packVector(v), res.model, missing[i].id);
+        updated++;
+      }
+      conn.exec('COMMIT');
+    } catch {
+      try { conn.exec('ROLLBACK'); } catch {}
+      throw new Error('Failed to persist backfilled embeddings.');
+    }
+    const modelForCount = res.model || activeModel;
+    const remRow = modelForCount
+      ? conn.prepare('SELECT COUNT(*) AS n FROM chunks WHERE sem_vec IS NULL OR sem_model IS NULL OR sem_model != ?').get(modelForCount)
+      : conn.prepare('SELECT COUNT(*) AS n FROM chunks WHERE sem_vec IS NULL').get();
+    return { updated, remaining: remRow?.n ?? 0 };
+  }
+
+  return { indexDirs, ensureFresh, backfillEmbeddings, search, searchAsync, stats, close };
 }
 
 export function createRagTools({ rag, defaultDirs = () => [], home } = {}) {
@@ -636,7 +721,7 @@ export function createRagTools({ rag, defaultDirs = () => [], home } = {}) {
   return [
     {
       name: 'index_documents',
-      description: 'Index local markdown, text, JSON, CSV, HTML, YAML, and PDF files into SQLite FTS5 with semantic embeddings (uses your Second Brain and Jarvis folder when omitted).',
+      description: 'Index local markdown, text, JSON, CSV/TSV/JSONL, logs, XML/EML, HTML, YAML, RTF, PDF, DOCX, XLSX, and PPTX files into SQLite FTS5 with semantic embeddings (uses your Second Brain and Jarvis folder when omitted).',
       parameters: z.object({
         folder: z.string().optional(),
       }),
@@ -648,7 +733,7 @@ export function createRagTools({ rag, defaultDirs = () => [], home } = {}) {
     },
     {
       name: 'search_documents',
-      description: 'Search indexed local documents and PDFs using hybrid SQLite FTS5 BM25 + semantic embedding ranking (Reciprocal Rank Fusion) and return cited snippets. Automatically indexes when given a folder or when the index is empty.',
+      description: 'Search indexed local documents (markdown, text, code/data, PDF, DOCX, XLSX, PPTX, RTF) using hybrid SQLite FTS5 BM25 + semantic embedding ranking (Reciprocal Rank Fusion) and return cited snippets. Automatically refreshes changed files when needed.',
       parameters: z.object({
         query: z.string(),
         folder: z.string().optional(),
@@ -658,6 +743,8 @@ export function createRagTools({ rag, defaultDirs = () => [], home } = {}) {
         const dirs = resolveRoots(folder);
         if (folder || rag.stats().files === 0) {
           if (dirs.length) await rag.indexDirs(dirs);
+        } else if (dirs.length && rag.ensureFresh) {
+          await rag.ensureFresh(dirs).catch(() => {});
         }
         const hits = rag.searchAsync
           ? await rag.searchAsync(query, { limit, roots: folder ? dirs : null })

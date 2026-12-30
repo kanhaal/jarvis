@@ -416,4 +416,17 @@ assert.equal(LOOP_LIMIT, 3);
   await assert.rejects(call(), /nothing changed after 3 tries/);
 }
 
+// Fill/choose goals without click steps are tracked by field so repeated failing fills trip GOAL_LIMIT.
+{
+  let runs = 0;
+  const [act] = guardTools([{
+    name: 'act_in_app',
+    execute: async () => { runs++; throw new Error('Step 1: no text field called "Email".'); },
+  }], { request: () => 5, goals: true });
+  await assert.rejects(act.execute({ target: 'front', steps: [{ do: 'fill', field: 'Email', text: 'a@b.com' }] }, {}), /no text field/);
+  await assert.rejects(act.execute({ target: 'front', steps: [{ do: 'fill', field: 'email', text: 'c@d.com' }] }, {}), /no text field/);
+  await assert.rejects(act.execute({ target: 'front', steps: [{ do: 'fill', field: 'Email', text: 'e@f.com' }] }, {}), { message: STUCK_MESSAGE });
+  assert.equal(runs, 2);
+}
+
 console.log('loop guard tests: passed');

@@ -2,11 +2,16 @@
 import { createHash } from 'node:crypto';
 import { isSensitiveScreenWindow } from './safety.mjs';
 
-function sigDiff(prev, next) {
-  if (!prev || !next || prev.length !== next.length) return 1;
+function sigMetrics(prev, next) {
+  if (!prev || !next || prev.length !== next.length) return { mean: 1, max: 1 };
   let sum = 0;
-  for (let i = 0; i < prev.length; i++) sum += Math.abs(prev[i] - next[i]);
-  return sum / (prev.length * 255);
+  let max = 0;
+  for (let i = 0; i < prev.length; i++) {
+    const d = Math.abs(prev[i] - next[i]);
+    sum += d;
+    if (d > max) max = d;
+  }
+  return { mean: sum / (prev.length * 255), max: max / 255 };
 }
 
 function toSig(res) {
@@ -24,13 +29,15 @@ export function createScreenStream({
   capture,
   sendFrame,
   onShot = () => {},
+  onFront = () => {},
   onPrivacyPause = () => {},
   log = () => {},
   intervalMs = 1000,
   maxIntervalMs = intervalMs,
   heartbeatMs = 10_000,
   minBurstGapMs = 120,
-  diffThreshold = 0.025,
+  diffThreshold = 0.015,
+  maxCellThreshold = 0.08,
   now = Date.now,
 } = {}) {
   let running = false;
@@ -42,6 +49,7 @@ export function createScreenStream({
   let lastSigB64 = '';
   let lastFrame = null;
   let lastSentAt = 0;
+  let lastActionAt = 0;
   let lastCaptureAt = 0;
   let pausedReason = '';
   let framesSent = 0;
@@ -78,7 +86,7 @@ export function createScreenStream({
       const t0 = now();
       lastCaptureAt = t0;
       const age0 = t0 - lastSentAt;
-      const prevSig = (forced || !lastSentAt || age0 >= heartbeatMs) ? '' : lastSigB64;
+      const prevSig = (forced || !lastSentAt || age0 >= heartbeatMs || lastActionAt > lastSentAt) ? '' : lastSigB64;
       const res = await capture({ prevSig, forced });
       if (!allowWhileStopped && (!running || !enabled())) return;
       if (!res || res.ok === false) return;
@@ -96,12 +104,15 @@ export function createScreenStream({
         return;
       }
       setPaused('');
+      if (res.front) {
+        try { onFront(res.front); } catch {}
+      }
       if (res.unchanged === true) {
         if (typeof res.sig === 'string' && res.sig) {
           lastSigB64 = res.sig;
           lastSig = Buffer.from(res.sig, 'base64');
         }
-        if (lastFrame) lastFrame = { ...lastFrame, at: now() };
+        if (lastFrame && lastActionAt <= lastSentAt) lastFrame = { ...lastFrame, at: now() };
         framesSkipped++;
         unchangedStreak++;
         return;
@@ -110,7 +121,8 @@ export function createScreenStream({
       const sig = toSig(res);
       const t = now();
       const age = t - lastSentAt;
-      const changed = !lastSig || (sig && sigDiff(lastSig, sig) >= diffThreshold);
+      const delta = lastSig && sig ? sigMetrics(lastSig, sig) : { mean: 1, max: 1 };
+      const changed = !lastSig || delta.mean >= diffThreshold || delta.max >= maxCellThreshold;
       const mime = res.mime || 'image/jpeg';
       if (Array.isArray(res.pixels) && Array.isArray(res.bounds)) {
         lastFrame = { data: res.data, mime, pixels: res.pixels, bounds: res.bounds, at: t };
@@ -186,9 +198,10 @@ export function createScreenStream({
   }
 
   function notifyActionDone() {
+    lastActionAt = now();
     if (!running || actionBusy || !enabled()) return;
     unchangedStreak = 0;
-    const elapsed = now() - lastCaptureAt;
+    const elapsed = lastActionAt - lastCaptureAt;
     const wait = Math.max(40, minBurstGapMs - elapsed);
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => { timer = null; tick(true); }, wait);

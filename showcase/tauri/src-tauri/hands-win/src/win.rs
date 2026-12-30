@@ -447,26 +447,27 @@ pub fn force_front(h: HWND) {
     }
 }
 
-/// Brings the window's app forward and waits until Windows reports it in front (up to ~0.9 s).
+/// Brings the window forward and waits until Windows reports it in front (up to ~0.9 s).
 pub fn bring_to_front(w: &Win) -> bool {
-    if front_pid() == Some(w.pid) {
+    let target = hwnd(w.id);
+    if unsafe { GetForegroundWindow() } == target {
         return true;
     }
     for _ in 0..3 {
-        force_front(hwnd(w.id));
-        if front_pid() == Some(w.pid) {
+        force_front(target);
+        if unsafe { GetForegroundWindow() } == target {
             sleep(Duration::from_millis(25));
             return true;
         }
         for _ in 0..16 {
             sleep(Duration::from_millis(15));
-            if front_pid() == Some(w.pid) {
+            if unsafe { GetForegroundWindow() } == target {
                 sleep(Duration::from_millis(25));
                 return true;
             }
         }
     }
-    front_pid() == Some(w.pid)
+    unsafe { GetForegroundWindow() } == target
 }
 
 /// The topmost window (not Jarvis) under a screen point.

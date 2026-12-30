@@ -32,13 +32,19 @@ function doPost(e) {
       test: testConnection,
       gmail_list_unread: gmailListUnread,
       gmail_search: gmailSearch,
+      gmail_read_thread: gmailReadThread,
       gmail_summarize: gmailSummarize,
       gmail_detect_urgent: gmailDetectUrgent,
       gmail_draft_reply: gmailDraftReply,
+      gmail_mark_read: gmailMarkRead,
+      gmail_archive: gmailArchive,
       gmail_send: gmailSend,
       calendar_get_events: calendarGetEvents,
       calendar_create_event: calendarCreateEvent,
+      calendar_update_event: calendarUpdateEvent,
+      calendar_delete_event: calendarDeleteEvent,
       drive_list_files: driveListFiles,
+      drive_search: driveSearch,
       drive_read_doc: driveReadDoc,
       drive_create_doc: driveCreateDoc,
       drive_rename_file: driveRenameFile,
@@ -48,7 +54,8 @@ function doPost(e) {
       sheets_write: sheetsWrite,
       sheets_append: sheetsAppend,
       tasks_list: tasksList,
-      tasks_create: tasksCreate
+      tasks_create: tasksCreate,
+      tasks_complete: tasksComplete
     };
 
     if (!Object.prototype.hasOwnProperty.call(handlers, action)) {
@@ -293,6 +300,102 @@ function tasksList(params) {
   return out;
 }
 
+function gmailReadThread(params) {
+  if (!params.threadId) throw new Error("threadId is required");
+  var thread = GmailApp.getThreadById(params.threadId);
+  if (!thread) throw new Error("Thread not found");
+  var maxMsgs = Math.min(20, Math.max(1, Number(params.maxMessages || 10)));
+  var msgs = thread.getMessages();
+  var slice = msgs.slice(Math.max(0, msgs.length - maxMsgs));
+  return {
+    threadId: thread.getId(),
+    subject: thread.getFirstMessageSubject(),
+    messageCount: msgs.length,
+    messages: slice.map(function(m) {
+      return {
+        from: m.getFrom(),
+        to: m.getTo(),
+        date: m.getDate().toISOString(),
+        body: String(m.getPlainBody() || "").slice(0, 4000)
+      };
+    })
+  };
+}
+
+function gmailMarkRead(params) {
+  if (!params.threadId) throw new Error("threadId is required");
+  var thread = GmailApp.getThreadById(params.threadId);
+  if (!thread) throw new Error("Thread not found");
+  thread.markRead();
+  return { markedRead: true, threadId: params.threadId };
+}
+
+function gmailArchive(params) {
+  if (!params.threadId) throw new Error("threadId is required");
+  var thread = GmailApp.getThreadById(params.threadId);
+  if (!thread) throw new Error("Thread not found");
+  thread.moveToArchive();
+  return { archived: true, threadId: params.threadId };
+}
+
+function calendarUpdateEvent(params) {
+  if (!params.eventId) throw new Error("eventId is required");
+  var cal = CalendarApp.getDefaultCalendar();
+  var event = cal.getEventById(params.eventId);
+  if (!event) throw new Error("Event not found");
+  if (params.title) event.setTitle(params.title);
+  if (params.description !== undefined) event.setDescription(params.description || "");
+  if (params.location !== undefined) event.setLocation(params.location || "");
+  if (params.startTime && params.endTime) {
+    var s = new Date(params.startTime);
+    var e = new Date(params.endTime);
+    if (isNaN(s.getTime()) || isNaN(e.getTime())) throw new Error("Invalid startTime or endTime");
+    event.setTime(s, e);
+  }
+  return { id: event.getId(), title: event.getTitle(), start: event.getStartTime().toISOString(), end: event.getEndTime().toISOString() };
+}
+
+function calendarDeleteEvent(params) {
+  if (!params.eventId) throw new Error("eventId is required");
+  var cal = CalendarApp.getDefaultCalendar();
+  var event = cal.getEventById(params.eventId);
+  if (!event) throw new Error("Event not found");
+  var title = event.getTitle();
+  event.deleteEvent();
+  return { deleted: true, id: params.eventId, title: title };
+}
+
+function driveSearch(params) {
+  if (!params.query) throw new Error("query is required");
+  var limit = Math.min(50, Math.max(1, Number(params.limit || 20)));
+  var escaped = String(params.query).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+  var iter = DriveApp.searchFiles("fullText contains '" + escaped + "' and trashed = false");
+  var files = [];
+  while (iter.hasNext() && files.length < limit) {
+    var f = iter.next();
+    files.push({ id: f.getId(), name: f.getName(), mimeType: f.getMimeType() });
+  }
+  return files;
+}
+
+function tasksComplete(params) {
+  requireTasksService();
+  if (!params.taskId) throw new Error("taskId is required");
+  var lists = Tasks.Tasklists.list().items || [];
+  var targetListId = params.taskListId || "";
+  if (!targetListId) {
+    for (var i = 0; i < lists.length; i++) {
+      try {
+        var found = Tasks.Tasks.get(lists[i].id, params.taskId);
+        if (found) { targetListId = lists[i].id; break; }
+      } catch (e) {}
+    }
+  }
+  if (!targetListId) throw new Error("Task not found");
+  var updated = Tasks.Tasks.patch({ status: "completed" }, targetListId, params.taskId);
+  return { completed: true, id: updated.id, title: updated.title || "" };
+}
+
 function tasksCreate(params) {
   requireTasksService();
   if (!params.title) throw new Error("title is required");
@@ -329,14 +432,23 @@ export function formatWorkspaceResult(action, data) {
     return `${data?.count ?? subjects.length} email(s) (${data?.period || 'recent'}):${subjects.length ? `\n${subjects.map((s) => `- ${s}`).join('\n')}` : ''}`;
   }
   if (action === 'gmail_draft_reply') return `Saved draft reply in Gmail (thread ${data?.threadId || ''}).`;
+  if (action === 'gmail_read_thread') {
+    const msgs = Array.isArray(data?.messages) ? data.messages : [];
+    if (!msgs.length) return `Thread ${data?.threadId || ''} has no messages.`;
+    return clip(`Thread: ${data?.subject || '(No subject)'} (${data?.messageCount ?? msgs.length} message(s))\n\n` + msgs.map((m) => `From: ${m.from || 'unknown'} | ${m.date || ''}\n${m.body || ''}`).join('\n\n---\n\n'));
+  }
+  if (action === 'gmail_mark_read') return `Marked Gmail thread ${data?.threadId || ''} as read.`;
+  if (action === 'gmail_archive') return `Archived Gmail thread ${data?.threadId || ''}.`;
   if (action === 'gmail_send') return `Sent email to ${data?.to || 'recipient'}.`;
   if (action === 'calendar_get_events') {
     const events = Array.isArray(data) ? data : [];
     if (!events.length) return 'No calendar events in that window.';
-    return events.map((e) => `- ${e.title || 'Untitled'}: ${e.start || ''} → ${e.end || ''}${e.location ? ` (${e.location})` : ''}`).join('\n');
+    return events.map((e) => `- ${e.title || 'Untitled'} [id: ${e.id || ''}]: ${e.start || ''} → ${e.end || ''}${e.location ? ` (${e.location})` : ''}`).join('\n');
   }
   if (action === 'calendar_create_event') return `Created calendar event "${data?.title || 'Event'}" (${data?.start || ''} → ${data?.end || ''}).`;
-  if (action === 'drive_list_files') {
+  if (action === 'calendar_update_event') return `Updated calendar event "${data?.title || data?.id || 'Event'}" (${data?.start || ''} → ${data?.end || ''}).`;
+  if (action === 'calendar_delete_event') return `Deleted calendar event "${data?.title || data?.id || 'Event'}".`;
+  if (action === 'drive_list_files' || action === 'drive_search') {
     const files = Array.isArray(data) ? data : [];
     if (!files.length) return 'No files found in Google Drive.';
     return files.map((f) => `- ${f.name || 'Untitled'} (${f.mimeType || 'file'}) | id: ${f.id || ''}`).join('\n');
@@ -358,9 +470,10 @@ export function formatWorkspaceResult(action, data) {
   if (action === 'tasks_list') {
     const tasks = Array.isArray(data) ? data : [];
     if (!tasks.length) return 'No matching Google Tasks.';
-    return tasks.map((t) => `- ${t.title || 'Untitled'}${t.list ? ` [${t.list}]` : ''}${t.due ? ` (due ${t.due})` : ''}`).join('\n');
+    return tasks.map((t) => `- ${t.title || 'Untitled'} [id: ${t.id || ''}]${t.list ? ` [${t.list}]` : ''}${t.due ? ` (due ${t.due})` : ''}`).join('\n');
   }
   if (action === 'tasks_create') return `Created Google Task "${data?.title || ''}"${data?.list ? ` in ${data.list}` : ''}.`;
+  if (action === 'tasks_complete') return `Completed Google Task "${data?.title || data?.id || ''}".`;
   return typeof data === 'string' ? data : JSON.stringify(data);
 }
 
@@ -482,13 +595,14 @@ export function createWorkspaceTools({
     parameters: z.object({
       action: z.enum([
         'configure', 'disconnect', 'test',
-        'gmail_list_unread', 'gmail_search', 'gmail_summarize', 'gmail_detect_urgent', 'gmail_draft_reply', 'gmail_send',
-        'calendar_get_events', 'calendar_create_event',
-        'drive_list_files', 'drive_read_doc', 'drive_create_doc', 'drive_rename_file', 'drive_move_file', 'drive_delete_file',
+        'gmail_list_unread', 'gmail_search', 'gmail_read_thread', 'gmail_summarize', 'gmail_detect_urgent', 'gmail_draft_reply', 'gmail_mark_read', 'gmail_archive', 'gmail_send',
+        'calendar_get_events', 'calendar_create_event', 'calendar_update_event', 'calendar_delete_event',
+        'drive_list_files', 'drive_search', 'drive_read_doc', 'drive_create_doc', 'drive_rename_file', 'drive_move_file', 'drive_delete_file',
         'sheets_read', 'sheets_write', 'sheets_append',
-        'tasks_list', 'tasks_create',
+        'tasks_list', 'tasks_create', 'tasks_complete',
       ]),
       limit: z.number().int().min(1).max(50).optional(),
+      maxMessages: z.number().int().min(1).max(20).optional(),
       query: z.string().optional(),
       from: z.string().optional(),
       subject: z.string().optional(),
@@ -502,6 +616,7 @@ export function createWorkspaceTools({
       replyText: z.string().optional(),
       timeMin: z.string().optional(),
       timeMax: z.string().optional(),
+      eventId: z.string().optional(),
       title: z.string().optional(),
       startTime: z.string().optional(),
       endTime: z.string().optional(),
@@ -520,6 +635,8 @@ export function createWorkspaceTools({
       dueMax: z.string().optional(),
       due: z.string().optional(),
       notes: z.string().optional(),
+      taskId: z.string().optional(),
+      taskListId: z.string().optional(),
     }),
     execute: async (args, ctx) => {
       const { action, ...rest } = args;

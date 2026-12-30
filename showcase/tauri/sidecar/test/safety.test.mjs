@@ -1108,4 +1108,94 @@ console.log('safety loophole tests: passed');
   console.log('safety (search_files filter) tests: passed');
 }
 
+// New capability safety gates: archive paths, search globs, git_info, trash/hash/unzip, clipboard history/paste, system info, extended workflows/workspace.
+{
+  const { checkArchivePath, checkGitInfo, checkSearchGlob, checkSystemAction, checkWorkflow, checkWorkspaceAction } = await import('../safety.mjs');
+  const own = `${HOME}/Jarvis/Agents/job1`;
+  const ro = [`${HOME}/Brain/_raw`];
+
+  // checkArchivePath
+  assert.equal(checkArchivePath('docs/readme.md').level, SAFE);
+  assert.equal(checkArchivePath('../evil.txt').level, BLOCK);
+  assert.equal(checkArchivePath('a/../../etc/passwd').level, BLOCK);
+  assert.equal(checkArchivePath('/etc/passwd').level, BLOCK);
+  assert.equal(checkArchivePath('C:\\Windows\\System32\\cmd.exe').level, BLOCK);
+  assert.equal(checkArchivePath('bad\0name.txt').level, BLOCK);
+  assert.equal(checkArchivePath('').level, BLOCK);
+
+  // checkSearchGlob
+  assert.equal(checkSearchGlob('*.mjs').level, SAFE);
+  assert.equal(checkSearchGlob('src/**/*.ts').level, SAFE);
+  assert.equal(checkSearchGlob('--pre=evil').level, BLOCK);
+  assert.equal(checkSearchGlob('../*.js').level, BLOCK);
+  assert.equal(checkSearchGlob('*.js;rm -rf /').level, BLOCK);
+  assert.equal(checkSearchGlob('').level, BLOCK);
+
+  // checkGitInfo
+  assert.equal(checkGitInfo({ action: 'status', dir: `${HOME}/proj` }, HOME).level, SAFE);
+  assert.equal(checkGitInfo({ action: 'diff', dir: `${HOME}/proj`, ref: 'HEAD~2..HEAD', file: 'src/app.js' }, HOME).level, SAFE);
+  assert.equal(checkGitInfo({ action: 'log', dir: `${HOME}/proj`, limit: 10 }, HOME).level, SAFE);
+  assert.equal(checkGitInfo({ action: 'push', dir: `${HOME}/proj` }, HOME).level, BLOCK);
+  assert.equal(checkGitInfo({ action: 'diff', dir: `${HOME}/proj`, ref: '--upload-pack=sh' }, HOME).level, BLOCK);
+  assert.equal(checkGitInfo({ action: 'show', dir: `${HOME}/proj`, ref: 'HEAD;id' }, HOME).level, BLOCK);
+  assert.equal(checkGitInfo({ action: 'diff', dir: `${HOME}/proj`, file: '.env' }, HOME).level, BLOCK);
+  assert.equal(checkGitInfo({ action: 'status', dir: `${HOME}/.ssh` }, HOME).level, BLOCK);
+  assert.equal(checkGitInfo({ action: 'log', dir: `${HOME}/proj`, limit: 100 }, HOME).level, BLOCK);
+
+  // Extended file_ops: hash, trash, unzip
+  assert.equal(checkFileOp({ action: 'hash', path: `${HOME}/a.txt` }, HOME).level, SAFE);
+  assert.equal(checkFileOp({ action: 'hash', path: `${HOME}/.env` }, HOME).level, BLOCK);
+  assert.equal(checkFileOp({ action: 'trash', path: `${own}/a.txt` }, HOME, { own }).level, SAFE);
+  assert.equal(checkFileOp({ action: 'trash', path: `${HOME}/a.txt` }, HOME, { own }).level, ASK);
+  assert.match(checkFileOp({ action: 'trash', path: `${HOME}/a.txt` }, HOME, { own }).reason, /Trash/);
+  assert.equal(checkFileOp({ action: 'trash', path: `${HOME}/Desktop` }, HOME).level, BLOCK);
+  assert.equal(checkFileOp({ action: 'trash', path: `${ro[0]}/doc.md` }, HOME, { readOnly: ro }).level, BLOCK);
+  assert.equal(checkFileOp({ action: 'unzip', path: `${HOME}/a.zip`, dest: `${own}/out` }, HOME, { own }).level, SAFE);
+  assert.equal(checkFileOp({ action: 'unzip', path: `${HOME}/a.zip`, dest: `${HOME}/out` }, HOME, { own }).level, ASK);
+  assert.equal(checkFileOp({ action: 'unzip', path: `${HOME}/a.zip`, dest: `${ro[0]}/out` }, HOME, { readOnly: ro }).level, BLOCK);
+  assert.equal(checkFileOp({ action: 'unzip', path: `${HOME}/.env`, dest: `${HOME}/out` }, HOME).level, BLOCK);
+
+  // Extended clipboard: history, paste
+  assert.equal(checkClipboardAction({ action: 'history' }).level, SAFE);
+  assert.equal(checkClipboardAction({ action: 'paste' }).level, SAFE);
+
+  // Extended SYSTEM_ACTIONS.safe
+  for (const a of ['disk_info', 'network_info', 'top_processes']) {
+    assert.equal(checkSystemAction({ action: a }).level, SAFE, a);
+  }
+
+  // Extended checkWorkflow: placeholders + focus_window/wait/system/media
+  assert.equal(checkWorkflow({ name: 'Study', steps: [{ kind: 'url', target: 'https://example.com/search?q={{topic}}' }] }, HOME).level, SAFE);
+  assert.equal(checkWorkflow({ name: 'BadHost', steps: [{ kind: 'url', target: 'https://{{host}}/path' }] }, HOME).level, BLOCK);
+  assert.equal(checkWorkflow({ name: 'BadScheme', steps: [{ kind: 'url', target: 'file:///{{path}}' }] }, HOME).level, BLOCK);
+  assert.equal(checkWorkflow({ name: 'Focus', steps: [{ kind: 'focus_window', target: 'Code', win_action: 'snap_left' }] }, HOME).level, SAFE);
+  assert.equal(checkWorkflow({ name: 'BadFocus', steps: [{ kind: 'focus_window', target: 'Code', win_action: 'destroy' }] }, HOME).level, BLOCK);
+  assert.equal(checkWorkflow({ name: 'Wait', steps: [{ kind: 'wait', seconds: 1.5 }] }, HOME).level, SAFE);
+  assert.equal(checkWorkflow({ name: 'TooLong', steps: [{ kind: 'wait', seconds: 30 }] }, HOME).level, BLOCK);
+  assert.equal(checkWorkflow({ name: 'Sys', steps: [{ kind: 'system', action: 'volume_set', level: 40 }] }, HOME).level, SAFE);
+  assert.equal(checkWorkflow({ name: 'SysNoQuit', steps: [{ kind: 'system', action: 'quit_jarvis' }] }, HOME).level, BLOCK);
+  assert.equal(checkWorkflow({ name: 'SysNoShut', steps: [{ kind: 'system', action: 'shutdown' }] }, HOME).level, BLOCK);
+  assert.equal(checkWorkflow({ name: 'Media', steps: [{ kind: 'media', action: 'play_pause' }] }, HOME).level, SAFE);
+  assert.equal(checkWorkflow({ name: 'MediaBad', steps: [{ kind: 'media', action: 'browser_close_tab' }] }, HOME).level, BLOCK);
+
+  // Extended checkWorkspaceAction
+  assert.equal(checkWorkspaceAction({ action: 'gmail_read_thread', threadId: 't1' }).level, SAFE);
+  assert.equal(checkWorkspaceAction({ action: 'gmail_read_thread' }).level, BLOCK);
+  assert.equal(checkWorkspaceAction({ action: 'gmail_mark_read', threadId: 't1' }).level, ASK);
+  assert.equal(checkWorkspaceAction({ action: 'gmail_archive', threadId: 't1' }).level, ASK);
+  assert.equal(checkWorkspaceAction({ action: 'drive_search', query: 'budget' }).level, SAFE);
+  assert.equal(checkWorkspaceAction({ action: 'drive_search' }).level, BLOCK);
+  assert.equal(checkWorkspaceAction({ action: 'calendar_update_event', eventId: 'e1' }).level, ASK);
+  assert.equal(checkWorkspaceAction({ action: 'calendar_update_event' }).level, BLOCK);
+  const delEv = checkWorkspaceAction({ action: 'calendar_delete_event', eventId: 'e1' });
+  assert.equal(delEv.level, ASK);
+  assert.equal(delEv.always, true);
+  assert.equal(checkWorkspaceAction({ action: 'calendar_delete_event' }).level, BLOCK);
+  assert.equal(checkWorkspaceAction({ action: 'tasks_complete', taskId: 'k1' }).level, ASK);
+  assert.equal(checkWorkspaceAction({ action: 'tasks_complete' }).level, BLOCK);
+
+  console.log('safety (new capability gates) tests: passed');
+}
+
+
 

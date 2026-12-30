@@ -329,10 +329,12 @@ pub enum TypeVerdict {
 /// Whether typed text landed, from the focused field's readable value before and after (None: it gives none). Like the
 /// Mac helper, an empty value counts as nothing to read: typing there is unconfirmed (check the screen), never a stop.
 pub fn type_verdict(before: Option<&str>, now: Option<&str>, text: &str) -> TypeVerdict {
-    let Some(now) = now.filter(|v| !v.is_empty()) else { return TypeVerdict::Unconfirmed };
-    let before = before.unwrap_or("");
+    let strip_zw = |v: &str| v.replace(['\u{200B}', '\u{FEFF}'], "");
+    let now_clean = now.map(strip_zw);
+    let Some(now) = now_clean.as_deref().filter(|v| !v.is_empty()) else { return TypeVerdict::Unconfirmed };
+    let before_clean = strip_zw(before.unwrap_or(""));
     let want: String = fold(text).chars().take(40).collect();
-    if now == before && !fold(now).contains(&want) { TypeVerdict::Dropped } else { TypeVerdict::Took }
+    if now == before_clean && !fold(now).contains(&want) { TypeVerdict::Dropped } else { TypeVerdict::Took }
 }
 /// The done line for typing that couldn't be read back (the same words as the Mac helper's TYPED_UNCONFIRMED).
 pub const TYPED_UNCONFIRMED: &str = "typed text, but couldn't confirm the field took it (check the screen)";
@@ -439,12 +441,15 @@ pub fn react_waits(dos: &[&str]) -> Vec<usize> {
     (1..dos.len()).filter(|&i| dos[i] == "wait" && reacts.contains(&dos[i - 1])).collect()
 }
 
-/// Of many matches (every post's "Reply" button), the one that belongs with the anchor text: the first one at or
-/// below the anchor's top, nearest first; if none is below, the nearest one above.
+/// Of many matches (every post's "Reply" button), the one that belongs with the anchor text: prefer vertically
+/// overlapping same-row controls, then the first one at or below the anchor's top, else the nearest one above.
 pub fn nearest_after(anchor: &Rect, cands: &[Rect]) -> Option<usize> {
+    let same_row = |r: &Rect| r.max_y() >= anchor.y && r.y <= anchor.max_y();
+    let row_cost = |r: &Rect| (r.mid_y() - anchor.mid_y()).abs() + (r.x - anchor.x).abs() * 0.25;
     let cost = |r: &Rect| (r.y - anchor.y) + (r.x - anchor.x).abs() * 0.2;
-    let below = (0..cands.len()).filter(|&i| cands[i].y >= anchor.y - 4.0).min_by(|&a, &b| cost(&cands[a]).total_cmp(&cost(&cands[b])));
-    below.or_else(|| (0..cands.len()).min_by(|&a, &b| (anchor.y - cands[a].max_y()).total_cmp(&(anchor.y - cands[b].max_y()))))
+    let row = (0..cands.len()).filter(|&i| same_row(&cands[i])).min_by(|&a, &b| row_cost(&cands[a]).total_cmp(&row_cost(&cands[b])));
+    row.or_else(|| (0..cands.len()).filter(|&i| cands[i].y >= anchor.y - 4.0).min_by(|&a, &b| cost(&cands[a]).total_cmp(&cost(&cands[b]))))
+        .or_else(|| (0..cands.len()).min_by(|&a, &b| (anchor.y - cands[a].max_y()).total_cmp(&(anchor.y - cands[b].max_y()))))
 }
 
 /// On-screen text lines (y, x, text), top to bottom, capped.
@@ -840,10 +845,13 @@ pub fn ocr_matches(words: &[(String, Rect)], q: &str) -> Vec<Rect> {
             line.push(' ');
         }
         let s = line.len();
-        line.extend(t.chars().flat_map(char::to_lowercase));
+        line.extend(norm_unicode(t).chars());
         spans.push((s, line.len()));
     }
-    let ql: Vec<char> = qc.iter().flat_map(|c| c.to_lowercase()).collect();
+    let ql: Vec<char> = norm_unicode(q.trim()).chars().collect();
+    if ql.is_empty() {
+        return vec![];
+    }
     let mut out = vec![];
     let mut i = 0;
     while i + ql.len() <= line.len() {
@@ -855,6 +863,31 @@ pub fn ocr_matches(words: &[(String, Rect)], q: &str) -> Vec<Rect> {
             i = end;
         } else {
             i += 1;
+        }
+    }
+    let is_cjk = |c: char| matches!(c as u32,
+        0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF
+    );
+    if out.is_empty() && ql.iter().any(|&c| is_cjk(c)) {
+        let q_ns: Vec<char> = ql.into_iter().filter(|c| !c.is_whitespace()).collect();
+        if !q_ns.is_empty() {
+            let (mut joined, mut jspans) = (Vec::<char>::new(), vec![]);
+            for (t, _) in words {
+                let s = joined.len();
+                joined.extend(norm_unicode(t).chars().filter(|c| !c.is_whitespace()));
+                jspans.push((s, joined.len()));
+            }
+            let mut j = 0;
+            while j + q_ns.len() <= joined.len() {
+                let end = j + q_ns.len();
+                if joined[j..end] == q_ns[..] {
+                    let r = jspans.iter().zip(words).filter(|((s, e), _)| *s < end && *e > j).map(|(_, (_, r))| *r).reduce(|a, b| a.union(&b));
+                    out.extend(r);
+                    j = end;
+                } else {
+                    j += 1;
+                }
+            }
         }
     }
     out
@@ -1187,6 +1220,35 @@ pub fn self_test() -> Vec<(&'static str, bool)> {
                 && pick_ocr_interactive_index(&ocr, &both_btn).is_none()
                 && pick_ocr_interactive_index(&ocr, &[]).is_none()
         }),
+        ("type_verdict ignores zero-width chars in rich-text editors", {
+            type_verdict(Some("\u{200B}"), Some("\u{200B}"), "hi") == TypeVerdict::Unconfirmed
+                && type_verdict(Some("\u{FEFF}"), Some("\u{FEFF}"), "hi") == TypeVerdict::Unconfirmed
+                && type_verdict(Some("\u{200B}old"), Some("\u{200B}old"), "new") == TypeVerdict::Dropped
+                && type_verdict(Some("\u{200B}"), Some("\u{200B}hello"), "hello") == TypeVerdict::Took
+        }),
+        ("nearest_after prefers vertically overlapping same-row control", {
+            let anchor = Rect::new(20.0, 100.0, 80.0, 20.0);
+            let cands = [
+                Rect::new(20.0, 130.0, 60.0, 20.0),
+                Rect::new(140.0, 102.0, 60.0, 20.0),
+                Rect::new(300.0, 102.0, 60.0, 20.0),
+            ];
+            nearest_after(&anchor, &cands) == Some(1)
+        }),
+        ("ocr_matches normalizes unicode punctuation and matches space-split CJK", {
+            let uni = words(&[("Don\u{2019}t", 0.0), ("allow", 60.0)]);
+            let cjk = words(&[("設", 0.0), ("定", 20.0), ("開", 50.0), ("く", 70.0)]);
+            ocr_matches(&uni, "don't allow") == vec![Rect::new(0.0, 0.0, 110.0, 12.0)]
+                && ocr_matches(&cjk, "設定") == vec![Rect::new(0.0, 0.0, 30.0, 12.0)]
+        }),
+        ("signature_max_diff returns max normalized diff and 1.0 on mismatch", {
+            let a = [10u8, 20, 30];
+            let b = [10u8, 20, 255];
+            signature_max_diff(&a, &a) == 0.0
+                && (signature_max_diff(&a, &b) - (225.0 / 255.0)).abs() < 1e-9
+                && signature_max_diff(&a, &[10, 20]) == 1.0
+                && signature_max_diff(&[], &[]) == 1.0
+        }),
     ]
 }
 
@@ -1503,6 +1565,15 @@ pub fn signature_diff(a: &[u8], b: &[u8]) -> f64 {
     }
     let sum: u64 = a.iter().zip(b.iter()).map(|(&x, &y)| x.abs_diff(y) as u64).sum();
     (sum as f64) / (a.len() as f64 * 255.0)
+}
+
+/// Maximum per-sample normalized difference between two frame signatures (1.0 when empty or mismatched lengths).
+pub fn signature_max_diff(a: &[u8], b: &[u8]) -> f64 {
+    if a.is_empty() || a.len() != b.len() {
+        return 1.0;
+    }
+    let max_d = a.iter().zip(b.iter()).map(|(&x, &y)| x.abs_diff(y)).max().unwrap_or(0);
+    (max_d as f64) / 255.0
 }
 
 /// True when the actual cursor moved past `threshold_px` on either axis from where Jarvis placed it.

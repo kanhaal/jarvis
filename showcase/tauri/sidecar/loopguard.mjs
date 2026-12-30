@@ -23,8 +23,13 @@ export const STUCK_MESSAGE = "these app steps keep failing: stop, take_screensho
 // pixels (click_at) are one goal, AT, wherever they land.
 const AT = 'act_in_app|@pixels';
 const goalOf = (name, args) => {
-  const s = name === 'act_in_app' && Array.isArray(args?.steps) ? args.steps.find((x) => x?.do === 'click' || x?.do === 'click_text' || x?.do === 'click_at') : null;
-  return !s ? null : s.do === 'click_at' ? AT : `${name}|${String(s.text ?? s.id ?? '').trim().toLowerCase()}`;
+  if (name !== 'act_in_app' || !Array.isArray(args?.steps)) return null;
+  const s = args.steps.find((x) => x?.do === 'click' || x?.do === 'click_text' || x?.do === 'click_at');
+  if (s) return s.do === 'click_at' ? AT : `${name}|${String(s.text ?? s.id ?? '').trim().toLowerCase()}`;
+  const f = args.steps.find((x) => x?.do === 'fill' || x?.do === 'choose');
+  if (!f) return null;
+  if (f.do === 'fill') return `${name}|fill:${String(f.field ?? '').trim().toLowerCase()}`;
+  return `${name}|choose:${String(f.field ?? '').trim().toLowerCase()}:${String(f.option ?? '').trim().toLowerCase()}`;
 };
 
 // Select all, or a delete key: a plan that clears what's there.

@@ -417,6 +417,8 @@ export function createLiveCall({
     },
     /** Busy: a call is open and something is going on in it (she's talking or thinking, or a tool runs). */
     busy: () => !!brain && !brain.quiet(),
+    /** True when an open Live call can accept injected text notes (non-Duplex). */
+    canTakeNews: () => !!brain && !brain.duplex,
     /** A background agent's news for the open call; false when there's no call to take it. */
     news(text) { if (!brain || brain.duplex) return false; brain.news(text); return true; },
   };

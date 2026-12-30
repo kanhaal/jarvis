@@ -28,8 +28,8 @@ export function sideThinking(provider, model, cap) {
   return LEVELS.indexOf(cap) < LEVELS.indexOf(lowest) ? cap : lowest;
 }
 
-async function once({ system, text, provider, model, cc, credsFor, cwd, signal, chatThinking }) {
-  const thinking = sideThinking(provider, model, chatThinking);
+async function once({ system, text, provider, model, cc, credsFor, cwd, signal, chatThinking, thinking: explicitThinking }) {
+  const thinking = explicitThinking !== undefined ? explicitThinking : sideThinking(provider, model, chatThinking);
   const common = { model, system, tools: [], maxTurns: 1, thinking, signal };
   const agent = cc
     ? new ClaudeCodeAgent({ ...common, executable: cc.executable, env: cc.env, cwd })
@@ -49,12 +49,12 @@ async function once({ system, text, provider, model, cc, credsFor, cwd, signal, 
 
 /**
  * One tool-less turn: { system, text, provider, model (the current one), cc (Claude Code route or null),
- * credsFor(modelId), cwd, signal, chatThinking (the chat's level, null when off) }. Runs on the summary model, then once more on the current model if that fails.
- * Resolves { text, model }.
+ * credsFor(modelId), cwd, signal, chatThinking (the chat's level, null when off), exactModel, thinking }. Runs on the
+ * summary model (unless exactModel is true), then once more on the current model if that fails. Resolves { text, model }.
  */
 export async function oneShot(o) {
   const signal = AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), ...(o.signal ? [o.signal] : [])]);
-  const first = summaryModelFor(o.provider, o.model);
+  const first = o.exactModel ? o.model : summaryModelFor(o.provider, o.model);
   try {
     return { text: await (o.run ?? once)({ ...o, model: first, signal }), model: first };
   } catch (e) {

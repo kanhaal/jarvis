@@ -152,9 +152,9 @@ export function findModelByName(name, candidates, defaults = {}) {
 }
 
 // ---------- automatic same-provider smart tier routing ----------
-const FAST_TIER_RE = /(?:^|[-_ /:])(flash|haiku|mini|nano|lite|fast|instant|small|8b|7b|4b|3b)(?:$|[-_ /:.])/;
+const FAST_TIER_RE = /(?:^|[-_ /:])(flash|haiku|mini|nano|lite|luna|fast|instant|small|8b|7b|4b|3b)(?:$|[-_ /:.])/;
 const FRONTIER_TIER_RE = /(?:^|[-_ /:])(opus|sonnet|pro|ultra|max|o1|o3|o4|codex|reasoning|sol|r1)(?:$|[-_ /:.])/;
-const COMPLEX_PROMPT_RE = /\b(architect|design a system|compare in detail|step[- ]by[- ]step|deep dive|analy[sz]e|refactor|debug|proof|theorem|essay|comprehensive|multi[- ]step|implement|build me|root cause|optimi[sz]e|migrate|migration|algorithm|security audit|write\s+(?:a|the)\s+(?:full|complete|entire))\b/i;
+const COMPLEX_PROMPT_RE = /\b(architect|design a system|compare in detail|step[- ]by[- ]step|deep dive|analy[sz]e|refactor|debug|proof|theorem|essay|comprehensive|multi[- ]step|implement|build me|root cause|optimi[sz]e|migrate|migration|algorithm|security audit|write\s+(?:a|the)\s+(?:full|complete|entire)|explain why|trade[- ]?offs?|pros and cons|benchmark|review (?:this|my) (?:code|pr|diff)|write a report|summarize .{0,40}(?:pdf|doc|file|repo))\b/i;
 
 /** Classifies a model id/name into 'fast', 'frontier', or 'standard'. */
 export function modelTier(id, name = '') {
@@ -164,6 +164,8 @@ export function modelTier(id, name = '') {
   return 'standard';
 }
 
+const INTERACTIVE_UI_RE = /\b(click|double.?click|right.?click|drag|fill|type|enter|paste|form|screenshot|play\s+.*game|read\s+my|reply|send|post|submit|scroll)\b/i;
+
 /** True for short, lightweight voice/UI/lookup turns suitable for a fast-tier model. */
 export function isSimpleTurn(text, { kinds = null } = {}) {
   const t = String(text ?? '').trim();
@@ -171,7 +173,9 @@ export function isSimpleTurn(text, { kinds = null } = {}) {
   if (isChitchat(t)) return true;
   const ks = kinds ?? jobKinds(t);
   if (t.length > 140 || /```/.test(t)) return false;
-  if (ks.some((k) => k === 'code' || k === 'agents' || k === 'draw')) return false;
+  if (/[^\x00-\x7f]/.test(t) && t.length > 60) return false;
+  if (ks.some((k) => k === 'code' || k === 'agents' || k === 'draw' || k === 'web')) return false;
+  if (ks.includes('computer') && INTERACTIVE_UI_RE.test(t)) return false;
   if (COMPLEX_PROMPT_RE.test(t)) return false;
   return true;
 }

@@ -732,7 +732,7 @@ export const PROTECTED_APP_ALIASES = new Map([
 
 export const SYSTEM_ACTIONS = {
   safe: new Set([
-    'battery', 'system_info',
+    'battery', 'system_info', 'disk_info', 'network_info', 'top_processes',
     'volume_get', 'volume_up', 'volume_down', 'volume_set', 'volume_mute', 'volume_unmute', 'volume_toggle_mute',
     'brightness_get', 'brightness_up', 'brightness_down', 'brightness_set',
     'wifi_status', 'bluetooth_status',
@@ -825,8 +825,12 @@ export function checkMediaAction({ action, service, query } = {}) {
 // ---------- workspace workflows ----------
 
 export const WORKFLOW_NAME = /^[a-z0-9][a-z0-9 _-]{0,39}$/i;
+const WORKFLOW_VAR_RE = /\{\{[a-zA-Z0-9_]{1,32}\}\}/g;
+const WORKFLOW_WIN_ACTIONS = new Set(['focus', 'maximize', 'minimize', 'restore', 'snap_left', 'snap_right']);
 
-/** Workspace workflow check: validates name, step count (1-12), and every step target via checkUrl/checkOpen. */
+const subWorkflowVars = (s) => String(s ?? '').replace(WORKFLOW_VAR_RE, 'jarvisvar');
+
+/** Workspace workflow check: validates name, step count (1-12), safe {{var}} placeholders, and every step via safety gates. */
 export function checkWorkflow({ name, steps = [] } = {}, home) {
   const wfName = String(name ?? '').trim();
   if (!WORKFLOW_NAME.test(wfName)) {
@@ -839,23 +843,55 @@ export function checkWorkflow({ name, steps = [] } = {}, home) {
     const kind = String(step?.kind ?? '').trim();
     const target = String(step?.target ?? '').trim();
     if (kind === 'url') {
-      const v = checkUrl(target);
+      const m = /^https?:\/\/([^/?#]+)/i.exec(target);
+      if (!m || /[{}]/.test(m[1])) {
+        const rawCheck = checkUrl(target);
+        return rawCheck.level === BLOCK ? rawCheck : verdict(BLOCK, 'URL placeholders are only allowed in the path, query, or fragment (not scheme or host).');
+      }
+      const v = checkUrl(subWorkflowVars(target));
       if (v.level === BLOCK) return v;
     } else if (kind === 'app') {
-      if (!target || /[/\\\x00-\x1f]/.test(target)) return verdict(BLOCK, `"${target}" isn't a valid app name.`);
-      const v = checkOpen(target, home);
+      const testTarget = subWorkflowVars(target);
+      if (!testTarget || /[/\\\x00-\x1f]/.test(testTarget)) return verdict(BLOCK, `"${target}" isn't a valid app name.`);
+      const v = checkOpen(testTarget, home);
       if (v.level !== SAFE) return verdict(BLOCK, v.reason || `"${target}" isn't allowed.`);
     } else if (kind === 'folder') {
-      if (!/^(?:~|\/|[a-z]:[\\/])/i.test(target)) return verdict(BLOCK, 'Folder steps must use a full path (starting with ~, /, or a drive letter).');
-      const v = checkOpen(target, home);
+      const testTarget = subWorkflowVars(target);
+      if (!/^(?:~|\/|[a-z]:[\\/])/i.test(testTarget)) return verdict(BLOCK, 'Folder steps must use a full path (starting with ~, /, or a drive letter).');
+      const v = checkOpen(testTarget, home);
       if (v.level !== SAFE) return verdict(BLOCK, v.reason || `"${target}" isn't allowed.`);
+    } else if (kind === 'focus_window') {
+      const testTarget = subWorkflowVars(target);
+      if (!testTarget || testTarget.length > 80 || /[/\\\x00-\x1f]/.test(testTarget)) {
+        return verdict(BLOCK, `"${target}" isn't a valid window target.`);
+      }
+      const wa = step?.win_action == null || step.win_action === '' ? 'focus' : String(step.win_action).trim().toLowerCase();
+      if (!WORKFLOW_WIN_ACTIONS.has(wa)) {
+        return verdict(BLOCK, `Unknown window action "${wa}".`);
+      }
+    } else if (kind === 'wait') {
+      const secs = Number(step?.seconds);
+      if (!Number.isFinite(secs) || secs < 0.2 || secs > 10) {
+        return verdict(BLOCK, 'Workflow wait steps must be between 0.2 and 10 seconds.');
+      }
+    } else if (kind === 'system') {
+      const act = String(step?.action ?? '').trim();
+      if (!act || act === 'quit_jarvis' || !SYSTEM_ACTIONS.safe.has(act)) {
+        return verdict(BLOCK, `System action "${act}" isn't allowed in a workflow.`);
+      }
+      const v = checkSystemAction({ action: act, level: step?.level, app: step?.app != null ? subWorkflowVars(step.app) : undefined });
+      if (v.level !== SAFE) return verdict(BLOCK, v.reason || `System action "${act}" isn't allowed in a workflow.`);
+    } else if (kind === 'media') {
+      const q = step?.query != null ? subWorkflowVars(step.query) : undefined;
+      const v = checkMediaAction({ action: step?.action, service: step?.service, query: q });
+      if (v.level !== SAFE) return verdict(BLOCK, v.reason || `Media action "${step?.action}" isn't allowed in a workflow.`);
     } else {
       return verdict(BLOCK, `Unknown workflow step kind "${kind}".`);
     }
-    if (step?.app != null && String(step.app).trim() !== '') {
-      const appName = String(step.app).trim();
+    if (step?.app != null && String(step.app).trim() !== '' && kind !== 'system') {
+      const appName = subWorkflowVars(String(step.app).trim());
       if (/[/\\\x00-\x1f]/.test(appName) || checkOpen(appName, home).level !== SAFE) {
-        return verdict(BLOCK, `"${appName}" isn't a valid app name.`);
+        return verdict(BLOCK, `"${step.app}" isn't a valid app name.`);
       }
     }
   }
@@ -868,14 +904,16 @@ export const WORKSPACE_SECRET_NAME = 'google-workspace-url';
 
 export const WORKSPACE_ACTIONS = {
   safe: new Set([
-    'test', 'gmail_list_unread', 'gmail_search', 'gmail_summarize', 'gmail_detect_urgent',
-    'calendar_get_events', 'drive_list_files', 'drive_read_doc', 'sheets_read', 'tasks_list',
+    'test', 'gmail_list_unread', 'gmail_search', 'gmail_read_thread', 'gmail_summarize', 'gmail_detect_urgent',
+    'calendar_get_events', 'drive_list_files', 'drive_search', 'drive_read_doc', 'sheets_read', 'tasks_list',
   ]),
   ask: new Set([
-    'gmail_draft_reply', 'calendar_create_event', 'drive_create_doc',
-    'drive_rename_file', 'drive_move_file', 'sheets_write', 'sheets_append', 'tasks_create',
+    'gmail_draft_reply', 'gmail_mark_read', 'gmail_archive',
+    'calendar_create_event', 'calendar_update_event',
+    'drive_create_doc', 'drive_rename_file', 'drive_move_file',
+    'sheets_write', 'sheets_append', 'tasks_create', 'tasks_complete',
   ]),
-  alwaysAsk: new Set(['gmail_send', 'drive_delete_file']),
+  alwaysAsk: new Set(['gmail_send', 'drive_delete_file', 'calendar_delete_event']),
 };
 
 const WORKSPACE_PATH_RE = /^\/(?:a\/macros\/[^/]+\/(?:s|macros\/s)|macros\/s)\/[a-zA-Z0-9_-]+\/exec$/;
@@ -938,7 +976,7 @@ export function checkWorkspaceUrl(url) {
 }
 
 /** Google Workspace action safety check: SAFE, ASK (with always flag), or BLOCK. */
-export function checkWorkspaceAction({ action, to, cc, bcc, subject, threadId, docId, fileId, targetFolderId, spreadsheetId, title, startTime, endTime } = {}) {
+export function checkWorkspaceAction({ action, to, cc, bcc, subject, threadId, query, docId, fileId, targetFolderId, spreadsheetId, title, startTime, endTime, eventId, taskId } = {}) {
   const act = String(action ?? '').trim();
   const known = WORKSPACE_ACTIONS.safe.has(act) || WORKSPACE_ACTIONS.ask.has(act) || WORKSPACE_ACTIONS.alwaysAsk.has(act);
   if (!act || !known) return verdict(BLOCK, 'Unknown Google Workspace action.');
@@ -956,9 +994,25 @@ export function checkWorkspaceAction({ action, to, cc, bcc, subject, threadId, d
     const subj = String(subject || '(No subject)').trim().slice(0, 80);
     return { ...verdict(ASK, `Send an email to ${toList.join(', ')}${extra ? ` (${extra})` : ''} (subject: "${subj}")?`), always: true };
   }
+  if (act === 'gmail_read_thread') {
+    if (!String(threadId ?? '').trim()) return verdict(BLOCK, 'threadId is required to read an email thread.');
+    return verdict(SAFE);
+  }
   if (act === 'gmail_draft_reply') {
     if (!String(threadId ?? '').trim()) return verdict(BLOCK, 'threadId is required to draft a reply.');
     return { ...verdict(ASK, 'Save a draft reply in Gmail?'), always: false };
+  }
+  if (act === 'gmail_mark_read') {
+    if (!String(threadId ?? '').trim()) return verdict(BLOCK, 'threadId is required to mark an email thread read.');
+    return { ...verdict(ASK, 'Mark that Gmail thread as read?'), always: false };
+  }
+  if (act === 'gmail_archive') {
+    if (!String(threadId ?? '').trim()) return verdict(BLOCK, 'threadId is required to archive an email thread.');
+    return { ...verdict(ASK, 'Archive that Gmail thread?'), always: false };
+  }
+  if (act === 'drive_search') {
+    if (!String(query ?? '').trim()) return verdict(BLOCK, 'query is required to search Google Drive.');
+    return verdict(SAFE);
   }
   if (act === 'drive_read_doc') {
     if (!String(docId ?? '').trim()) return verdict(BLOCK, 'docId is required to read a Google Doc.');
@@ -984,6 +1038,14 @@ export function checkWorkspaceAction({ action, to, cc, bcc, subject, threadId, d
     }
     return { ...verdict(ASK, `Create calendar event "${String(title).trim().slice(0, 80)}"?`), always: false };
   }
+  if (act === 'calendar_update_event') {
+    if (!String(eventId ?? '').trim()) return verdict(BLOCK, 'eventId is required to update a calendar event.');
+    return { ...verdict(ASK, 'Update that Google Calendar event?'), always: false };
+  }
+  if (act === 'calendar_delete_event') {
+    if (!String(eventId ?? '').trim()) return verdict(BLOCK, 'eventId is required to delete a calendar event.');
+    return { ...verdict(ASK, 'Delete that Google Calendar event?'), always: true };
+  }
   if (act === 'drive_create_doc') {
     return { ...verdict(ASK, `Create Google Doc "${String(title || 'Untitled Document').trim().slice(0, 80)}"?`), always: false };
   }
@@ -998,6 +1060,10 @@ export function checkWorkspaceAction({ action, to, cc, bcc, subject, threadId, d
   if (act === 'tasks_create') {
     if (!String(title ?? '').trim()) return verdict(BLOCK, 'title is required to create a task.');
     return { ...verdict(ASK, `Add Google Task "${String(title).trim().slice(0, 80)}"?`), always: false };
+  }
+  if (act === 'tasks_complete') {
+    if (!String(taskId ?? '').trim()) return verdict(BLOCK, 'taskId is required to complete a Google Task.');
+    return { ...verdict(ASK, 'Mark that Google Task as completed?'), always: false };
   }
   return verdict(SAFE);
 }
@@ -1326,15 +1392,15 @@ const inOwnDir = (abs, h, own) => {
   return all.every(within) || (process.platform === 'win32' && win && all.length === 2 && within(all[1]) && !hasSymlinkAncestor(abs));
 };
 
-/** file_ops safety gate: mkdir, move, copy, delete, stat. */
+/** file_ops safety gate: mkdir, move, copy, delete, trash, stat, hash, unzip. */
 export function checkFileOp({ action, path: p, dest = '', destExists = false } = {}, home, { own = null, readOnly = [] } = {}) {
   const act = String(action ?? '').trim().toLowerCase();
-  if (!['mkdir', 'move', 'copy', 'delete', 'stat'].includes(act)) {
+  if (!['mkdir', 'move', 'copy', 'delete', 'trash', 'stat', 'hash', 'unzip'].includes(act)) {
     return verdict(BLOCK, `Unknown file action "${act}".`);
   }
   if (!String(p ?? '').trim()) return verdict(BLOCK, 'A file path is required.');
   const h = slash(home);
-  if (act === 'stat') return checkRead(p, home);
+  if (act === 'stat' || act === 'hash') return checkRead(p, home);
   if (act === 'mkdir') return checkWrite(p, home, { exists: false, own, readOnly });
   if (act === 'copy') {
     if (!String(dest ?? '').trim()) return verdict(BLOCK, 'Destination path is required for copy.');
@@ -1342,6 +1408,16 @@ export function checkFileOp({ action, path: p, dest = '', destExists = false } =
     if (r.level === BLOCK) return r;
     const w = checkWrite(dest, home, { exists: !!destExists, own, readOnly });
     return { ...w, src: r.path, dest: w.path };
+  }
+  if (act === 'unzip') {
+    if (!String(dest ?? '').trim()) return verdict(BLOCK, 'Destination path is required for unzip.');
+    const r = checkRead(p, home);
+    if (r.level === BLOCK) return r;
+    const w = checkWrite(dest, home, { exists: !!destExists, own, readOnly });
+    if (w.level === BLOCK) return w;
+    if (inOwnDir(w.path, h, own)) return { ...verdict(SAFE), src: r.path, dest: w.path };
+    const reason = w.level === ASK ? w.reason : `Extract ${rel(r.path, h) || r.path} into ${rel(w.path, h) || w.path}?`;
+    return { ...verdict(ASK, reason), src: r.path, dest: w.path };
   }
   if (act === 'move') {
     if (!String(dest ?? '').trim()) return verdict(BLOCK, 'Destination path is required for move.');
@@ -1358,20 +1434,80 @@ export function checkFileOp({ action, path: p, dest = '', destExists = false } =
     const reason = w.level === ASK ? w.reason : `Move ${rel(r.path, h) || r.path} to ${rel(w.path, h) || w.path}?`;
     return { ...verdict(ASK, reason), src: r.path, dest: w.path };
   }
-  // delete
+  // delete / trash
   const abs = norm(p, h);
-  if (isBroadDir(abs, h)) return verdict(BLOCK, 'Deleting a whole folder like your home, Desktop or Documents is blocked.');
+  if (isBroadDir(abs, h)) return verdict(BLOCK, `${act === 'trash' ? 'Moving' : 'Deleting'} a whole folder like your home, Desktop or Documents is blocked.`);
   const r = checkRead(p, home);
   if (r.level === BLOCK) return r;
   const w = checkWrite(p, home, { exists: true, own, readOnly });
   if (w.level === BLOCK) return w;
   if (inOwnDir(abs, h, own)) return { ...verdict(SAFE), path: w.path };
-  return { ...verdict(ASK, `Delete ${rel(w.path, h) || w.path}?`), path: w.path };
+  const label = rel(w.path, h) || w.path;
+  return { ...verdict(ASK, act === 'trash' ? `Move ${label} to Trash?` : `Delete ${label}?`), path: w.path };
 }
 
-/** clipboard safety gate: only read and write are allowed. */
+/** clipboard safety gate: read, write, history, and paste are allowed. */
 export function checkClipboardAction({ action } = {}) {
   const act = String(action ?? '').trim().toLowerCase();
-  if (act === 'read' || act === 'write') return verdict(SAFE);
+  if (act === 'read' || act === 'write' || act === 'history' || act === 'paste') return verdict(SAFE);
   return verdict(BLOCK, `Unknown clipboard action "${act}".`);
 }
+
+/** Archive entry path safety gate: rejects absolute paths, Windows drives, control chars, and .. traversal (zip-slip). */
+export function checkArchivePath(entryName) {
+  const raw = String(entryName ?? '');
+  if (!raw || /[\x00-\x1f\x7f]/.test(raw)) return verdict(BLOCK, 'Invalid archive entry path.');
+  const normalized = raw.replace(/\\/g, '/');
+  if (normalized.startsWith('/') || /^[a-z]:/i.test(normalized)) {
+    return verdict(BLOCK, `Unsafe absolute archive path "${raw}".`);
+  }
+  const parts = normalized.split('/');
+  if (parts.some((seg) => seg === '..')) {
+    return verdict(BLOCK, `Unsafe archive path traversal "${raw}".`);
+  }
+  return verdict(SAFE);
+}
+
+/** search_files glob filter safety gate. */
+export function checkSearchGlob(glob) {
+  const g = String(glob ?? '').trim();
+  if (!g || g.length > 120) return verdict(BLOCK, 'Glob pattern must be 1 to 120 characters.');
+  if (g.startsWith('-') || g.includes('..') || /[;&|`$<>\n\r\x00-\x1f]/.test(g)) {
+    return verdict(BLOCK, `Invalid glob pattern "${g}".`);
+  }
+  return verdict(SAFE);
+}
+
+const GIT_INFO_ACTIONS = new Set(['status', 'diff', 'log', 'show', 'blame', 'branches', 'stash_list']);
+const GIT_REF_RE = /^[A-Za-z0-9._/@~^+-]+(?:\.{2,3}[A-Za-z0-9._/@~^+-]+)?$/;
+
+/** Read-only git_info safety gate: allowlisted subcommands, readable dir/file, safe ref, bounded limit. */
+export function checkGitInfo({ action, dir, ref, file, limit } = {}, home) {
+  const act = String(action ?? '').trim();
+  if (!GIT_INFO_ACTIONS.has(act)) return verdict(BLOCK, `Unknown git_info action "${act}".`);
+  const rDir = checkRead(dir || '.', home);
+  if (rDir.level === BLOCK) return rDir;
+  if (file != null && String(file).trim() !== '') {
+    const rawFile = String(file).trim();
+    if (/[\x00-\x1f\x7f]/.test(rawFile)) return verdict(BLOCK, 'Invalid file path.');
+    const fullFile = /^~(?=$|\/|\\)/.test(rawFile) || nodePath.isAbsolute(rawFile) || /^[a-z]:[\\/]/i.test(rawFile)
+      ? rawFile
+      : nodePath.join(rDir.path, rawFile);
+    const rFile = checkRead(fullFile, home);
+    if (rFile.level === BLOCK) return rFile;
+  }
+  if (ref != null && String(ref).trim() !== '') {
+    const r = String(ref).trim();
+    if (r.length > 120 || r.startsWith('-') || !GIT_REF_RE.test(r)) {
+      return verdict(BLOCK, `Invalid git ref "${r}".`);
+    }
+  }
+  if (limit != null) {
+    const n = Number(limit);
+    if (!Number.isInteger(n) || n < 1 || n > 50) {
+      return verdict(BLOCK, 'git_info limit must be an integer from 1 to 50.');
+    }
+  }
+  return { ...verdict(SAFE), dir: rDir.path };
+}
+

@@ -169,15 +169,23 @@ export function createEmbedder({
     }
   };
 
+  let lastModel = null;
   const safeCreds = async () => {
     if (!resolveCreds || Date.now() < cooldownUntil || typeof fetchImpl !== 'function') return null;
     try {
       const c = await resolveCreds();
-      return modelIdFor(c) ? c : null;
+      const id = modelIdFor(c);
+      if (!id) return null;
+      lastModel = id;
+      return c;
     } catch {
       return null;
     }
   };
+  async function activeModel() {
+    const c = await safeCreds();
+    return c ? modelIdFor(c) : null;
+  }
 
   const postJson = async (url, headers, body, ms) => {
     const ac = new AbortController();
@@ -306,6 +314,8 @@ export function createEmbedder({
   }
 
   return {
+    get model() { return lastModel; },
+    activeModel,
     embedQuery,
     embedDocuments,
     clearCache: () => queryCache.clear(),

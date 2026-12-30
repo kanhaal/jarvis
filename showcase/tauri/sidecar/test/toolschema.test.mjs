@@ -275,6 +275,80 @@ if (process.platform === 'darwin') {
     const clipSchema = resolveToolSchema(clipTool);
     assert.ok(!/"(oneOf|anyOf|allOf)"/.test(JSON.stringify(clipSchema)));
 
+    // read_file on local PNG, ZIP (listing + entry + blocking .env inside zip), and tail.
+    const pngBuf = Buffer.alloc(33);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(pngBuf, 0);
+    pngBuf.writeUInt32BE(13, 8); pngBuf.write('IHDR', 12, 'ascii');
+    pngBuf.writeUInt32BE(4, 16); pngBuf.writeUInt32BE(5, 20);
+    const pngPath = path.join(tmp, 'pic.png');
+    await fs.writeFile(pngPath, pngBuf);
+    const imgOut = await readFile.execute({ path: pngPath });
+    assert.equal(imgOut.content[1].type, 'image');
+    assert.match(imgOut.content[0].text, /4×5/);
+
+    const tailOut = await readFile.execute({ path: sample, tail: true, limit: 2 });
+    assert.match(tailOut, /delta baz\nepsilon/);
+
+    const zlib = await import('node:zlib');
+    const mkZip = (items) => {
+      const lp = [], cp = []; let off = 0;
+      for (const { name, data } of items) {
+        const nb = Buffer.from(name, 'utf8'), raw = Buffer.from(data, 'utf8'), comp = zlib.deflateRawSync(raw);
+        const lfh = Buffer.alloc(30); lfh.writeUInt32LE(0x04034b50, 0); lfh.writeUInt16LE(20, 4); lfh.writeUInt16LE(8, 8);
+        lfh.writeUInt32LE(comp.length, 18); lfh.writeUInt32LE(raw.length, 22); lfh.writeUInt16LE(nb.length, 26);
+        const cdh = Buffer.alloc(46); cdh.writeUInt32LE(0x02014b50, 0); cdh.writeUInt16LE(20, 4); cdh.writeUInt16LE(20, 6); cdh.writeUInt16LE(8, 10);
+        cdh.writeUInt32LE(comp.length, 20); cdh.writeUInt32LE(raw.length, 24); cdh.writeUInt16LE(nb.length, 28); cdh.writeUInt32LE(off, 42);
+        lp.push(lfh, nb, comp); cp.push(cdh, nb); off += lfh.length + nb.length + comp.length;
+      }
+      const cdSz = cp.reduce((n, b) => n + b.length, 0);
+      const eocd = Buffer.alloc(22); eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(items.length, 8); eocd.writeUInt16LE(items.length, 10);
+      eocd.writeUInt32LE(cdSz, 12); eocd.writeUInt32LE(off, 16);
+      return Buffer.concat([...lp, ...cp, eocd]);
+    };
+    const zipPath = path.join(tmp, 'pack.zip');
+    await fs.writeFile(zipPath, mkZip([{ name: 'readme.txt', data: 'hello zip' }, { name: '.env', data: 'TOP=SECRET' }]));
+    assert.match(await readFile.execute({ path: zipPath }), /readme\.txt/);
+    assert.equal(await readFile.execute({ path: zipPath, entry: 'readme.txt' }), 'hello zip');
+    await assert.rejects(readFile.execute({ path: zipPath, entry: '.env' }), /Blocked for safety/);
+
+    // search_files glob / files_only / context_lines.
+    const sfNode = await searchFilesInNode(tmp, 'export', { home: os.homedir(), glob: '*.js', filesOnly: true });
+    assert.match(sfNode, /src\/index\.js/);
+    assert.doesNotMatch(sfNode, /sample\.txt/);
+    const sfCtx = await searchFilesInNode(tmp, 'GAMMA', { home: os.homedir(), contextLines: 1 });
+    assert.match(sfCtx, /sample\.txt-2-beta baz/);
+    assert.match(sfCtx, /sample\.txt:3:GAMMA/);
+
+    // git_info blocks .ssh and works in a real temp git repo.
+    const gitTool = t.find((x) => x.name === 'git_info');
+    assert.ok(gitTool, 'git_info tool exists');
+    await assert.rejects(gitTool.execute({ action: 'status', dir: path.join(os.homedir(), '.ssh') }, {}), /Blocked for safety/);
+    const { execFileSync } = await import('node:child_process');
+    const repoDir = path.join(tmp, 'repo');
+    await fs.mkdir(repoDir, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: repoDir });
+    await fs.writeFile(path.join(repoDir, 'a.txt'), 'hi');
+    assert.match(await gitTool.execute({ action: 'status', dir: repoDir }, {}), /a\.txt/);
+
+    // file_ops hash & unzip.
+    assert.match(await fileOps.execute({ action: 'hash', path: batchFile }, {}), /sha256=[0-9a-f]{64}/);
+    const unzipDir = path.join(tmp, 'unzipped');
+    const uzOut = await fileOps.execute({ action: 'unzip', path: zipPath, dest: unzipDir }, {});
+    assert.match(uzOut, /Extracted 1 file\(s\)/);
+    assert.equal(await fs.readFile(path.join(unzipDir, 'readme.txt'), 'utf8'), 'hello zip');
+    assert.equal(await fs.stat(path.join(unzipDir, '.env')).then(() => true, () => false), false);
+
+    // clipboard read/history allowed when allowActions is off; write/paste blocked.
+    const { tools: offTools } = createTools({
+      allowActions: () => false, ui: () => {}, ask: async () => null, openUrl: noop, onCommitments: noop, showList: noop, fmtWhen: String, commitmentsText: () => '', userName: 'Test', workdir: tmp,
+    });
+    const offClip = offTools.find((x) => x.name === 'clipboard');
+    assert.equal(await offClip.execute({ action: 'history' }, {}), '(clipboard history is empty)');
+    await assert.rejects(offClip.execute({ action: 'write', text: 'x' }, {}), /switched off/);
+    await assert.rejects(offClip.execute({ action: 'paste', text: 'x' }, {}), /switched off/);
+    const offOps = offTools.find((x) => x.name === 'file_ops');
+    assert.match(await offOps.execute({ action: 'hash', path: batchFile }, {}), /sha256=/);
+
     console.log('edit_file/read_file/searchFilesInNode tests: passed');
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });

@@ -259,8 +259,9 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   await wait(40);
   assert.equal(s.latestFrame(500), null);
   paused = false;
-  await wait(40);
-  assert.equal(prevSigs.at(-1), '', 'next capture after pause sends empty prevSig');
+  const idxAfterPause = prevSigs.length;
+  for (let i = 0; i < 40 && prevSigs.length <= idxAfterPause; i++) await wait(10);
+  assert.equal(prevSigs[idxAfterPause], '', 'first capture after pause sends empty prevSig');
   assert.equal(s.latestFrame(500)?.data, 'frame-88', 'lastFrame restored after unpause');
   s.stop();
 }
