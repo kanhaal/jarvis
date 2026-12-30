@@ -215,7 +215,7 @@ export function typedAddress(target, steps) {
   const i = steps.findIndex((s) => s.do === 'type');
   if (i < 0 || !ADDRESS.test(String(steps[i].text ?? '').trim()) || /\.app$/i.test(steps[i].text)) return null;
   const bar = /address|search field|smart search|url|location|new tab|omnibox/i;
-  const before = steps.slice(0, i).every((s) => (s.do === 'key' && /^(cmd|command)\+(l|t)$/i.test(String(s.key).replace(/\s/g, ''))) || (s.do === 'click_text' && bar.test(s.text ?? '')));
+  const before = steps.slice(0, i).every((s) => (s.do === 'key' && /^(cmd|command|ctrl|control)\+(l|t)$/i.test(String(s.key).replace(/\s/g, ''))) || (s.do === 'click_text' && bar.test(s.text ?? '')));
   const ret = steps[i + 1]?.do === 'key' && /^(return|enter)$/i.test(String(steps[i + 1].key).trim());
   const after = steps.slice(i + 2).every((s) => s.do === 'wait');
   return before && ret && after ? String(steps[i].text).trim() : null;
@@ -419,6 +419,23 @@ export async function searchFilesInNode(dir, pattern, { home = HOME, maxChars = 
   return out.length ? clip(out.join('\n'), maxChars) : 'No matches.';
 }
 
+/** Filters rg/grep `path:line:text` lines so blocked secret paths inside an allowed folder are never leaked. */
+export function filterSearchOutput(stdout, dir, home = HOME) {
+  const text = String(stdout ?? '');
+  if (!text.trim()) return 'No matches.';
+  const kept = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (!line) continue;
+    const m = /^((?:[a-zA-Z]:[\\/])?.+?):(\d+):/.exec(line);
+    if (!m) continue;
+    const rawPath = m[1];
+    const absPath = path.isAbsolute(rawPath) || /^[a-zA-Z]:[\\/]/i.test(rawPath) ? rawPath : path.resolve(dir, rawPath);
+    if (checkRead(absPath, home).level === BLOCK) continue;
+    kept.push(line);
+  }
+  return kept.length ? kept.join('\n') : 'No matches.';
+}
+
 export function createTools({ allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, watchClicks = () => {}, onInkGone = () => {}, askShell = async () => ({ ok: false, error: 'Jarvis isn\'t running.' }), workdir = HOME, fileDir = () => '', readOnly = () => [], own = null, sideSearch = async () => null, pointScale = () => 'pixels', skipAllow = () => false, rememberAllow = true, jobs = null, skills = null, handsClient = null, fastActions = () => true, onScreenAction = () => {}, liveFrame = () => null, liveVision = () => false, onActBusy = () => {}, winWorker = null, fileIndex = null, allowOpen = true }) {
   // Relative paths (and run_command) start in workdir: ~/Jarvis for the chat, its own folder for an agent.
   // fileDir: where the file tools' relative paths and run_command start instead, when set (the chat's second brain,
@@ -471,6 +488,8 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   }
   async function hands(...args) {
     if (!HANDS) throw new Error('This needs the Jarvis app.');
+    const last = args.at(-1);
+    const callOpts = last && typeof last === 'object' && !Array.isArray(last) ? args.pop() : {};
     // Acting in an app may take the real cursor: meanwhile clicks go through the overlay, even where the Sidekick or
     // its bubble sits on the spot being clicked.
     const acting = args[0] === 'act';
@@ -485,9 +504,20 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       else if (ev.ev === 'step' && Array.isArray(ev.bounds) && ev.bounds.length === 4 && ev.bounds.every(Number.isFinite)) ui({ kind: 'hands', step: { bounds: ev.bounds } });
     } : undefined;
     let r;
-    try { r = await callHands(args, { timeout: 120_000, onLine, priority: acting ? 'high' : 'normal' }); } finally { if (acting) ui({ kind: 'hands', on: false }); }
-    let res;
-    try { res = JSON.parse(r.stdout.trim().split('\n').pop() || '{}'); } catch { throw new Error(`hands helper failed: ${r.stderr.trim().slice(0, 200) || 'no output'}`); }
+    try { r = await callHands(args, { timeout: 120_000, onLine, priority: acting ? 'high' : 'normal', ...(callOpts.signal ? { signal: callOpts.signal } : {}) }); } finally { if (acting) ui({ kind: 'hands', on: false }); }
+    const rawOut = String(r?.stdout ?? '').trim();
+    let res = null;
+    if (rawOut) {
+      try { res = JSON.parse(rawOut.split('\n').pop() || '{}'); } catch {
+        if (!r?.err) throw new Error(`hands helper failed: ${String(r?.stderr ?? '').trim().slice(0, 200) || 'no output'}`);
+      }
+    }
+    if (!res && r?.err) {
+      throw new Error(r.err.code === 'ABORT_ERR' || r.err.name === 'AbortError'
+        ? 'Stopped.'
+        : (r.err.message || String(r?.stderr ?? '').trim().slice(0, 200) || 'hands helper failed'));
+    }
+    res ??= {};
     if (res.ok === false && !res.cancelled) {
       if (process.platform === 'darwin' && /Accessibility/i.test(res.error ?? '')) {
         // Open the exact Settings pane (once a minute at most) so the fix is one click away.
@@ -497,26 +527,32 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       // What an act plan did before it stopped, in the helper's words.
       throw Object.assign(new Error(res.error || 'That did not work.'), Array.isArray(res.done) ? { done: res.done } : {}, res.ocr_tried ? { ocrTried: true } : {});
     }
+    if (r?.err && res.ok !== false && !res.cancelled) {
+      throw new Error(r.err.code === 'ABORT_ERR' || r.err.name === 'AbortError'
+        ? 'Stopped.'
+        : (r.err.message || String(r?.stderr ?? '').trim().slice(0, 200) || 'hands helper failed'));
+    }
     return res;
   }
-  async function focusWindow(target = 'front', action = 'focus') {
+  async function focusWindow(target = 'front', action = 'focus', ctx = null) {
     const t = String(target ?? 'front').trim() || 'front';
     const act = String(action || 'focus').trim().toLowerCase();
+    const sigOpt = ctx?.signal ? { signal: ctx.signal } : {};
     if (process.platform === 'win32') {
       if (act === 'snap_left' || act === 'snap_right') {
-        if (t !== 'front') await focusWindow(t, 'focus');
+        if (t !== 'front') await focusWindow(t, 'focus', ctx);
         const key = act === 'snap_left' ? 'win+left' : 'win+right';
-        const f = handsClient ? await handsClient.callJson(['key-fast', key], { timeout: 3000, priority: 'high' }).catch(() => null) : null;
+        const f = handsClient ? await handsClient.callJson(['key-fast', key], { timeout: 3000, priority: 'high', ...sigOpt }).catch(() => null) : null;
         if (f?.ok) return { ok: true, focused: true, action: act };
         if (HANDS) {
-          const r = await hands('act', JSON.stringify({ fast: true, skip_read: true, keep_front: true, steps: [{ do: 'key', key }] })).catch(() => null);
+          const r = await hands('act', JSON.stringify({ fast: true, skip_read: true, keep_front: true, steps: [{ do: 'key', key }] }), sigOpt).catch(() => null);
           if (r?.ok !== false) return { ok: true, focused: true, action: act };
         }
         return { ok: false };
       }
       if (['focus', 'maximize', 'minimize', 'restore'].includes(act) && HANDS) {
         const spec = t === 'front' || t.startsWith('window:') ? t : `app:${t}`;
-        const h = await hands('focus', spec, act).catch(() => null);
+        const h = await hands('focus', spec, act, sigOpt).catch(() => null);
         if (h?.ok && h.focused) return { ok: true, focused: true, app: h.window?.app || t, title: h.window?.title || '' };
       }
       if (winWorker && (!HANDS || winWorker.alive)) {
@@ -528,23 +564,24 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       return { ok: false };
     }
     if (process.platform === 'darwin' && act === 'focus' && t !== 'front' && !t.startsWith('window:')) {
-      const r = await run('open', ['-a', t]);
+      const r = await run('open', ['-a', t], sigOpt);
       if (!r.err) return { ok: true, focused: true, app: t, title: '' };
     }
     return { ok: false };
   }
-  async function readWindow(target = 'front') {
+  async function readWindow(target = 'front', ctx = null) {
     const t = String(target || 'front');
     const spec = t === 'front' ? 'front' : `app:${t}`;
+    const sigOpt = ctx?.signal ? { signal: ctx.signal } : {};
     const read = async () => {
       if (process.platform === 'win32') {
-        const res = await hands('ui', spec);
+        const res = await hands('ui', spec, sigOpt);
         const others = typeof res.otherWindows === 'number'
           ? res.otherWindows
-          : ((await hands('windows').catch(() => null))?.windows ?? []).filter((w) => w.app === res.window.app && w.id !== res.window.id).length;
+          : ((await hands('windows', sigOpt).catch(() => null))?.windows ?? []).filter((w) => w.app === res.window.app && w.id !== res.window.id).length;
         return [res, others];
       }
-      const [res, all] = await Promise.all([hands('ui', spec), hands('windows').catch(() => null)]);
+      const [res, all] = await Promise.all([hands('ui', spec, sigOpt), hands('windows', sigOpt).catch(() => null)]);
       return [res, (all?.windows ?? []).filter((w) => w.app === res.window.app && w.id !== res.window.id).length];
     };
     const [res, others] = await read().catch(async (err) => {
@@ -575,12 +612,13 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   }
 
   // The helper's screenshot: one window or app (even behind others), or the screen; shrunk by the helper itself.
-  async function handsShot(file, t) {
+  async function handsShot(file, t, ctx = null) {
     const spec = t === 'screen' || t === 'front' || t.startsWith('window:') ? t : `app:${t}`;
+    const sigOpt = ctx?.signal ? { signal: ctx.signal } : {};
     // On Windows with the persistent daemon, encode straight into memory (zero temp file write/read/unlink).
     let res = null;
     if (process.platform === 'win32' && handsClient) {
-      res = await hands('capture-mem', spec, '1568', '85').catch((e) => (/unknown command/i.test(String(e?.message ?? e)) ? null : Promise.reject(e)));
+      res = await hands('capture-mem', spec, '1568', '85', sigOpt).catch((e) => (/unknown command/i.test(String(e?.message ?? e)) ? null : Promise.reject(e)));
     }
     if (res?.data) {
       const size = Array.isArray(res.pixels) && res.pixels.length === 2 ? res.pixels : null;
@@ -596,7 +634,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     // Shot straight away, with nothing played on screen (Jarvis only shows a "looking" tag).
     // 1568 px is Claude's own cap; a bigger image gets shrunk again and its coordinates drift. The helper shrinks it
     // itself and says the final size; an older helper doesn't, so sips does it here.
-    res = await hands('capture', file, spec, '1568');
+    res = await hands('capture', file, spec, '1568', sigOpt);
     const size = Array.isArray(res.pixels) && res.pixels.length === 2 ? res.pixels : await fitImage(file);
     const bounds = res.window?.bounds ?? res.bounds;
     // area: what the picture covers when it's more than the window (its child windows too); bounds still tell
@@ -630,7 +668,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     const file = path.join(os.tmpdir(), `sidekick-${Date.now()}.jpg`);
     // Windows without the helper (or when it fails on the whole screen): PowerShell's screenshot below.
     const viaHands = process.platform === 'darwin' || (process.platform === 'win32' && HANDS);
-    const shot = viaHands ? await handsShot(file, t).catch((e) => { if (process.platform === 'win32' && t === 'screen') return null; throw e; }) : null;
+    const shot = viaHands ? await handsShot(file, t, ctx).catch((e) => { if (process.platform === 'win32' && t === 'screen') return null; throw e; }) : null;
     if (shot) return shot;
     if (process.platform === 'win32') {
       // DPI-aware (or scaled displays capture only the top-left part), shrunk to Claude's 1568 px cap, and the
@@ -748,16 +786,20 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   // When another window comes to the front, or that window moves or closes, the drawing no longer sits on what it was about.
   function watchStale() {
     if (!HANDS || ink.watch) return;
+    let checking = false;
     ink.watch = setInterval(async () => {
-      if (ink.active) return;
+      if (ink.active || checking) return;
       if (!windowBound()) { clearInterval(ink.watch); ink.watch = null; watchClicks(false); return; }
-      const [k, page] = await Promise.all([frontKey(), frontPage()]);
-      if (!windowBound()) return;
-      // Not read when it was drawn (the helper was slow): what's there now is what it's about.
-      if (!ink.front && k) ink.front = k;
-      if (!ink.page && page) ink.page = page;
-      if (k && k !== ink.front) screenChanged('window');
-      else if (page && page !== ink.page) screenChanged('page');
+      checking = true;
+      try {
+        const [k, page] = await Promise.all([frontKey(), frontPage()]);
+        if (!windowBound()) return;
+        // Not read when it was drawn (the helper was slow): what's there now is what it's about.
+        if (!ink.front && k) ink.front = k;
+        if (!ink.page && page) ink.page = page;
+        if (k && k !== ink.front) screenChanged('window');
+        else if (page && page !== ink.page) screenChanged('page');
+      } finally { checking = false; }
     }, 1500);
     ink.watch.unref?.();
   }
@@ -800,7 +842,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   };
   // Words read off a window's pixels (ocr-find): text in canvases and images too, which accessibility never sees.
   // Exact boxes in screen points; [] when it isn't there (or the helper can't read it).
-  const ocrFind = async (where, find) => (await hands('ocr-find', where, String(find), 'all').catch(() => null))?.matches ?? [];
+  const ocrFind = async (where, find, ctx = null) => (await hands('ocr-find', where, String(find), 'all', ...(ctx?.signal ? [{ signal: ctx.signal }] : [])).catch(() => null))?.matches ?? [];
   // Runs an act plan. A click_text the helper found no such text for (a page drawn in a canvas, like Google Docs,
   // has none in accessibility) is looked for in the window's pixels instead: one match, and the rest of the plan
   // runs from a click on the middle of those words, with the real cursor (a click without it presses the element
@@ -808,6 +850,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   // send or sign out ask first, as the helper does for click_text. An error after that is marked partial: steps
   // before the click have run, so the plan isn't to be run again whole.
   async function runAct(plan, ctx) {
+    const sigOpt = ctx?.signal ? { signal: ctx.signal } : {};
     if (process.platform !== 'win32' && Array.isArray(plan.steps) && plan.steps.some((s) => s.do === 'wait_for')) {
       const where = plan.window != null ? `window:${plan.window}` : plan.app ? `app:${plan.app}` : 'front';
       const done = [];
@@ -833,7 +876,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           let found = false;
           while (Date.now() < deadline) {
             if (ctx?.signal?.aborted) throw Object.assign(new Error('Stopped.'), { partial: done.length > 0 });
-            const res = await hands('find-text', where, q).catch(() => null);
+            const res = await hands('find-text', where, q, sigOpt).catch(() => null);
             if ((res?.matches ?? []).some((m) => m.match !== 'partial')) { found = true; break; }
             await new Promise((r) => setTimeout(r, 150));
           }
@@ -845,18 +888,18 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       }
       await flushSlice();
       if (lastRes) return { ...lastRes, done };
-      const ui = await hands('ui', where).catch(() => null);
+      const ui = await hands('ui', where, sigOpt).catch(() => null);
       return { ok: true, done, window: ui?.window ?? { id: plan.window ?? 0, app: plan.app ?? 'front', title: '' }, ...(ui?.controls ? { controls: ui.controls, texts: ui.texts ?? [] } : {}) };
     }
-    try { return await hands('act', JSON.stringify(plan)); } catch (err) {
+    try { return await hands('act', JSON.stringify(plan), sigOpt); } catch (err) {
       if (err?.ocrTried) throw err;
       const i = +(/^Step (\d+): no visible text "/.exec(String(err?.message ?? err))?.[1] ?? 0) - 1;
       const s = plan.steps[i];
       if (s?.do !== 'click_text' || s.near || !String(s.text ?? '').trim()) throw err;
       const where = plan.window != null ? `window:${plan.window}` : plan.app ? `app:${plan.app}` : 'front';
       const q = String(s.text).trim(), bare = q.replace(/[\s.:?!,;\u2026]+$/, '');
-      let hits = await ocrFind(where, q);
-      if (!hits.length && bare && bare !== q) hits = await ocrFind(where, bare); // reading can drop a trailing "?" or ":"
+      let hits = await ocrFind(where, q, ctx);
+      if (!hits.length && bare && bare !== q) hits = await ocrFind(where, bare, ctx); // reading can drop a trailing "?" or ":"
       // "What is my name?" on the line "1. What is my name?": a whole line (bar its list number) beats words inside one.
       if (hits.length > 1) { const whole = wholeLines(hits, [q, bare]); if (whole.length) hits = whole; }
       if (hits.length > 1) throw new Error(`Step ${i + 1}: "${q.replace(/"/g, "'")}" appears ${hits.length} times on screen, so I didn't guess which. Take a screenshot and use click_at on the one you mean.`);
@@ -868,7 +911,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       }
       const before = err.done ?? plan.steps.slice(0, i).map((x) => x.do);
       let res;
-      try { res = await hands('act', JSON.stringify({ ...plan, steps: [{ do: 'click_at', x: b[0] + b[2] / 2, y: b[1] + b[3] / 2, global: true, real: true, ...(s.button ? { button: s.button } : {}) }, ...plan.steps.slice(i + 1)] })); }
+      try { res = await hands('act', JSON.stringify({ ...plan, steps: [{ do: 'click_at', x: b[0] + b[2] / 2, y: b[1] + b[3] / 2, global: true, real: true, ...(s.button ? { button: s.button } : {}) }, ...plan.steps.slice(i + 1)] }), sigOpt); }
       catch (e) { throw Object.assign(e, { partial: true }); }
       return { ...res, done: [...before, `clicked "${q}" (read off the screen)`, ...(res.done ?? []).slice(1)] };
     }
@@ -1159,8 +1202,8 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       {
         name: 'list_windows', description: 'List the open app windows (app, title, id), front to back.',
         parameters: z.object({}),
-        execute: async () => {
-          const res = await hands('windows');
+        execute: async (_args, ctx) => {
+          const res = await hands('windows', ...(ctx?.signal ? [{ signal: ctx.signal }] : []));
           return res.windows.map((w) => `window:${w.id}  ${w.app}${w.title ? ` — ${w.title}` : ''}${w.frontApp ? '  (frontmost app)' : ''}`).join('\n') || 'No windows open.';
         },
       },
@@ -1168,7 +1211,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
         name: 'read_window',
         description: "List the buttons, links, fields, checkboxes and other controls in an app's front window (id, role, label, value), plus the text on screen and the text scrolled out of view above and below it, so you can read a whole page without scrolling or a screenshot. Needed before act_in_app steps that use ids. To mark or click something by its visible words you don't need this: use draw or click_text with text. target: 'front', an app name, or 'browser'.",
         parameters: z.object({ target: z.string().optional() }),
-        execute: async ({ target = 'front' }) => readWindow(target),
+        execute: async ({ target = 'front' }, ctx) => readWindow(target, ctx),
       },
       {
         name: 'act_in_app',
@@ -1197,7 +1240,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           const asked = String(target || 'front');
           const steps = given.filter((s) => !['read_window', 'take_screenshot', 'screenshot'].includes(s.do));
           // Only reading steps (models sometimes send read_window here): read the window instead of failing the call.
-          if (!steps.length) return readWindow(asked);
+          if (!steps.length) return readWindow(asked, ctx);
           if (!allowActions()) throw new Error(actionsOff);
           if (steps.some((s) => CHANGING.has(s.do))) agentChangesScreen();
           // "Type a web address into the browser's bar and press Return" is just opening a link: do that directly
@@ -1309,18 +1352,19 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           tab: z.string().max(120).optional(),
           target: z.string().max(120).optional(),
         }),
-        execute: async ({ tab, target = 'front' }) => {
+        execute: async ({ tab, target = 'front' }, ctx) => {
           const q = String(tab ?? '').trim();
           const t = String(target || 'front').trim() || 'front';
           const spec = t === 'front' || t.startsWith('window:') ? t : `app:${t}`;
+          const sigOpt = ctx?.signal ? { signal: ctx.signal } : {};
           if (!q || q.toLowerCase() === 'list') {
             if (process.platform === 'win32') {
-              const res = await hands('tabs', spec);
+              const res = await hands('tabs', spec, sigOpt);
               const tabs = Array.isArray(res?.tabs) ? res.tabs : [];
               if (!tabs.length) return 'No tabs found.';
               return tabs.map((tb, i) => `${tb.index ?? i + 1}. ${tb.title || '(untitled)'}${tb.selected ? ' (active)' : ''}`).join('\n');
             }
-            const res = await hands('ui', spec, 'controls');
+            const res = await hands('ui', spec, 'controls', sigOpt);
             const tabs = (res?.controls ?? []).filter((c) => c.role === 'tab');
             if (!tabs.length) return 'No tabs found.';
             return tabs.map((tb, i) => `${i + 1}. ${tb.label || '(untitled)'}${tb.focused ? ' (active)' : ''}`).join('\n');
@@ -1329,7 +1373,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           agentChangesScreen();
           lastRead = null;
           if (process.platform === 'win32') {
-            const res = await hands('switch-tab', spec, q);
+            const res = await hands('switch-tab', spec, q, sigOpt);
             if (lastShot) { lastShot.used = true; lastShot.usedAt = Date.now(); }
             if (res?.ok === false) {
               const avail = Array.isArray(res.tabs) && res.tabs.length
@@ -1341,14 +1385,15 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           }
           const ord = { first: '1', '1st': '1', second: '2', '2nd': '2', third: '3', '3rd': '3', fourth: '4', '4th': '4', fifth: '5', '5th': '5', sixth: '6', '6th': '6', seventh: '7', '7th': '7', eighth: '8', '8th': '8', ninth: '9', '9th': '9', last: '9', final: '9' };
           const n = ord[q.toLowerCase()] ?? (/^[1-9]$/.test(q) ? q : null);
+          const targetSpec = t === 'front' ? {} : t.startsWith('window:') ? { window: +t.slice(7) } : { app: t };
           if (n) {
             const key = `${process.platform === 'darwin' ? 'cmd' : 'ctrl'}+${n}`;
-            const res = await hands('act', JSON.stringify({ fast: true, skip_read: true, steps: [{ do: 'key', key }] }));
+            const res = await hands('act', JSON.stringify({ fast: true, skip_read: true, ...targetSpec, steps: [{ do: 'key', key }] }), sigOpt);
             if (lastShot) { lastShot.used = true; lastShot.usedAt = Date.now(); }
             if (res?.ok === false) throw new Error(res.error || `Couldn't switch to tab ${n}.`);
             return `Switched to tab ${n}.`;
           }
-          const res = await hands('act', JSON.stringify({ fast: true, skip_read: true, ...(t === 'front' ? {} : t.startsWith('window:') ? { window: +t.slice(7) } : { app: t }), steps: [{ do: 'click_text', text: q }] }));
+          const res = await hands('act', JSON.stringify({ fast: true, skip_read: true, ...targetSpec, steps: [{ do: 'click_text', text: q }] }), sigOpt);
           if (lastShot) { lastShot.used = true; lastShot.usedAt = Date.now(); }
           if (res?.ok === false) throw new Error(res.error || `No tab matching "${q}".`);
           return `Switched to tab "${q}".`;
@@ -1396,7 +1441,22 @@ A drawing stays until the user clears it or the window changes; your next drawin
         limit: z.number().int().min(1).max(2000).optional(),
       }),
       execute: async ({ path: p, offset, limit }) => {
-        const raw = await fs.readFile(allowed(checkRead(at(p), HOME)), 'utf8');
+        const filePath = allowed(checkRead(at(p), HOME));
+        const MAX_READ = 4 * 1024 * 1024;
+        let raw;
+        const st = await fs.stat(filePath);
+        if (st.size > MAX_READ && offset == null) {
+          const fh = await fs.open(filePath, 'r');
+          try {
+            const buf = Buffer.alloc(MAX_READ);
+            const { bytesRead } = await fh.read(buf, 0, MAX_READ, 0);
+            raw = buf.subarray(0, bytesRead).toString('utf8');
+          } finally {
+            await fh.close();
+          }
+        } else {
+          raw = await fs.readFile(filePath, 'utf8');
+        }
         if (offset == null && limit == null) return clip(raw, 60_000);
         const lines = raw.split(/\r?\n/);
         const total = lines.length;
@@ -1405,7 +1465,7 @@ A drawing stays until the user clears it or the window changes; your next drawin
         if (start > total) return `[Lines ${start}–${start} of ${total}: past end of file]`;
         const end = Math.min(total, start + count - 1);
         const body = lines.slice(start - 1, end).map((l, i) => `${start + i}: ${l}`).join('\n');
-        return clip(`[Lines ${start}–${end} of ${total}]\n${body}`, 60_000);
+        return clip(`[Lines ${start}–${end} of ${total}${st.size > MAX_READ && offset == null ? ' (preview of first 4 MB)' : ''}]\n${body}`, 60_000);
       },
     },
     {
@@ -1453,14 +1513,15 @@ A drawing stays until the user clears it or the window changes; your next drawin
     {
       name: 'search_files', description: `Search file contents under a specific folder for a text pattern (regex). Not your whole home folder: that trips macOS privacy prompts. To find files by name anywhere, use find_file.`,
       parameters: z.object({ pattern: z.string(), dir: z.string() }),
-      execute: async ({ pattern, dir }) => {
+      execute: async ({ pattern, dir }, ctx) => {
         const d = allowed(checkRead(at(dir), HOME, { recursive: true }));
+        const sigOpt = ctx?.signal ? { signal: ctx.signal } : {};
         // -e and -- keep a pattern like "--pre=cmd" from being read as an option (rg --pre runs programs).
-        let r = await run('rg', ['-n', '--max-count', '5', '--max-columns', '200', '-e', pattern, '--', d]);
+        let r = await run('rg', ['-H', '-n', '--max-count', '5', '--max-columns', '200', '-e', pattern, '--', d], sigOpt);
         if (r.err?.code === 'ENOENT') {
           if (handsClient?.callJson && pattern && !/[\\^$.*+?()[\]{}|]/.test(pattern)) {
             const g = await handsClient
-              .callJson(['grep-files', JSON.stringify({ dir: d, pattern, maxChars: 12_000, maxPerFile: 5, caseInsensitive: true })], { timeout: 10_000 })
+              .callJson(['grep-files', JSON.stringify({ dir: d, pattern, maxChars: 12_000, maxPerFile: 5, caseInsensitive: true })], { timeout: 10_000, ...sigOpt })
               .catch(() => null);
             if (g?.ok && Array.isArray(g.hits)) {
               const lines = [];
@@ -1472,10 +1533,10 @@ A drawing stays until the user clears it or the window changes; your next drawin
               return lines.length ? clip(lines.join('\n'), 12_000) : 'No matches.';
             }
           }
-          r = await run('grep', ['-rnI', '-m', '5', '-E', '-e', pattern, '--', d]);
+          r = await run('grep', ['-rnIH', '-m', '5', '-E', '-e', pattern, '--', d], sigOpt);
         }
         if (r.err?.code === 'ENOENT') return searchFilesInNode(d, pattern, { home: HOME, maxChars: 12_000 });
-        return clip(r.stdout || 'No matches.', 12_000);
+        return clip(filterSearchOutput(r.stdout, d, HOME), 12_000);
       },
     },
     {
@@ -1674,7 +1735,7 @@ A drawing stays until the user clears it or the window changes; your next drawin
           throw new Error(`${userName} said no, so the command didn't run.`);
         }
         const [sh, shArgs, shOpts] = shellFor(command);
-        const r = await run(sh, shArgs, { ...shOpts, cwd, timeout: Math.min(300, Math.max(5, timeout_sec ?? 60)) * 1000, env: { ...process.env, ...GIT_SAFE } });
+        const r = await run(sh, shArgs, { ...shOpts, cwd, timeout: Math.min(300, Math.max(5, timeout_sec ?? 60)) * 1000, env: { ...process.env, ...GIT_SAFE }, ...(ctx?.signal ? { signal: ctx.signal } : {}) });
         const out = clip((r.stdout + (r.stderr ? `\n[stderr]\n${r.stderr}` : '')).trim() || '(no output)', 12_000);
         if (r.err && r.err.code !== 0) throw new Error(`Exit ${r.err.code ?? r.err.signal}\n${out}`);
         return out;
@@ -1797,12 +1858,12 @@ A drawing stays until the user clears it or the window changes; your next drawin
         target: z.string().max(120).optional(),
         action: z.enum(['focus', 'maximize', 'minimize', 'restore', 'snap_left', 'snap_right']).optional(),
       }),
-      execute: async ({ target = 'front', action = 'focus' }) => {
+      execute: async ({ target = 'front', action = 'focus' }, ctx) => {
         const t = String(target || 'front').trim() || 'front';
         const act = String(action || 'focus').trim().toLowerCase();
         agentChangesScreen();
         lastRead = null;
-        const r = await focusWindow(t, act);
+        const r = await focusWindow(t, act, ctx);
         if (r?.ok && r.focused) {
           if (lastShot) { lastShot.used = true; lastShot.usedAt = Date.now(); }
           if (act === 'focus') return `Switched to ${r.app || t}${r.title ? ` (${r.title})` : ''}.`;

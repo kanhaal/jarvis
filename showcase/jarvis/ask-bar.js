@@ -28,8 +28,8 @@
   box-shadow: 0 18px 48px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .04) inset, 0 0 24px var(--accent-glow);
   color: var(--ink); cursor: text; will-change: transform, opacity;
   opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .16s cubic-bezier(.22, 1, .36, 1), visibility 0s .16s; }
-.ab[data-voice="ultron"] { --accent: #fb7185; --accent-glow: rgba(251, 113, 133, 0.24); --border: rgba(251, 113, 133, 0.38); }
-.ab[data-voice="edith"] { --accent: #60a5fa; --accent-glow: rgba(96, 165, 250, 0.24); --border: rgba(96, 165, 250, 0.38); }
+.ab[data-voice="ultron"] { --accent: #fb7185; --accent-soft: rgba(251, 113, 133, 0.24); --accent-glow: rgba(251, 113, 133, 0.24); --border: rgba(251, 113, 133, 0.38); }
+.ab[data-voice="edith"] { --accent: #60a5fa; --accent-soft: rgba(96, 165, 250, 0.24); --accent-glow: rgba(96, 165, 250, 0.24); --border: rgba(96, 165, 250, 0.38); }
 .ab.on { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity .16s cubic-bezier(.22, 1, .36, 1); }
 .ab-in { display: flex; align-items: flex-start; gap: 10px; padding: 10px 14px; background: transparent; color: var(--ink); }
 .ab-mark { flex: none; width: 7px; height: 7px; margin-top: 6px; border-radius: 999px; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
@@ -43,7 +43,7 @@
 .ab-in .ab-text::placeholder { color: var(--ink-3); opacity: 1; }
 /* 12.5px, as in the capsule: at 13.5px the dots under a final ي fall outside the 18px line and are cut off. */
 .ab-in .ab-text:dir(rtl) { font-size: 12.5px; font-family: "Jarvis Arabic RTL", "Martian Mono", "Jarvis Arabic", ui-monospace, Menlo, monospace; }
-.ab-in .ab-text::selection { background: rgba(103, 232, 249, .24); color: #ffffff; }
+.ab-in .ab-text::selection { background: var(--accent-soft, rgba(103, 232, 249, 0.24)); color: #ffffff; }
 @media (prefers-reduced-motion: reduce) { .ab, .ab.on { transition: none; } }
 @media (forced-colors: active) { .ab { border: 2px solid CanvasText; box-shadow: none; } .ab-mark { background: CanvasText; box-shadow: none; } }
 `;

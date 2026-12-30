@@ -401,4 +401,18 @@ for (const bad of [
   fp.clear();
 }
 
+{ // wasHandled() returns null when fast-path execution failed (ok === false).
+  const fp = createFastPath({
+    platform: 'win32',
+    allowActions: () => true,
+    home: '/tmp/u',
+    execute: async () => false,
+  });
+  fp.newTurn();
+  assert.equal(fp.feedPartial('mute'), true);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(fp.wasHandled('mute'), null, 'failed fast-path intent is not treated as handled');
+  fp.clear();
+}
+
 console.log('fastpath tests: passed');

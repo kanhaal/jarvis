@@ -39,6 +39,10 @@ static GENERATION: AtomicUsize = AtomicUsize::new(0);
 static CRASHES: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
 const BACKOFF_SECS: [u64; 3] = [1, 3, 10];
 
+pub(crate) fn reset_crashes() {
+    CRASHES.lock().unwrap().clear();
+}
+
 pub(crate) fn spawn_sidecar(app: &AppHandle) {
     let Some(node) = find_node() else {
         fallback_menu(app, "Jarvis is missing a part; reinstall it");
@@ -77,6 +81,10 @@ pub(crate) fn spawn_sidecar(app: &AppHandle) {
         }
     };
     *app.state::<Sidecar>().0.lock().unwrap() = child.stdin.take();
+    if generation > 1 {
+        let app_ready = app.clone();
+        let _ = app.run_on_main_thread(move || crate::broadcast_sidecar_status(&app_ready, "ready"));
+    }
     let stdout = child.stdout.take().expect("piped stdout");
     let pid = child.id();
     let app = app.clone();
@@ -105,9 +113,14 @@ pub(crate) fn spawn_sidecar(app: &AppHandle) {
         };
         let app2 = app.clone();
         if attempt > BACKOFF_SECS.len() {
-            let _ = app.run_on_main_thread(move || fallback_menu(&app2, "Jarvis stopped"));
+            let _ = app.run_on_main_thread(move || {
+                crate::broadcast_sidecar_status(&app2, "stopped");
+                fallback_menu(&app2, "Jarvis stopped");
+            });
             return;
         }
+        let app_st = app.clone();
+        let _ = app.run_on_main_thread(move || crate::broadcast_sidecar_status(&app_st, "restarting"));
         thread::sleep(Duration::from_secs(BACKOFF_SECS[attempt - 1]));
         if QUITTING.load(Ordering::SeqCst) || GENERATION.load(Ordering::SeqCst) != generation {
             return;

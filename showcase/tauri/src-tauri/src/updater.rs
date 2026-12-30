@@ -68,12 +68,23 @@ pub(crate) fn login_item(app: &AppHandle, set: Option<bool>) {
 /// signed releases ever replace this build, never upstream's.
 pub(crate) const UPDATES_ENABLED: bool = true;
 
+static UPDATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+struct UpdatingGuard;
+impl Drop for UpdatingGuard {
+    fn drop(&mut self) {
+        UPDATING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Checks the signed update feed (latest.json on the newest GitHub release). With `install`, downloads,
 /// verifies the signature, swaps the app in place and restarts. Progress goes to the sidecar as update_status.
 pub(crate) fn update(app: &AppHandle, install: bool) {
     use tauri_plugin_updater::UpdaterExt;
     if !UPDATES_ENABLED {
         to_sidecar(app, &json!({ "type": "update_status", "state": "off" }));
+        return;
+    }
+    if UPDATING.compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).is_err() {
         return;
     }
     let app = app.clone();
@@ -84,6 +95,7 @@ pub(crate) fn update(app: &AppHandle, install: bool) {
     #[cfg(not(target_os = "linux"))]
     let by_page = false;
     tauri::async_runtime::spawn(async move {
+        let _guard = UpdatingGuard;
         let status = |state: &str, extra: Value| {
             let mut m = json!({ "type": "update_status", "state": state });
             if let (Some(m), Some(e)) = (m.as_object_mut(), extra.as_object()) {
@@ -126,8 +138,15 @@ pub(crate) fn update(app: &AppHandle, install: bool) {
                     Err(e) => {
                         if stopped.load(std::sync::atomic::Ordering::SeqCst) {
                             crate::sidecar::QUITTING.store(false, std::sync::atomic::Ordering::SeqCst);
+                            let (tx, rx) = std::sync::mpsc::channel();
                             let app_r = app.clone();
-                            let _ = app.run_on_main_thread(move || crate::sidecar::spawn_sidecar(&app_r));
+                            let _ = app.run_on_main_thread(move || {
+                                crate::sidecar::spawn_sidecar(&app_r);
+                                let _ = tx.send(());
+                            });
+                            let _ = tauri::async_runtime::spawn_blocking(move || {
+                                let _ = rx.recv_timeout(Duration::from_secs(3));
+                            }).await;
                         }
                         status("error", json!({ "error": e.to_string() }));
                     }
@@ -217,7 +236,7 @@ $sc = $ws.CreateShortcut($lnk)
 $sc.TargetPath = $env:JARVIS_EXE
 $sc.Arguments = '--start'
 if ($env:JARVIS_WORKDIR) { $sc.WorkingDirectory = $env:JARVIS_WORKDIR }
-if ($env:JARVIS_HOTKEY) { $sc.Hotkey = $env:JARVIS_HOTKEY }
+if ($env:JARVIS_HOTKEY) { $sc.Hotkey = $env:JARVIS_HOTKEY } else { $sc.Hotkey = '' }
 $sc.Save()
 "#;
             let _ = Command::new("powershell.exe")

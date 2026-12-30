@@ -58,6 +58,7 @@ export function packVector(vec) {
 /** Safely reads a Float32Array back from a SQLite Buffer/Uint8Array with arbitrary byteOffset. */
 export function unpackVector(buf) {
   if (!buf || !buf.byteLength || buf.byteLength % 4 !== 0) return new Float32Array(0);
+  if (buf.byteOffset % 4 === 0) return new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4);
   const copy = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength).slice();
   return new Float32Array(copy.buffer);
 }
@@ -194,8 +195,10 @@ export function createEmbedder({
       }
       if (!res.ok) return null;
       return await res.json();
-    } catch {
-      cooldownUntil = Date.now() + COOLDOWN_MS;
+    } catch (err) {
+      if (err?.name !== 'AbortError' && err?.name !== 'TimeoutError') {
+        cooldownUntil = Date.now() + COOLDOWN_MS;
+      }
       return null;
     } finally {
       clearTimeout(timer);

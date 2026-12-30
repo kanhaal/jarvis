@@ -130,6 +130,8 @@
 .nc[data-mode="think"], .nc[data-mode="tool"] { --glow-a: #a9b6ff; --glow-b: #5a4dff; }
 .nc[data-mode="ask"] { --glow-a: #8ff5e0; --glow-b: #1fb5a0; }
 .nc[data-mode="error"] { --glow-a: #ffcf86; --glow-b: #ff6a2f; }
+.nc[data-look="ultron"] { --glow-a: #fb7185; --glow-b: #e11d48; --accent: #fda4af; }
+.nc[data-look="edith"] { --glow-a: #93c5fd; --glow-b: #2563eb; --accent: #60a5fa; }
 @property --glow-a { syntax: '<color>'; inherits: true; initial-value: #6fd6ff; }
 @property --glow-b { syntax: '<color>'; inherits: true; initial-value: #2a6bff; }
 .nc-mark { flex: none; color: #fff; font: 800 15px/1 "Doto", "Martian Mono", "Jarvis Arabic", ui-monospace, monospace;
@@ -213,6 +215,7 @@
 
   const el = document.createElement('div');
   el.className = 'nc drop'; // the capsule is the default; 'spread' is the alternative
+  el.dataset.look = 'jarvis';
   // Screen readers hear the reply once it's whole (and Allow questions, and errors), not every streamed word.
   const sr = document.createElement('p');
   sr.className = 'nc-sr';
@@ -502,7 +505,7 @@
     jst.happy = st.mode === 'done' ? 0.6 : 0;
     jst.mouth = playing ? (jst.voice > 0.35 ? 'talk2' : jst.voice > 0.08 ? 'talk1' : null) : st.mode === 'error' ? 'frown' : null;
     jst.brow = st.mode === 'think' || st.mode === 'tool' ? 'raised' : null;
-    const k = { put, L, th: () => 0 };
+    const k = { put, L, th: R.dither?.th ?? (() => 0) };
     const hud = st.look === 'ultron' ? R.ultron : st.look === 'edith' ? R.edith : st.look === 'jarvis' ? R.jarvis : null;
     const person = hud ? null : R.people?.[st.look];
     const pal = LOOK_PALS[st.look] ?? PAL;
@@ -538,9 +541,15 @@
   const PTS = 36;
   const wv = new Float32Array(PTS), wv2 = new Float32Array(PTS);
   let wpeak = 0.2;
+  const WAVE_COLORS = {
+    jarvis: ['rgba(70, 140, 255, .35)', 'rgba(80, 170, 255, .55)', '#3d8bff', '#e9fbff'],
+    ultron: ['rgba(225, 29, 72, .35)', 'rgba(251, 113, 133, .55)', '#e11d48', '#fff1f2'],
+    edith: ['rgba(37, 99, 235, .35)', 'rgba(96, 165, 250, .55)', '#3b82f6', '#eff6ff'],
+  };
   const drawWave = (t) => {
     const dpr = devicePixelRatio || 1, W = 64, H = 24;
-    if (wave.width !== W * dpr) { wave.width = W * dpr; wave.height = H * dpr; }
+    const tw = Math.round(W * dpr), th = Math.round(H * dpr);
+    if (wave.width !== tw || wave.height !== th) { wave.width = tw; wave.height = th; }
     wctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     wctx.clearRect(0, 0, W, H);
     const smp = R.voiceOut?.samples?.();
@@ -577,16 +586,18 @@
       for (let i = 1; i < PTS; i++) { const [x1, y1] = pt(i, k); wctx.quadraticCurveTo(x0, y0, (x0 + x1) / 2, (y0 + y1) / 2); x0 = x1; y0 = y1; }
       wctx.lineTo(x0, y0);
     };
+    const [echo, glow, shadow, core] = WAVE_COLORS[st.look] ?? WAVE_COLORS.jarvis;
     wctx.lineCap = 'round'; wctx.lineJoin = 'round';
     // An echo underneath, flipped and dim, then the glow, then a bright core.
-    path(-0.55); wctx.strokeStyle = 'rgba(70, 140, 255, .35)'; wctx.lineWidth = 1.2; wctx.shadowBlur = 0; wctx.stroke();
-    path(1); wctx.strokeStyle = 'rgba(80, 170, 255, .55)'; wctx.lineWidth = 3.2; wctx.shadowColor = '#3d8bff'; wctx.shadowBlur = 8; wctx.stroke();
-    path(1); wctx.strokeStyle = '#e9fbff'; wctx.lineWidth = 1.3; wctx.shadowBlur = 0; wctx.stroke();
+    path(-0.55); wctx.strokeStyle = echo; wctx.lineWidth = 1.2; wctx.shadowBlur = 0; wctx.stroke();
+    path(1); wctx.strokeStyle = glow; wctx.lineWidth = 3.2; wctx.shadowColor = shadow; wctx.shadowBlur = 8; wctx.stroke();
+    path(1); wctx.strokeStyle = core; wctx.lineWidth = 1.3; wctx.shadowBlur = 0; wctx.stroke();
   };
 
   const frame = (now) => {
-    const dt = Math.min(0.05, (now - last) / 1000); last = now;
     if (!el.classList.contains('on')) { raf = 0; return; }
+    if (now > 0 && last > 0 && now - last < 32 && !st.liq && !st.jelly) { raf = requestAnimationFrame(frame); return; }
+    const dt = Math.min(0.05, Math.max(0, (now - last) / 1000)); last = now;
     drawGlobe(dt);
     if (drop()) dropStep();
     else if (st.liq || goo.style.display === 'block') { st.liq = null; goo.style.display = 'none'; el.classList.remove('liquid'); }
@@ -607,8 +618,8 @@
       const k = Math.min(1, dt * (m === 'listen' || speak ? 8 : 5));
       st.gl = (st.gl ?? 0.3) + (l - (st.gl ?? 0.3)) * k;
       st.gr = (st.gr ?? 0.3) + (r - (st.gr ?? 0.3)) * k;
-      el.style.setProperty('--gl', st.gl.toFixed(3));
-      el.style.setProperty('--gr', st.gr.toFixed(3));
+      if (st.glSent == null || Math.abs(st.gl - st.glSent) >= 0.01) { st.glSent = st.gl; el.style.setProperty('--gl', st.gl.toFixed(3)); }
+      if (st.grSent == null || Math.abs(st.gr - st.grSent) >= 0.01) { st.grSent = st.gr; el.style.setProperty('--gr', st.gr.toFixed(3)); }
     }
     // The waveform: the voice while it talks, the mic while it listens.
     const playing = R.voiceOut?.playing?.();
@@ -785,7 +796,7 @@
     // The name on the capsule: the look's own (JARVIS, Sarah, …).
     set name(v) { $('.nc-mark').textContent = String(v || 'JARVIS'); if (st.open) apply(shape); },
     // The look in the lens: 'jarvis' (also for any look that's gone) or a person ('sarah', 'adrian', 'rita', 'ultren', 'glayos').
-    set look(v) { st.look = String(v || 'jarvis'); jst.swing = null; },
+    set look(v) { st.look = String(v || 'jarvis'); el.dataset.look = st.look; jst.swing = null; },
     set style(v) {
       const d = v === 'drop';
       if (d === drop()) return;

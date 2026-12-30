@@ -13,15 +13,15 @@
   let cv = null, ctx = null, raf = 0, cur = null;
   const strokes = [];
 
+  const fit = () => { if (!cv) return; const d = devicePixelRatio || 1; cv.width = Math.round(innerWidth * d); cv.height = Math.round(innerHeight * d); paint(); };
   function canvas() {
-    if (cv) return;
+    if (cv) { if (cv.width === 0) fit(); return; }
     cv = document.createElement('canvas');
     cv.setAttribute('aria-hidden', 'true');
     Object.assign(cv.style, { position: 'fixed', inset: '0', width: '100vw', height: '100vh', pointerEvents: 'none', zIndex: '2147483000' });
     document.body.appendChild(cv);
     ctx = cv.getContext('2d');
-    const fit = () => { const d = devicePixelRatio || 1; cv.width = Math.round(innerWidth * d); cv.height = Math.round(innerHeight * d); paint(); };
-    addEventListener('resize', fit);
+    addEventListener('resize', () => { if (strokes.length || cur) fit(); });
     fit();
   }
 
@@ -63,6 +63,7 @@
       ctx.strokeStyle = ACC; ctx.lineWidth = RADIUS * 2; ctx.stroke();
     }
     ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+    if (!moving && strokes.length === 0 && !cur) { cv.width = 0; cv.height = 0; raf = 0; return; }
     raf = moving ? requestAnimationFrame(paint) : 0;
   }
   const redraw = () => { if (!raf) raf = requestAnimationFrame(paint); };

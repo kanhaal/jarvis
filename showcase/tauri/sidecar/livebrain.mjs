@@ -28,9 +28,10 @@ const declCache = new WeakMap();
 /** The tools as Live function declarations: [{functionDeclarations}] for the session's config.tools (memoized per tools array). */
 export function liveDeclarations(tools, slow = SLOW_TOOLS, { compact = false } = {}) {
   if (!Array.isArray(tools)) return [{ functionDeclarations: [] }];
-  const sig = `${compact ? 1 : 0}:${slow?.size ?? 0}:${tools.length}:${tools[0]?.name ?? ''}:${tools.at(-1)?.name ?? ''}`;
+  const slowKey = slow ? [...slow].sort().join(',') : '';
+  const sig = `${compact ? 1 : 0}:${slowKey}:${tools.length}:${tools[0]?.name ?? ''}:${tools.at(-1)?.name ?? ''}`;
   const hit = declCache.get(tools);
-  if (hit && hit.sig === sig && hit.slow === slow) return hit.out;
+  if (hit && hit.sig === sig) return hit.out;
   const functionDeclarations = [];
   for (const t of tools) {
     let schema;
@@ -39,7 +40,7 @@ export function liveDeclarations(tools, slow = SLOW_TOOLS, { compact = false } =
     functionDeclarations.push({ name: t.name, description, parametersJsonSchema: schema, ...(slow.has(t.name) ? { behavior: 'NON_BLOCKING' } : {}) });
   }
   const out = [{ functionDeclarations }];
-  declCache.set(tools, { sig, slow, out });
+  declCache.set(tools, { sig, out });
   return out;
 }
 

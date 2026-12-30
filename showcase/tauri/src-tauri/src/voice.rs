@@ -15,12 +15,16 @@ static LIST_ID: AtomicU32 = AtomicU32::new(0);
 static START_ID: AtomicU32 = AtomicU32::new(0);
 /// Id of the Esc hotkey, held only while Jarvis is on screen (0 when it isn't).
 static ESC_ID: AtomicU32 = AtomicU32::new(0);
+/// False once stop_voice() or quitting starts, so a crashing helper never resurrects itself.
+static VOICE_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 thread_local! {
     // The hotkey manager must live on the main thread; it also owns the current show/hide hotkey.
     static HOTKEYS: RefCell<Option<(global_hotkey::GlobalHotKeyManager, [Option<global_hotkey::hotkey::HotKey>; 4])>> = const { RefCell::new(None) };
-    // The overlays that have Jarvis (or its card, or its ask field) on screen right now.
+    // The overlays that have Jarvis (or its card, or its ask field) on screen right now (holds global Esc).
     static ESC_UP: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+    // The overlays with any clickable region (including kept ink cards and background agent home, without holding Esc).
+    static CLICKABLE_UP: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
 }
 
 pub(crate) fn voice_binary() -> Option<PathBuf> {
@@ -28,6 +32,7 @@ pub(crate) fn voice_binary() -> Option<PathBuf> {
 }
 
 pub(crate) fn start_voice(app: &AppHandle) {
+    VOICE_WANTED.store(true, Ordering::SeqCst);
     let state = app.state::<Voice>();
     if state.0.lock().unwrap().is_some() {
         return;
@@ -95,6 +100,9 @@ pub(crate) fn start_voice(app: &AppHandle) {
         }
         if ours && state.1.fetch_add(1, Ordering::Relaxed) < 3 {
             thread::sleep(Duration::from_secs(1));
+            if crate::sidecar::QUITTING.load(Ordering::SeqCst) || !VOICE_WANTED.load(Ordering::SeqCst) {
+                return;
+            }
             let app2 = app.clone();
             let _ = app.run_on_main_thread(move || start_voice(&app2));
         }
@@ -102,6 +110,7 @@ pub(crate) fn start_voice(app: &AppHandle) {
 }
 
 pub(crate) fn stop_voice(app: &AppHandle) {
+    VOICE_WANTED.store(false, Ordering::SeqCst);
     let state = app.state::<Voice>();
     let child = state.0.lock().unwrap().take();
     if let Some(mut c) = child {
@@ -215,8 +224,7 @@ pub(crate) fn set_hotkey(slot: usize, accel: &str) -> Result<(), String> {
 /// Esc stops Jarvis's answer, or sends it away when it's idle (overlay host.js decides which). Global, so it
 /// works without clicking Jarvis first; that means other apps don't get Esc meanwhile, so it's held only
 /// while some overlay has Jarvis on screen. Must run on the main thread.
-pub(crate) fn set_esc(app: &AppHandle, label: &str, on: bool) {
-    use global_hotkey::hotkey::{Code, HotKey};
+pub(crate) fn set_esc(app: &AppHandle, label: &str, on: bool, interactive: Option<bool>) {
     let any = ESC_UP.with(|up| {
         let mut up = up.borrow_mut();
         if on {
@@ -228,7 +236,34 @@ pub(crate) fn set_esc(app: &AppHandle, label: &str, on: bool) {
         up.retain(|l| app.get_webview_window(l).is_some());
         !up.is_empty()
     });
+    let any_click = CLICKABLE_UP.with(|up| {
+        let mut up = up.borrow_mut();
+        if interactive.unwrap_or(on) {
+            up.insert(label.to_owned());
+        } else {
+            up.remove(label);
+        }
+        up.retain(|l| app.get_webview_window(l).is_some());
+        !up.is_empty()
+    });
     OVERLAY_UP.store(any, Ordering::Relaxed);
+    OVERLAY_CLICKABLE.store(any_click || any, Ordering::Relaxed);
+    update_esc_hotkey(any);
+}
+
+/// Clears all tracked overlay Escape/clickable state and releases global Escape before rebuilding overlays.
+pub(crate) fn clear_esc() {
+    ESC_UP.with(|up| up.borrow_mut().clear());
+    CLICKABLE_UP.with(|up| up.borrow_mut().clear());
+    OVERLAY_UP.store(false, Ordering::Relaxed);
+    OVERLAY_CLICKABLE.store(false, Ordering::Relaxed);
+    TYPING.store(false, Ordering::Relaxed);
+    INK_WAIT.store(false, Ordering::Relaxed);
+    update_esc_hotkey(false);
+}
+
+fn update_esc_hotkey(any: bool) {
+    use global_hotkey::hotkey::{Code, HotKey};
     HOTKEYS.with(|h| {
         let mut h = h.borrow_mut();
         let Some((manager, _)) = h.as_mut() else { return };
@@ -248,7 +283,7 @@ pub(crate) fn set_esc(app: &AppHandle, label: &str, on: bool) {
             #[cfg(target_os = "linux")]
             {
                 use global_hotkey::hotkey::Modifiers;
-                let _ = manager.register(HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT | Modifiers::SUPER), Code::F12));
+                let _ = manager.register(HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT | Modifiers::META), Code::F12));
             }
         }
     });

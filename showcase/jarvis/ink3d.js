@@ -86,8 +86,10 @@
     const gl = cv.getContext('webgl', { antialias: false, preserveDrawingBuffer: true, alpha: true });
     if (!gl) return null;
     const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
+    const vs = sh(gl.VERTEX_SHADER, VS);
+    const fs = sh(gl.FRAGMENT_SHADER, FS);
     const prog = gl.createProgram();
-    try { gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(prog); } catch (e) { console.error('ink3d', e); return null; }
+    try { gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog); } catch (e) { console.error('ink3d', e); return null; }
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return null;
     gl.useProgram(prog);
     const loc = { p: gl.getAttribLocation(prog, 'p'), n: gl.getAttribLocation(prog, 'n'), mvp: gl.getUniformLocation(prog, 'mvp'), model: gl.getUniformLocation(prog, 'model'), k: gl.getUniformLocation(prog, 'k'), eye: gl.getUniformLocation(prog, 'eye'), glass: gl.getUniformLocation(prog, 'glass') };
@@ -109,10 +111,11 @@
     const rad = Math.max(0.3, ...items.flatMap((it, n) => reach[n].map((q) => Math.hypot(...q.map((v, i) => v - c[i])) + it.r * 0.6)));
     const fit = mul(S(1 / rad, 1 / rad, 1 / rad), T(-c[0], -c[1], -c[2]));
     const px = new Uint8Array(gw * SS * gh * SS * 4), lv = new Uint8Array(gw * gh);
-    let lastT = -1, out = { gw, gh, lv, labels: [] };
+    let lastT = -1, out = { gw, gh, lv, labels: [] }, disposed = false;
     gl.enable(gl.DEPTH_TEST); gl.viewport(0, 0, gw * SS, gh * SS);
     return {
       frame(t) {
+        if (disposed) return out;
         // A slow turn, redrawn about 30 times a second.
         if (lastT >= 0 && Math.abs(t - lastT) < 1 / 30) return out;
         lastT = t;
@@ -148,6 +151,19 @@
         }
         out = { gw, gh, lv, labels };
         return out;
+      },
+      dispose() {
+        if (disposed) return;
+        disposed = true;
+        try {
+          for (const g of Object.values(cache)) { gl.deleteBuffer(g.p); gl.deleteBuffer(g.n); }
+          gl.deleteProgram(prog);
+          gl.deleteShader(vs);
+          gl.deleteShader(fs);
+          gl.getExtension('WEBGL_lose_context')?.loseContext();
+        } catch {}
+        cv.width = 0;
+        cv.height = 0;
       },
     };
   }

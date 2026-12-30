@@ -265,7 +265,7 @@ pub fn grep_files_json(spec_json: &str) -> Value {
             }
             let name = entry.file_name().to_string_lossy().into_owned();
             if ft.is_dir() {
-                if !skip_dirs.contains(name.as_str()) {
+                if !skip_dirs.contains(name.to_ascii_lowercase().as_str()) {
                     subdirs.push(entry.path());
                 }
                 continue;
@@ -407,10 +407,14 @@ mod tests {
         let root = &tmp.0;
         fs::create_dir_all(root.join(".agents/skills")).unwrap();
         fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        fs::create_dir_all(root.join("Build")).unwrap();
+        fs::create_dir_all(root.join("Dist")).unwrap();
         fs::write(root.join("a.txt"), "Hello World\nhello world\nHELLO again\n").unwrap();
         fs::write(root.join("unicode.md"), "Café au lait\nSaffron cardamom\n").unwrap();
         fs::write(root.join(".agents/skills/tip.md"), "Use Hello shortcut\n").unwrap();
         fs::write(root.join("node_modules/pkg/skip.js"), "Hello ignored\n").unwrap();
+        fs::write(root.join("Build/out.txt"), "Hello ignored build\n").unwrap();
+        fs::write(root.join("Dist/bundle.js"), "Hello ignored dist\n").unwrap();
         fs::write(root.join("bin.dat"), b"hello\0world").unwrap();
         fs::write(root.join("big.txt"), "hello\n".repeat(400)).unwrap();
 
@@ -421,6 +425,8 @@ mod tests {
         assert_eq!(a_hits.len(), 2);
         assert!(hits.iter().any(|h| h["rel"] == ".agents/skills/tip.md"));
         assert!(!hits.iter().any(|h| h["rel"].as_str().unwrap().contains("node_modules")));
+        assert!(!hits.iter().any(|h| h["rel"].as_str().unwrap().starts_with("Build/")));
+        assert!(!hits.iter().any(|h| h["rel"].as_str().unwrap().starts_with("Dist/")));
         assert!(!hits.iter().any(|h| h["rel"] == "bin.dat"));
         assert!(!hits.iter().any(|h| h["rel"] == "big.txt"));
 

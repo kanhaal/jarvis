@@ -23,8 +23,9 @@ export function checkSecondBrain(raw, home) {
   let real, h;
   try { if (!statSync(d).isDirectory()) return { ok: false, why: "That's a file, not a folder." }; real = realpathSync(d); } catch { return { ok: false, why: "I can't find that folder on this computer." }; }
   try { h = realpathSync(home); } catch { h = path.resolve(home); }
-  if (real === h) return { ok: false, why: 'Pick the second brain folder itself, not your whole home folder.' };
-  if (!real.startsWith(h + path.sep)) return { ok: false, why: 'The second brain folder has to be inside your home folder.' };
+  const sameCase = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+  if (sameCase(real) === sameCase(h)) return { ok: false, why: 'Pick the second brain folder itself, not your whole home folder.' };
+  if (!sameCase(real).startsWith(sameCase(h) + path.sep)) return { ok: false, why: 'The second brain folder has to be inside your home folder.' };
   return { ok: true, dir: d };
 }
 
@@ -82,7 +83,10 @@ function realOf(p) {
   }
 }
 const homeOf = (home) => { try { return realpathSync(home); } catch { return path.resolve(home); } };
-const inside = (p, dir) => p.startsWith(dir + path.sep);
+const inside = (p, dir) => {
+  const same = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+  return same(p).startsWith(same(dir) + path.sep);
+};
 
 /** One location's typed path → { ok, dir } or { ok: false, why }. Any location: a full path inside the home folder
  *  (where it really leads), not the home folder itself and not a file. It needn't exist yet. '' means unset. */

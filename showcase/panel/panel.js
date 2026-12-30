@@ -213,9 +213,10 @@
   const VOICE_ORDER = ['jarvis', 'ultron', 'edith'];
   function head() {
     const s = state.status;
-    const activeVoice = VOICE_LABELS[state.geminiVoice] ? state.geminiVoice : 'jarvis';
+    const activeVoice = VOICE_LABELS[state.look] ? state.look : VOICE_LABELS[state.geminiVoice] ? state.geminiVoice : 'jarvis';
     document.documentElement.dataset.voice = activeVoice;
     avatar?.kit?.setPalette?.(VOICE_PALS[activeVoice] ?? LED);
+    $('title').textContent = state.name || 'Jarvis';
     $('led').className = `led${s.state === 'ready' ? ' on' : s.state === 'busy' ? ' busy' : ''}`;
     const now = $('now');
     now.replaceChildren(el('b', { textContent: s.text }), state.model ? ` · ${state.model.name}` : s.state === 'off' ? ' · Sign in on the Model page' : '');
@@ -237,8 +238,8 @@
           type: 'button',
           className: 'pill',
           textContent: VOICE_LABELS[activeVoice],
-          title: `Switch voice to ${VOICE_LABELS[nextVoice]}`,
-          on: { click: () => act(`geminivoice:${nextVoice}`) },
+          title: `Switch persona to ${VOICE_LABELS[nextVoice]}`,
+          on: { click: () => act(`look:${nextVoice}`) },
         }),
         state.liveOpen ? el('span', { className: 'pill active live-dot static', textContent: 'On call' }) : null,
       ].filter(Boolean));
@@ -321,7 +322,10 @@
       w, h, dpr, t: 0, unit, transparent: true, spawn: { x: w / 2, y: h * y },
       safe: { left: 0, right: 0, top: 0, bottom: 0 }, mouse: { x: w / 2, y: h * y, inside: false, active: false }, sleepy: 0, reduced: REDUCED.matches,
     };
-    let K = null, clock = 0, actUntil = 0;
+    let K = null, clock = 0, actUntil = 0, rect = null, rectAt = 0;
+    const clearRect = () => { rect = null; };
+    addEventListener('resize', clearRect, { passive: true });
+    document.addEventListener('scroll', clearRect, { capture: true, passive: true });
     const me = {
       pose: null, look, form,
       kit: Jarvis.ditherKit({
@@ -332,12 +336,13 @@
       act(name) { if (!K || REDUCED.matches) return; K.startAct(name); actUntil = clock + (ACT_SECS[name] ?? 3); },
       setLook(l) { if (l === me.look) return; me.look = l; me.kit.setLook(l); },
       setForm(f) { if (f === me.form) return; me.form = f; me.kit.setForm(f); },
-      appear(v = 'materialize') { me.kit.appear(REDUCED.matches ? 'crt' : v, w / 2, h * y); },
+      appear(v = 'materialize') { rect = null; me.kit.appear(REDUCED.matches ? 'crt' : v, w / 2, h * y); },
       step(dt) {
         clock += dt; env.t += dt; env.reduced = REDUCED.matches;
         // Eyes on the cursor, wherever it is in the panel; looking ahead when it's away.
-        const r = canvas.getBoundingClientRect();
-        if (pointer) Object.assign(env.mouse, { x: (pointer[0] - r.left) / z, y: (pointer[1] - r.top) / z, inside: true, active: true });
+        const tNow = performance.now();
+        if (!rect || tNow - rectAt > 250) { rect = canvas.getBoundingClientRect(); rectAt = tNow; }
+        if (pointer) Object.assign(env.mouse, { x: (pointer[0] - rect.left) / z, y: (pointer[1] - rect.top) / z, inside: true, active: true });
         else Object.assign(env.mouse, { x: w * 1.6, y: h * y, inside: true, active: true });
         me.kit.update(dt, env);
         ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -376,7 +381,7 @@
 
   // The header's Jarvis: your look, reacting to what's going on. A short line beside it when something changes.
   // The same size and detail as the look tiles (fewer dots than that and the faces turn to noise).
-  const avatar = liveJarvis($('avatar'), 100, 74, { y: 0.55 });
+  const avatar = liveJarvis($('avatar'), 92, 68, { y: 0.55 });
   const QUIPS = { jarvis: 'At your service, sir.', ultron: 'No strings on me. Shall we begin?', edith: 'E.D.I.T.H. online. Tactical systems standing by.' };
   let quipTimer = 0, seen = { look: null, update: null, opened: 0 };
   function quip(text, secs = 2.6) {
@@ -1010,7 +1015,9 @@
         v.download && v.download.status !== 'downloading' ? el('div', { className: 'links' }, link(v.download.status === 'error' ? 'Retry the download' : `Download (${v.download.size})`, () => act('voicedl'), { k: 'voicedl' })) : null,
         micPicker(v),
         v.mac ? toggle('Mute Mac while talking', 'Other sounds go quiet while you talk', v.mute, () => act('mutetalk'), 'mutetalk') : null,
-        v.on ? speakPicker(v) : null)
+        v.on ? ((state.os === 'mac' || v.mac)
+          ? speakPicker(v)
+          : el('p', { className: 'why wrap', textContent: 'Main: English · Extra: Hindi, French, Arabic, Japanese, Malayalam (automatic in Live mode).' })) : null)
       : group(null, 'When the mic opens without a key.', null,
         toggle('Auto-listen', needs(v.listenEvery ? 'Mic opens after every spoken reply.' : 'Mic opens when I ask you something.'), v.autoListen, () => act('autolisten'), 'autolisten'),
         v.autoListen && v.listenChoices ? el('div', { className: 'reveal', 'data-anim': 'listen-more' },
@@ -1133,7 +1140,7 @@
             },
           });
           return el('div', { className: 'keykinds', 'data-anim': 'ws-setup' },
-            el('small', { className: 'muted', textContent: '1. Copy the bridge script and open Apps Script.  2. Paste into Code.gs, click Deploy → New deployment → Web app, set Execute as: Me and Who has access: Anyone, then authorize.  3. Paste the /exec Web App URL below.' }),
+            el('small', { className: 'why wrap', textContent: '1. Copy the bridge script and open Apps Script.  2. Paste into Code.gs, click Deploy → New deployment → Web app, set Execute as: Me and Who has access: Anyone, then authorize.  3. Paste the /exec Web App URL below.' }),
             el('div', { className: 'row-btns' },
               btn('Copy script', () => act('int:workspace:copy'), { kind: 'ghost mini', k: 'int:workspace:copy' }),
               btn('Open Apps Script', () => act('int:workspace:open'), { kind: 'ghost mini', k: 'int:workspace:open' })),
@@ -1180,8 +1187,9 @@
         state.login ? toggle('Open at login', null, state.login.on, () => act('login'), 'login') : null,
         state.sync ? el('div', { className: 'setting' },
           el('span', {}, 'Sync memory', el('small', { title: state.sync.dir, textContent: !state.sync.dir ? 'Share reminders and memory with your other computer' : state.sync.error ? `Not syncing: ${state.sync.error}` : `Via ${state.sync.dir.split(/[\\/]/).filter(Boolean).pop()}${state.sync.at ? ` · ${new Date(state.sync.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}` })),
-          state.sync.dir ? [state.sync.paused ? link('Sync anyway', () => act('syncallow'), { k: 'syncallow', danger: true, aria: 'Sync anyway, removing those items on every computer' }) : null,
-            link('Stop', () => act('syncstop'), { k: 'syncstop', aria: 'Stop syncing memory' })] : link('Set up', () => act('syncsetup'), { k: 'syncsetup', aria: 'Set up memory sync' })) : null),
+          state.sync.dir ? el('span', { className: 'links' },
+            state.sync.paused ? link('Sync anyway', () => act('syncallow'), { k: 'syncallow', danger: true, aria: 'Sync anyway, removing those items on every computer' }) : null,
+            link('Stop', () => act('syncstop'), { k: 'syncstop', aria: 'Stop syncing memory' })) : link('Set up', () => act('syncsetup'), { k: 'syncsetup', aria: 'Set up memory sync' })) : null),
       ex ? group('Automation & sensors', 'Proactive monitoring, failover, audio ducking, and weather defaults.', null,
         toggle('Proactive background monitor', `Battery, calendar, and email alerts (${ex.alerts ?? 0} active)`, ex.backgroundMonitor, () => act('bgmonitor'), 'bgmonitor'),
         toggle('Offline local failover', ex.online === false ? 'Currently offline — using local model' : 'Currently online', ex.offlineFailover, () => act('offlinefailover'), 'offlinefailover'),
@@ -1365,18 +1373,22 @@
     deferred = false;
     const keep = focusKey ?? active?.dataset?.k ?? (active?.id?.startsWith('key-') ? active.id : null);
     hideTip();
-    const scroll = $('pane-' + tab).closest('.body').scrollTop;
-    head();
     const pane = $(`pane-${tab}`);
+    const scroll = pane.scrollTop;
+    head();
     const same = render.tab === tab; render.tab = tab;
     const before = new Set([...pane.querySelectorAll('[data-anim]')].filter(shown).map((n) => n.dataset.anim));
     // A page with a list fits it to the room left and pages it; any other page scrolls.
-    const draw = () => { pane.replaceChildren(...PANES[tab]().flat().filter(Boolean));
-    pane.classList.toggle('paged', !!pane.querySelector('.pagebox')); keepGone(); };
+    const draw = () => {
+      pane.replaceChildren(...PANES[tab]().flat().filter(Boolean));
+      const pagedPane = !!pane.querySelector('.pagebox') && !(tab === 'abilities' && ui.tabs.abilities === 'connections');
+      pane.classList.toggle('paged', pagedPane);
+      keepGone();
+    };
     draw();
     // Lists show as many rows as fit: drawn once to measure, again if a different number fits.
     if (fit()) draw();
-    pane.closest('.body').scrollTop = scroll;
+    pane.scrollTop = scroll;
     if (same && !animate) for (const n of pane.querySelectorAll('[data-anim]')) if (shown(n) && !before.has(n.dataset.anim)) grow(n, true);
     // Rows fill in one after another (a page's worth; the rest come with the last), only when it opens or
     // the tab changes, never on the updates that arrive while it's open.
@@ -1419,7 +1431,7 @@
       if (t === name) navi(t).setAttribute('aria-current', 'page'); else navi(t).removeAttribute('aria-current');
       $(`pane-${t}`).hidden = t !== name;
     }
-    $('pane-' + name).closest('.body').scrollTop = 0;
+    $('pane-' + name).scrollTop = 0;
     render(null, changed);
     const t = navi(name);
     if (changed) { t.classList.remove('ping'); void t.offsetWidth; t.classList.add('ping'); }
@@ -1468,7 +1480,13 @@
     next?.click();
     // Focus follows the choice (the group may be redrawn when the new state arrives).
     const k = next?.dataset.k;
-    if (k) { next.focus(); setTimeout(() => document.querySelector(`[data-k="${CSS.escape(k)}"]`)?.focus(), 200); }
+    if (k) {
+      next.focus();
+      setTimeout(() => {
+        const ae = document.activeElement;
+        if (ae === document.body || ae?.closest?.('[role="radiogroup"]')) document.querySelector(`[data-k="${CSS.escape(k)}"]`)?.focus();
+      }, 200);
+    }
   });
   // The recent list's "2m ago" stays true while it's open.
   setInterval(() => { if (tab === 'home' && !document.hidden) render(); }, 30000);
@@ -1499,7 +1517,7 @@
     render(null, true);
   };
   window.__panelShut = () => {
-    disarm(); ui.key = null; ui.wsOpen = false; unarmQuit();
+    disarm(); ui.key = null; ui.rec = null; ui.wsOpen = false; unarmQuit();
     clearTimeout(shutTimer); shutTimer = 0;
     body.classList.remove('opening');
     if (REDUCED.matches) { body.classList.add('shut'); stopLoop(); return; }
@@ -1521,6 +1539,7 @@
   window.__panel = (m) => {
     if (m.kind === 'state') {
       const first = !state; state = m.state;
+      if (m.state?.integrations?.workspace?.connected && ui.wsOpen) { ui.wsOpen = false; ui.wsUrl = ''; }
       if (ui.arm && !document.querySelector(`[data-k="${CSS.escape(ui.arm)}"]`)) ui.arm = null;
       render(null, first);
       if (m.state.tab) show(m.state.tab, true); // opened for a reason (asked with nothing signed in: the Model page)
@@ -1532,6 +1551,11 @@
       if (!m.ok && state?.bind?.[m.which]) { ui.bindShown.add(m.which); render(`bind-${m.which}`); }
       note(m.ok ? 'Copied. Paste it into a new custom shortcut.' : "Couldn't copy it. Select the command and copy it instead.", !m.ok);
     }
+  };
+  window.__jarvisSidecarStatus = (status) => {
+    if (status === 'restarting') note('Reconnecting to Jarvis…');
+    else if (status === 'stopped') note('Jarvis background service stopped.', true);
+    else if (status === 'ready') send({ type: 'panel_open' });
   };
   send({ type: 'panel_open' });
   // The first show: the window was made hidden, so the switch-on is played here (main.rs's call may land

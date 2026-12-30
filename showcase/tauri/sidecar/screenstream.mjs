@@ -63,6 +63,9 @@ export function createScreenStream({
       pausedReason = reason;
       if (reason) {
         lastFrame = null;
+        lastSig = null;
+        lastSigB64 = '';
+        lastSentAt = 0;
         onPrivacyPause(reason);
       }
     }

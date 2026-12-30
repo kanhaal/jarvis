@@ -72,9 +72,18 @@
     sfx('pop');
   }
 
-  let last = performance.now();
+  const VOICE_PALS = {
+    jarvis: [[6, 12, 22], [18, 72, 108], [56, 189, 248], [165, 243, 252], [248, 250, 252]],
+    ultron: [[18, 8, 14], [96, 24, 42], [225, 29, 72], [253, 164, 175], [248, 250, 252]],
+    edith: [[6, 12, 26], [24, 58, 138], [59, 130, 246], [147, 197, 253], [248, 250, 252]],
+  };
+  let last = performance.now(), raf = 0;
   function frame(now) {
-    const dt = Math.min(1 / 30, (now - last) / 1000);
+    raf = 0;
+    if (document.hidden) return;
+    const minGap = reduced.matches ? 100 : 32;
+    if (now - last < minGap) { raf = requestAnimationFrame(frame); return; }
+    const dt = Math.min(0.1, (now - last) / 1000);
     last = now; clock += dt; env.t += dt; env.reduced = reduced.matches;
     // Eyes follow the cursor; when it's outside the window, they rest on the panel instead of wandering.
     // While the drawing demo runs, they watch its cursor instead.
@@ -103,8 +112,13 @@
     }
     voice.drawMeter(dt);
     penDemo.draw(dt);
-    requestAnimationFrame(frame);
+    raf = requestAnimationFrame(frame);
   }
+  const startLoop = () => { if (!raf && !document.hidden) { last = performance.now() - 100; raf = requestAnimationFrame(frame); } };
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { if (raf) { cancelAnimationFrame(raf); raf = 0; } }
+    else startLoop();
+  });
   function resize() {
     W = innerWidth; H = innerHeight; dpr = Math.min(2, devicePixelRatio || 1);
     canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
@@ -116,7 +130,7 @@
   addEventListener('pointermove', (e) => { Object.assign(env.mouse, { x: e.clientX, y: e.clientY, inside: true, active: true }); }, { passive: true });
   document.addEventListener('mouseleave', () => { env.mouse.active = false; });
   resize();
-  requestAnimationFrame(frame);
+  startLoop();
 
   // ---------------------------------------------------------------- shared bits
   let state = null, cur = -1;
@@ -802,7 +816,7 @@
     tryLabel() {
       const k = state?.keys, vm = state?.voiceModel; if (!k) return;
       const tl = $('try-label');
-      if (!isMac() && vm && vm.status !== 'ready') tl.replaceChildren(vm.status === 'downloading' ? `Try it once my voice has downloaded (${pctOf(vm)}%).` : 'Download my voice in step 2 to try it.');
+      if (!isMac() && state?.voiceMode !== 'live' && vm && vm.status !== 'ready') tl.replaceChildren(vm.status === 'downloading' ? `Try it once my voice has downloaded (${pctOf(vm)}%).` : 'Download my voice in step 2 to try it.');
       // Once talking worked, the next try teaches drawing (circle something while holding the keys).
       else if (canCircle() && keys.heard && !keys.drew) tl.replaceChildren('Now hold ', capsEl(capsFor(k.talk)), ' and circle something as you ask');
       // Wayland: a button stands in for the talk shortcut, which may not be bound yet.
@@ -884,7 +898,7 @@
     },
   };
 
-  for (const id of ['chords', 'write-chords', 'looks', 'sizes', 'ai-version']) $(id).addEventListener('keydown', (e) => {
+  for (const id of ['tts', 'chords', 'write-chords', 'looks', 'sizes', 'ai-version']) $(id)?.addEventListener('keydown', (e) => {
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
     e.preventDefault();
     const btns = [...$(id).children], i = btns.findIndex((b) => b.getAttribute('aria-checked') === 'true');
@@ -1435,6 +1449,9 @@
       case 'state': {
         const first = !state;
         state = msg;
+        const vKey = VOICE_PALS[msg.look] ? msg.look : VOICE_PALS[msg.liveVoice] ? msg.liveVoice : VOICE_PALS[msg.geminiVoice] ? msg.geminiVoice : 'jarvis';
+        document.documentElement.dataset.voice = vKey;
+        sidekick.setPalette?.(VOICE_PALS[vKey]);
         $('lite-switch').setAttribute('aria-checked', String(!!msg.lite));
         if (Jarvis.sfx) Jarvis.sfx.enabled = msg.sound !== false;
         if (first) { sidekick.setLook?.(msg.look); sidekick.setForm?.(msg.size); }
@@ -1476,6 +1493,7 @@
         break;
     }
   };
+  window.__jarvisSidecarStatus = (status) => { if (status === 'ready') send({ type: 'ob_hello' }); };
   // Move the window from the top strip; double-click does nothing (no zoom for a fixed-size guide).
   $('drag').addEventListener('mousedown', (e) => { if (e.button === 0 && e.detail === 1) invoke('drag_window').catch(() => {}); });
   send({ type: 'ob_hello' });

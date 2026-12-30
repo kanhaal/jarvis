@@ -237,4 +237,32 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   s.stop();
 }
 
+{ // setPaused clears lastSig so the next unpaused capture sends empty prevSig and restores lastFrame.
+  const prevSigs = [];
+  let paused = false;
+  const s = createScreenStream({
+    enabled: () => true,
+    intervalMs: 25,
+    heartbeatMs: 10_000,
+    sendFrame: () => {},
+    capture: async ({ prevSig }) => {
+      prevSigs.push(prevSig);
+      if (paused) return { ok: true, skipped: 'hands_off', app: '1Password' };
+      return frame(88);
+    },
+  });
+  s.start();
+  await wait(15);
+  assert.equal(prevSigs[0], '');
+  assert.equal(s.latestFrame(500)?.data, 'frame-88');
+  paused = true;
+  await wait(40);
+  assert.equal(s.latestFrame(500), null);
+  paused = false;
+  await wait(40);
+  assert.equal(prevSigs.at(-1), '', 'next capture after pause sends empty prevSig');
+  assert.equal(s.latestFrame(500)?.data, 'frame-88', 'lastFrame restored after unpause');
+  s.stop();
+}
+
 console.log('screenstream tests: passed');

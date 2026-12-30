@@ -85,7 +85,7 @@ export function toolHint(name, args) {
     case 'list_files': return 'Scanning folder';
     case 'search_files': return clip(a.pattern ? `Searching: ${a.pattern}` : 'Searching code', 48);
     case 'find_file': return clip(a.query ? `Finding: ${a.query}` : 'Finding files', 48);
-    case 'file_ops': return clip(a.op ? `Files: ${a.op}` : 'Organizing files', 48);
+    case 'file_ops': return clip((a.action || a.op) ? `Files: ${a.action || a.op}` : 'Organizing files', 48);
     case 'run_command': return 'Running command';
     case 'search_documents': return clip(a.query ? `Notes: ${a.query}` : 'Searching notes', 48);
     case 'act_in_app': return clip(a.target ? `Acting in ${a.target}` : 'Acting in app', 48);

@@ -767,6 +767,7 @@ function routeTo(pick) {
   return true;
 }
 function routeBack() {
+  stickyPick = null; stickyUntil = 0;
   if (!routed) return;
   config.provider = defaultPick.provider; config.model = defaultPick.model; routed = null; defaultPick = null; agent = null;
   logLine('route', { slot: 'default' });
@@ -1600,6 +1601,10 @@ function applyPendingFold() {
   const s = f.session, next = applyFold(s.messages, f.plan, f.summary);
   if (!next) { logLine('compact_dropped', { session: s.id, why: 'history changed' }); saveSession(s); return; }
   archiveFolded(s.id, s.messages.slice(f.plan.start, f.plan.end)).catch((e) => console.error('[store] archive failed', e.message));
+  const removed = Math.max(0, (f.plan.end - f.plan.start) - 1);
+  if (typeof s.memorizedIdx === 'number') s.memorizedIdx = Math.min(next.length, Math.max(1, s.memorizedIdx - removed));
+  const keptMsgs = new Set(next);
+  for (const k of liveBlocks.keys()) { if (!keptMsgs.has(k)) liveBlocks.delete(k); }
   s.messages = next;
   saveSession(s);
   agent = null; lastInput = null; // rebuilt from the folded history; Claude Code is re-seeded (its resume no longer matches)
@@ -1640,7 +1645,7 @@ async function memoryPassNow(s, why) {
   const t0 = Date.now();
   try {
     const sideRouted = await sideRoute();
-    if (!sideRouted) return [];
+    if (!sideRouted) return null;
     const out = await memoryFacts({ messages, name: userName, facts: listFacts(), clean: stripNote, ask: (o) => oneShot({ ...sideRouted, ...o }) });
     if (!out) return [];
     const model = out.model;
@@ -1649,7 +1654,7 @@ async function memoryPassNow(s, why) {
     return learned;
   } catch (e) {
     logLine('memory_failed', { why, session: s.id, ms: Date.now() - t0, error: String(e?.message ?? e).slice(0, 300) });
-    return [];
+    return null;
   }
 }
 const MEM_CUE_RE = /\b(remember|prefer|always|never|favorite|favourite|my browser|my folder|my project|my group|my workspace|i use|i work|call me|my name)\b/i;
@@ -1673,8 +1678,8 @@ function scheduleClassicMemory(lastUserText = '') {
     const endIdx = s.messages.length;
     if (endIdx <= startIdx) return;
     const slice = s.messages.slice(startIdx, endIdx);
-    memoryPass({ id: s.id, messages: slice }, 'idle').then(() => {
-      if (s === session) s.memorizedIdx = Math.max(s.memorizedIdx ?? 0, endIdx);
+    memoryPass({ id: s.id, messages: slice }, 'idle').then((res) => {
+      if (res !== null && s === session) s.memorizedIdx = Math.max(s.memorizedIdx ?? 0, endIdx);
     }).catch(() => {});
   }, wait);
   classicMemTimer.unref?.();
@@ -1727,10 +1732,12 @@ const toolNames = new Map(); // tool call id → tool name (tool_call_end doesn'
 // Activity log: ~/Jarvis/Data/logs/YYYY-MM-DD.log, one line per event, kept 7 days. What Sidekick did and how it
 // went (tools, steps, timings, errors), for working out what went wrong. Typed text is reduced to its length.
 const LOG_DIR = path.join(DATA_DIR, 'logs');
+let logDirReady = null;
 const logLine = (kind, data) => {
   const now = new Date(), day = now.toLocaleDateString('en-CA');
   const line = `${now.toISOString()} ${kind} ${typeof data === 'string' ? data : JSON.stringify(data)}\n`;
-  fs.mkdir(LOG_DIR, { recursive: true, mode: 0o700 }).then(() => fs.appendFile(path.join(LOG_DIR, `${day}.log`), line, { mode: 0o600 })).catch(() => {});
+  logDirReady ??= fs.mkdir(LOG_DIR, { recursive: true, mode: 0o700 }).catch(() => { logDirReady = null; });
+  logDirReady.then(() => fs.appendFile(path.join(LOG_DIR, `${day}.log`), line, { mode: 0o600 })).catch(() => {});
 };
 
 // ---------- problems ----------
@@ -2053,7 +2060,7 @@ const liveCall = createLiveCall({
   onClose: () => { screenStream.stop(); fastPath.clear(); },
   log: logLine,
   inkStarted: (id, seg) => ink.started(id, seg),
-  onCheckpoint: (slice, upto) => memoryPass({ id: 'live', messages: slice }, 'live_checkpoint').then(() => { liveMemorizedIdx = Math.max(liveMemorizedIdx, upto); }),
+  onCheckpoint: (slice, upto) => memoryPass({ id: 'live', messages: slice }, 'live_checkpoint').then((res) => { if (res !== null) liveMemorizedIdx = Math.max(liveMemorizedIdx, upto); }),
   // A hung-up call gets the memory pass a Classic conversation gets when it ends (logged as memory, why live_<how>).
   onEnd: (messages, why) => {
     const tail = messages.slice(liveMemorizedIdx);
@@ -3230,7 +3237,7 @@ async function onMenu(id, via) {
   else if (id.startsWith('talk:') && HOTKEYS_OK) keysFromPanel({ talk: id.slice(5).split('+') });
   else if (id.startsWith('shortcut:') && HOTKEYS_OK) {
     const [, which, accel] = id.split(':');
-    if (['summon', 'snap', 'list'].includes(which)) keysFromPanel({ [which]: accel });
+    if (['summon', 'snap', 'list', 'forceStart'].includes(which)) keysFromPanel({ [which]: accel });
   } else if (id.startsWith('login:')) oauthLogin(id.slice(6));
   else if (id.startsWith('key:')) apiKeyLogin(id.slice(4));
   else if (id.startsWith('signout:')) signOut(id.slice(8));
@@ -3573,7 +3580,7 @@ async function onHighlight(area) {
 async function onSpoken(text, area) {
   if (!area?.file) {
     const handled = fastPath.wasHandled(text);
-    if (handled) { if (handled.intent?.kind !== 'quit_jarvis') say(handled.ack, 'happy'); return; }
+    if (handled && (handled.ack || handled.intent?.kind === 'quit_jarvis')) { if (handled.intent?.kind !== 'quit_jarvis') say(handled.ack, 'happy'); return; }
     return enqueue(text, { interrupt: true, image: takeSnap(), byVoice: true });
   }
   try {
@@ -3744,7 +3751,7 @@ async function onGuide(m) {
   // A service picked in the guide that already has its key: it speaks from now on (voice goes on if it was text).
   else if (m.type === 'ob_tts') { await setTts(m.provider); if (speech.on && tts().id === m.provider) await setReplies('voice'); }
   else if (m.type === 'ob_geminivoice') setGeminiVoice(m.voice);
-  else if (m.type === 'ob_livevoice') { if (setLiveVoice(config, m.voice, GEMINI_VOICES)) saveConfig(); obState(); } // the next Live call speaks in it
+  else if (m.type === 'ob_livevoice') { if (setLiveVoice(config, m.voice, GEMINI_VOICES)) { saveConfig(); syncVoicePreset(); menu(); } obState(); } // the next Live call speaks in it
   else if (m.type === 'ob_studiovoice' && typeof m.voice === 'string') setStudioVoice(m.voice);
   else if (m.type === 'ob_studiocheck') { await speech.checkLocal(); obState(); }
   else if ((m.type === 'ob_fishkey' || m.type === 'ob_geminikey') && typeof m.key === 'string') {
@@ -4100,6 +4107,7 @@ setTimeout(() => {
   if (cachedGeminiVoiceKey) warmGenAIClient(cachedGeminiVoiceKey).catch(() => {});
   try { liveDeclarations(tools, SLOW_TOOLS, { compact: config.fastActions !== false }); } catch {}
   handsClient?.warm();
+  winWorker?.warm?.();
   fileIndex.warm();
 }, 250).unref?.();
 // Windows 11: the tray icon is shown next to the clock once (wintray.mjs); after that, hiding it again is up to them.

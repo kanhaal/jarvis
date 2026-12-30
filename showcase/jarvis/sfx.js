@@ -132,7 +132,24 @@
     expand: (X, t) => { [0, 1, 2].forEach((i) => tone(X, t + i * 0.035, { wave: 'p12', f0: 700 + i * 260, dur: 0.04, vol: 0.14 })); },
   };
 
-  const start = () => { if (!live) { const ac = new AudioContext(); live = rig(ac, ac.destination); } live.ac.resume(); unlocked = true; };
+  let idleTimer = 0;
+  const clearTimer = () => { if (idleTimer && typeof clearTimeout === 'function') clearTimeout(idleTimer); idleTimer = 0; };
+  const scheduleSuspend = () => {
+    clearTimer();
+    if (typeof setTimeout !== 'function') return;
+    idleTimer = setTimeout(() => { if (live?.ac?.state === 'running') live.ac.suspend?.()?.catch?.(() => {}); }, 30_000);
+  };
+  const detachUnlock = () => {
+    removeEventListener('pointerdown', start, { capture: true });
+    removeEventListener('keydown', start, { capture: true });
+  };
+  const start = () => {
+    if (!live) { const ac = new AudioContext(); live = rig(ac, ac.destination); }
+    unlocked = true;
+    const p = live.ac.resume?.();
+    if (live.ac.state === 'running') { detachUnlock(); scheduleSuspend(); }
+    else if (p?.then) p.then(() => { if (live?.ac?.state === 'running') { detachUnlock(); scheduleSuspend(); } }, () => {});
+  };
   if (window.JARVIS_AUTOSOUND) start();
   addEventListener('pointerdown', start, { capture: true });
   addEventListener('keydown', start, { capture: true });
@@ -141,11 +158,14 @@
     names: Object.keys(SOUNDS),
     play(name, arg) {
       const fn = SOUNDS[name];
-      if (!fn || !enabled || !unlocked || !live || live.ac.state !== 'running') return;
+      if (!fn || !enabled || !unlocked || !live) return;
+      if (live.ac.state === 'suspended') live.ac.resume?.()?.catch?.(() => {});
+      else if (live.ac.state !== 'running') return;
       const now = live.ac.currentTime;
       if (now - (last[name] ?? -1) < (GAP[name] ?? 0.09)) return;
       last[name] = now;
       fn(live, now + 0.005, arg);
+      scheduleSuspend();
     },
     // Offline render, used to check length and loudness of each sound.
     async render(name, secs = 1.2, arg) {

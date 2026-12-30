@@ -132,7 +132,8 @@ export function newsDesk({ gates, news, markTold, enqueue, say, signedIn, userNa
 }
 
 const realOr = (p) => { try { return fs.realpathSync.native(p); } catch { return null; } };
-const within = (a, dir) => !!a && !!dir && (a === dir || a.startsWith(dir + path.sep));
+const normCase = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+const within = (a, dir) => { if (!a || !dir) return false; const an = normCase(a), dn = normCase(dir); return an === dn || an.startsWith(dn + path.sep); };
 const expandHome = (p) => String(p).replace(/^~(?=$|\/|\\)/, os.homedir());
 const sameFile = (a, b) => {
   try { const x = fs.statSync(a), y = fs.statSync(b); return x.isFile() && y.isFile() && x.size === y.size && fs.readFileSync(a).equals(fs.readFileSync(b)); } catch { return false; }
@@ -518,15 +519,18 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
 
   function answer(id, allow) {
     const a = agents.get(String(id)), p = procs.get(String(id));
-    if (!a?.ask || !p) return false;
+    if (!a?.ask || !p?.child?.connected) return false;
     p.child.send({ t: 'reply', id: a.ask.id, value: !!allow });
     resume(a);
     return true;
   }
+  const samePath = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
   const inside = (a, p) => {
     const real = (() => { try { return fs.realpathSync.native(p); } catch { return null; } })();
+    if (!real) return null;
+    const rn = samePath(real);
     const dirs = [a.dir, ...(a.delivered ?? [])].map((d) => { try { return fs.realpathSync.native(d); } catch { return null; } }).filter(Boolean);
-    return real && dirs.some((d) => real === d || real.startsWith(d + path.sep)) ? real : null;
+    return dirs.some((d) => { const dn = samePath(d); return rn === dn || rn.startsWith(dn + path.sep); }) ? real : null;
   };
   // A file it made, opened from its tile: only inside its folder (or a delivered copy), and a script is shown in
   // its folder instead of run.
@@ -562,7 +566,7 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
   async function steer(id, message) {
     const a = agents.get(String(id)), p = procs.get(String(id));
     if (!a) throw new Error(`No agent ${id}. The ids are in the Agents part of the live state.`);
-    if (p && (a.state === 'working' || a.state === 'waiting')) {
+    if (p?.child?.connected && (a.state === 'working' || a.state === 'waiting')) {
       p.child.send({ t: 'steer', text: withWords(message, userName, config.userWords?.()) });
       return `Passed on to ${a.id}. It takes it into account ${steersAfterTurn(a.model?.route) ? 'after its current turn' : 'right away'}.`;
     }

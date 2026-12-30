@@ -29,7 +29,7 @@ const goalOf = (name, args) => {
 
 // Select all, or a delete key: a plan that clears what's there.
 const wipes = (args) => (Array.isArray(args?.steps) ? args.steps : []).some((x) => x?.do === 'key'
-  && /^((cmd|command|meta)\+a|delete|backspace|forward_?delete)$/i.test(String(x.key ?? '').replace(/\s/g, '')));
+  && /^((cmd|command|meta|ctrl|control)\+a|delete|backspace|forward_?delete)$/i.test(String(x.key ?? '').replace(/\s/g, '')));
 const sorted = (v) => (Array.isArray(v) ? v.map(sorted)
   : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
 /** What makes two calls "the same action": the tool and its arguments, except that scrolls are the same scroll on the

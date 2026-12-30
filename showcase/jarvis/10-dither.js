@@ -536,7 +536,7 @@
 
       // Plugins (the agent layer) get the kit's drawing helpers and can drive the pose.
       const kit = {
-        o, m, face, sq, hands, PAL, L, th, put, disc, line, setPx, spawn, S, startAct,
+        o, m, face, sq, hands, get PAL() { return PAL; }, get L() { return L; }, th, put, disc, line, setPx, spawn, S, startAct,
         get P() { return P; }, get R() { return R; }, get gw() { return gw; }, get gh() { return gh; }, get t() { return t; },
         get busy() { return !!act; },
         appear, vanish,

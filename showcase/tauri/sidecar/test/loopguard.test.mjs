@@ -270,7 +270,7 @@ assert.equal(LOOP_LIMIT, 3);
   const [act4] = guardTools([{ name: 'act_in_app', execute: async (args) => { if (args.steps[0].do !== 'click_at') throw new Error('Step 1: no visible text "x" in Chrome.'); return 'done.\nNow showing: Doc'; } }], { request: () => 1, goals: true });
   const go4 = (steps) => act4.execute({ target: 'front', steps }, {}).then(() => 'ok', (e) => (e.message === STUCK_MESSAGE ? 'stuck' : e.message));
   for (const t of ['a', 'b', 'c']) await go4(ct(t));
-  for (const k of ['cmd+a', 'Command + A', 'delete', 'backspace']) assert.equal(await go4([{ do: 'click_at', x: 1, y: 1 }, { do: 'key', key: k }, { do: 'type', text: 'x' }]), 'stuck', `no ${k} once stuck`);
+  for (const k of ['cmd+a', 'Command + A', 'ctrl+a', 'Control+A', 'delete', 'backspace']) assert.equal(await go4([{ do: 'click_at', x: 1, y: 1 }, { do: 'key', key: k }, { do: 'type', text: 'x' }]), 'stuck', `no ${k} once stuck`);
   // Before stuck, a click that works still starts its goal over.
   assert.equal(await act2.execute({ target: 'front', steps: at(1, 1) }, {}), 'done.\nNow showing: Doc');
 }

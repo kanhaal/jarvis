@@ -43,7 +43,7 @@
   // app below until the mouse moves. Linux sends its click areas on a timer of its own (below).
   if (!LINUX) setInterval(() => {
     if (!cursor || !window.Jarvis?.ptr) return;
-    if (getAgent() && !up() && !hot) return;
+    if (getAgent() && !interactive() && !hot) return;
     setHot(Jarvis.ptr(cursor[0], cursor[1]) && !handsBusy && !Jarvis.game);
   }, 180);
   // macOS: a fullscreen game is in front (fullscreen.rs). It holds the cursor, so every click is its own and the
@@ -90,8 +90,8 @@
   const NAMES = { jarvis: 'J.A.R.V.I.S.', ultron: 'Ultron', edith: 'E.D.I.T.H.' };
   field.setAttribute('aria-label', 'Message for Jarvis');
   field.autocomplete = 'off'; field.spellcheck = false;
-  document.addEventListener('DOMContentLoaded', () => document.body.appendChild(field));
   if (document.body) document.body.appendChild(field);
+  else document.addEventListener('DOMContentLoaded', () => document.body.appendChild(field), { once: true });
 
   let ask = null;
   const bar = Jarvis.askBar;
@@ -427,7 +427,6 @@
         reportSaid(e.speech);
         for (const j of [current, ...jobs]) if (j && j.result === undefined) settle(j.id, true);
         if (capR()) N().fail(e.message);
-        else if (notchOn()) N().close();
         else a.say(e.message, { mood: 'concerned' });
         break;
     }
@@ -665,6 +664,7 @@
   // A voice turn counts too: on macOS the sidekick steps away while the mic is on and until the answer shows.
   // So does a Live call, open or being made: Esc hangs it up, the same hang-up as a tap of the talk chord.
   const up = () => !!(liveOn || getAgent()?.visible || Jarvis.notch?.active || ask || Jarvis.panel?.isOpen || Jarvis.ink?.playing || Jarvis.ink?.loose || Jarvis.ink?.reminding || hearing || waveTurn || Jarvis.voiceOut?.playing());
+  const interactive = () => !!(up() || Jarvis.ink?.hasCards || (Jarvis.homeRects?.()?.length > 0));
   function onEsc() {
     dropAutoListen();
     const a = getAgent();
@@ -680,11 +680,16 @@
     Jarvis.notch?.close();
     if (a.visible) a.hide();
   }
-  let escUp = null;
+  let escUp = null, intUp = null;
   setInterval(() => {
-    const on = up();
-    if (on !== escUp) { escUp = on; invoke('esc_watch', { on }).catch(() => { escUp = null; }); }
+    const on = up(), intOn = interactive();
+    if (on !== escUp || intOn !== intUp) {
+      escUp = on; intUp = intOn;
+      invoke('esc_watch', { on, interactive: intOn }).catch(() => { escUp = null; intUp = null; });
+    }
   }, 250);
+
+  window.__jarvisSidecarStatus = (status) => { if (status === 'ready') send({ type: 'ui_ready' }); };
 
   // Start hidden in auto mode and tell the brain we're listening. It replies with the sound setting,
   // and a greeting wave unless the setup guide is about to open.

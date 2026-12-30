@@ -77,7 +77,15 @@
   let sched = []; // the reply's chunks: [start, duration]
   const isOver = (x) => { over.add(x); if (over.size > 20) over.delete(over.values().next().value); };
 
+  let idleTimer = 0;
+  const clearTimer = () => { if (idleTimer && typeof clearTimeout === 'function') clearTimeout(idleTimer); idleTimer = 0; };
+  const scheduleSuspend = () => {
+    clearTimer();
+    if (!ac || live.length > 0 || typeof setTimeout !== 'function') return;
+    idleTimer = setTimeout(() => { if (ac && live.length === 0 && ac.state === 'running') ac.suspend?.()?.catch?.(() => {}); }, 30_000);
+  };
   const ctx = () => {
+    clearTimer();
     if (!ac) {
       // Use the system's native output rate (e.g. 48 kHz on Windows WASAPI) to avoid 24 -> 44.1 -> 48 kHz double resampling.
       ac = new AudioContext({ latencyHint: 'interactive' });
@@ -103,6 +111,7 @@
     const oldGain = replyGain; replyGain = null;
     if (!ac || !live.length) {
       if (oldGain) { try { oldGain.disconnect?.(); } catch {} }
+      scheduleSuspend();
       return;
     }
     const t = ac.currentTime, old = live; live = [];
@@ -110,6 +119,7 @@
     target.gain.cancelScheduledValues(t); target.gain.setValueAtTime(target.gain.value, t); target.gain.linearRampToValueAtTime(0, t + 0.04);
     for (const s of old) { try { s.stop(t + 0.05); } catch { /* not started */ } }
     if (oldGain) setTimeout(() => { try { oldGain.disconnect?.(); } catch {} }, 60);
+    scheduleSuspend();
   };
 
   const play = (m) => {
@@ -131,7 +141,7 @@
     const at = Math.max(endAt, now + cushion);
     s.start(at); endAt = at + b.duration; secs += b.duration; sched.push([at, b.duration]);
     live.push(s);
-    s.onended = () => { live = live.filter((x) => x !== s); };
+    s.onended = () => { live = live.filter((x) => x !== s); if (live.length === 0) scheduleSuspend(); };
   };
 
   R.voiceOut = {

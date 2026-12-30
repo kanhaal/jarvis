@@ -87,8 +87,21 @@ static INK_WAIT: AtomicBool = AtomicBool::new(false);
 static WRITE_CHORD: AtomicU8 = AtomicU8::new(0);
 /// The cursor is over something clickable in an overlay (a card, its buttons): a click there is on Jarvis, not the app below.
 pub(crate) static OVERLAY_HOT: AtomicBool = AtomicBool::new(false);
-/// True while any overlay has Jarvis, a bubble, a drawing, or a call on screen (pump_cursor sleeps otherwise).
+/// True while any overlay has Jarvis, a bubble, a drawing, or a call on screen (holds global Esc).
 pub(crate) static OVERLAY_UP: AtomicBool = AtomicBool::new(false);
+/// True while any overlay has clickable UI (including kept ink cards and agent home, without holding Esc).
+pub(crate) static OVERLAY_CLICKABLE: AtomicBool = AtomicBool::new(false);
+/// Bumped whenever move_sidekick_to relocates an overlay so pump_cursor refreshes cached window geometry immediately.
+pub(crate) static WIN_GEOM_GEN: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn broadcast_sidecar_status(app: &AppHandle, state: &str) {
+    let js = format!("window.__jarvisSidecarStatus&&__jarvisSidecarStatus({state:?})");
+    for (label, w) in app.webview_windows() {
+        if is_overlay(&label) || label == PANEL_LABEL || label == ONBOARDING_LABEL {
+            let _ = w.eval(&js);
+        }
+    }
+}
 
 fn is_overlay(label: &str) -> bool {
     label.starts_with("overlay-")
@@ -137,11 +150,12 @@ fn to_onboarding(app: &AppHandle, msg: &Value) {
 // ---------- commands called by the page ----------
 
 /// Jarvis came on screen in this overlay (on), or left it: Esc is held only meanwhile.
+/// `interactive` keeps cursor hit-testing awake for kept ink cards and agent rows without holding Esc.
 #[tauri::command]
-fn esc_watch(app: AppHandle, window: WebviewWindow, on: bool) {
+fn esc_watch(app: AppHandle, window: WebviewWindow, on: bool, interactive: Option<bool>) {
     let label = window.label().to_owned();
     let app2 = app.clone();
-    let _ = app.run_on_main_thread(move || set_esc(&app2, &label, on));
+    let _ = app.run_on_main_thread(move || set_esc(&app2, &label, on, interactive));
 }
 
 /// A drawing's step waits for a click (on), or stopped waiting: the cursor loop reports left-button presses meanwhile.
@@ -593,6 +607,9 @@ fn drag_window(window: WebviewWindow) {
 /// Screen Recording only takes effect after a relaunch. The guide reopens on the same step after.
 #[tauri::command]
 fn relaunch(app: AppHandle) {
+    sidecar::QUITTING.store(true, Ordering::SeqCst);
+    voice::stop_voice(&app);
+    stop_perm_guide(&app);
     app.restart();
 }
 
@@ -612,7 +629,12 @@ async fn pick_folder(app: AppHandle, title: Option<String>, start: Option<String
     if let Some(s) = start.filter(|s| std::path::Path::new(s).is_dir()) {
         d = d.set_directory(s);
     }
-    d.blocking_pick_folder()?.into_path().ok().map(|p| p.to_string_lossy().into_owned())
+    tauri::async_runtime::spawn_blocking(move || d.blocking_pick_folder())
+        .await
+        .ok()??
+        .into_path()
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned())
 }
 
 /// Closes the guide without the drop-in (the chat-only guide is done).
@@ -665,6 +687,7 @@ fn intro_at_tray(app: &AppHandle, tray: Option<tauri::Rect>, text: &str) {
 // ---------- menu bar icon ----------
 
 /// The "Wave" icon: the Sidekick waving a floating mitt, as a 12×12 LED grid.
+#[cfg(target_os = "macos")]
 const TRAY_ART: [&str; 12] = [
     "............",
     "..........#.",
@@ -682,6 +705,7 @@ const TRAY_ART: [&str; 12] = [
 
 /// Renders the grid as LED dots (2 px on a 3 px pitch, 36 px = 18 pt at 2x). Black on transparent, used
 /// as a template image so macOS tints it for light, dark and highlighted menu bars.
+#[cfg(target_os = "macos")]
 fn tray_image() -> tauri::image::Image<'static> {
     const PITCH: usize = 3;
     const DOT: usize = 2;
@@ -926,6 +950,7 @@ fn open_onboarding(app: &AppHandle, mode: Option<&str>) {
         return;
     }
     let url = if chat { "onboarding/index.html?mode=chat" } else { "onboarding/index.html" };
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut b = WebviewWindowBuilder::new(app, ONBOARDING_LABEL, WebviewUrl::App(url.into()))
         .title(if chat { "Get to know you" } else { "Welcome to Jarvis" })
         .inner_size(780.0, 540.0)
@@ -996,6 +1021,8 @@ fn starts_interaction(msg: &Value) -> bool {
     match kind {
         Some("summon" | "say" | "ask" | "list") => true,
         Some("voice") => ty("type") == Some("state") && ty("state") == Some("listening"),
+        Some("live") => matches!(ty("state"), Some("opening" | "open")),
+        Some("agents") => matches!(msg.pointer("/e/type").and_then(Value::as_str), Some("launch" | "ask")),
         Some("agent") => msg.pointer("/e/type").and_then(Value::as_str) == Some("start"),
         _ => false,
     }
@@ -1078,11 +1105,13 @@ fn move_sidekick_to(app: &AppHandle, x: f64, y: f64) {
         // A pixel short, as when it was made (build_overlays).
         let _ = w.set_size(tauri::PhysicalSize::new(mon.size().width, mon.size().height.saturating_sub(1)));
     }
+    WIN_GEOM_GEN.fetch_add(1, Ordering::Relaxed);
     let _ = w.eval(safe_js(&mon));
     let _ = w.eval("window.__jarvisMoved&&__jarvisMoved()");
 }
 
 fn build_overlays(app: &AppHandle) -> tauri::Result<()> {
+    voice::clear_esc();
     for (label, w) in app.webview_windows() {
         if is_overlay(&label) {
             w.destroy()?;
@@ -1448,8 +1477,10 @@ fn pump_cursor(app: AppHandle) {
     let mut last_raw = (f64::NAN, f64::NAN);
     let mut was_down = false;
     let mut tap = tap::Tap::new();
+    let mut last_geom_gen = WIN_GEOM_GEN.load(Ordering::Relaxed);
     thread::spawn(move || loop {
         let active = OVERLAY_UP.load(Ordering::Relaxed)
+            || OVERLAY_CLICKABLE.load(Ordering::Relaxed)
             || TYPING.load(Ordering::Relaxed)
             || INK_WAIT.load(Ordering::Relaxed)
             || BUDDY_ON.load(Ordering::Relaxed);
@@ -1514,8 +1545,15 @@ fn pump_cursor(app: AppHandle) {
         if BUDDY_ON.load(Ordering::Relaxed) && !TYPING.load(Ordering::Relaxed) && n % 4 != 1 {
             continue;
         }
+        let geom_gen = WIN_GEOM_GEN.load(Ordering::Relaxed);
+        let geom_moved = geom_gen != last_geom_gen;
+        if geom_moved {
+            last_geom_gen = geom_gen;
+            win_geom.clear();
+            sent.clear();
+        }
         // Each monitor query is a round trip to the main thread, so refresh every 2.5 s regardless of beat interval.
-        let refresh = now.duration_since(last_refresh) >= Duration::from_millis(2500);
+        let refresh = geom_moved || now.duration_since(last_refresh) >= Duration::from_millis(2500);
         if refresh {
             last_refresh = now;
             primary_scale = app.primary_monitor().ok().flatten().map_or(1.0, |m| m.scale_factor());
@@ -1861,7 +1899,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![buddy, ink_wait, set_hot, set_hit_rects, sidecar_send, set_typing, perm_status, perm_request, perm_guide, screen_check, open_settings, onboarding_finish, guide_close, panel_hide, pick_folder, esc_watch, relaunch, focus_guide, guide_aside, drag_window])
         .on_menu_event(|app, e| match e.id.as_ref() {
             "quit" => app.exit(0),
-            "restart" => spawn_sidecar(app),
+            "restart" => { sidecar::reset_crashes(); spawn_sidecar(app); },
             id => to_sidecar(app, &json!({ "type": "menu", "id": id })),
         })
         .setup(|app| {
@@ -1941,6 +1979,7 @@ fn main() {
             }
             if matches!(e, tauri::RunEvent::Exit) {
                 voice::stop_voice(app);
+                stop_perm_guide(app);
                 *app.state::<Sidecar>().0.lock().unwrap() = None;
             }
         });

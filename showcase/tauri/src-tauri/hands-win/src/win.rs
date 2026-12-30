@@ -158,19 +158,33 @@ fn file_description(path: &str) -> Option<String> {
     None
 }
 
-/// (app name, program file name without .exe) for a process, cached.
+/// (app name, program file name without .exe) for a process, cached briefly (3 s) to avoid PID-reuse staleness.
 pub fn proc_names(pid: u32) -> (String, String) {
-    static CACHE: OnceLock<Mutex<HashMap<u32, (String, String)>>> = OnceLock::new();
+    use std::time::{Duration, Instant};
+    const TTL: Duration = Duration::from_secs(3);
+    static CACHE: OnceLock<Mutex<HashMap<u32, (Instant, String, String)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    if let Some(v) = cache.lock().unwrap().get(&pid) {
-        return v.clone();
+    let now = Instant::now();
+    if let Some((at, app, exe)) = cache.lock().unwrap().get(&pid) {
+        if now.duration_since(*at) < TTL {
+            return (app.clone(), exe.clone());
+        }
     }
     let path = exe_path(pid).unwrap_or_default();
     let file = path.rsplit(['\\', '/']).next().unwrap_or("").to_string();
     let exe = file.strip_suffix(".exe").or_else(|| file.strip_suffix(".EXE")).unwrap_or(&file).to_string();
     let app = file_description(&path).filter(|d| !d.eq_ignore_ascii_case(&file)).unwrap_or_else(|| exe.clone());
     let v = (if app.is_empty() { "?".into() } else { app }, exe);
-    cache.lock().unwrap().insert(pid, v.clone());
+    if !v.1.is_empty() {
+        let mut map = cache.lock().unwrap();
+        if map.len() > 512 {
+            map.retain(|_, (at, _, _)| now.duration_since(*at) < TTL);
+            if map.len() > 512 {
+                map.clear();
+            }
+        }
+        map.insert(pid, (now, v.0.clone(), v.1.clone()));
+    }
     v
 }
 

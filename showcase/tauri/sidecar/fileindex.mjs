@@ -398,6 +398,9 @@ export function createFileIndex({
         }
       }
     }
+    for (const [k, v] of extraApps) {
+      if (!map.has(k)) map.set(k, v);
+    }
     appCache = { at: now, map };
     return map;
   }
@@ -414,29 +417,38 @@ export function createFileIndex({
 
   function findCachedApp(query) {
     const q = String(query ?? '').trim().toLowerCase().replace(/\.(exe|app|lnk)$/i, '').replace(/\s+/g, ' ');
-    if (!q || q.length < 2 || !appCache?.map?.size) return null;
-    const map = appCache.map;
-    if (map.has(q)) return map.get(q);
-    for (const [k, v] of map) if (k.startsWith(q + ' ') || k.startsWith(q)) return v;
-    for (const [k, v] of map) if (k.includes(q)) return v;
+    if (!q || q.length < 2) return null;
+    const sources = [appCache?.map, extraApps];
+    for (const map of sources) {
+      if (!map?.size) continue;
+      if (map.has(q)) return map.get(q);
+    }
+    for (const map of sources) {
+      if (!map?.size) continue;
+      for (const [k, v] of map) if (k.startsWith(q + ' ') || k.startsWith(q)) return v;
+    }
+    for (const map of sources) {
+      if (!map?.size) continue;
+      for (const [k, v] of map) if (k.includes(q)) return v;
+    }
     return null;
   }
 
+  const extraApps = new Map();
   function addKnownAppNames(names = []) {
     if (!Array.isArray(names) || !names.length) return;
-    const map = appCache?.map ?? new Map();
     for (const raw of names) {
       const label = String(raw ?? '').trim();
       if (!label || SKIP_APP_LNK.test(label)) continue;
       const key = label.toLowerCase().replace(/\s+/g, ' ');
-      if (!map.has(key)) map.set(key, { name: label, path: '', lnk: false });
+      if (!extraApps.has(key)) extraApps.set(key, { name: label, path: '', lnk: false });
+      if (appCache?.map && !appCache.map.has(key)) appCache.map.set(key, extraApps.get(key));
     }
-    appCache = { at: appCache?.at ?? Date.now(), map };
   }
 
   function warm() {
     Promise.all([
-      Promise.all(defaultRoots().slice(0, 4).map((r) => scanRoot(r.dir, { maxDepth: 2, prio: r.prio }).catch(() => []))),
+      Promise.all(defaultRoots().slice(0, 4).map((r) => scanRoot(r.dir, { maxDepth: 3, prio: r.prio }).catch(() => []))),
       scanInstalledApps().catch(() => null),
     ]).catch(() => {});
   }

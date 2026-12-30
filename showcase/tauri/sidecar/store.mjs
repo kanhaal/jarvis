@@ -35,7 +35,10 @@ export function writeJson(file, data, { backup = false } = {}) {
     await fs.rename(tmp, file);
   };
   const next = (chains.get(file) ?? Promise.resolve()).then(run, run);
-  chains.set(file, next.catch(() => {}));
+  const tail = next.catch(() => {}).finally(() => {
+    if (chains.get(file) === tail) chains.delete(file);
+  });
+  chains.set(file, tail);
   return next.catch((e) => console.error(`[store] write ${path.basename(file)} failed`, e));
 }
 
@@ -543,6 +546,7 @@ function openFactDb() {
     const conn = new DatabaseSync(MEMORY_VECTORS);
     conn.exec(`
       PRAGMA journal_mode = WAL;
+      PRAGMA busy_timeout = 5000;
       PRAGMA synchronous = NORMAL;
       CREATE TABLE IF NOT EXISTS facts (
         id TEXT PRIMARY KEY,
@@ -615,7 +619,10 @@ async function backfillFactEmbeddings() {
   if (!conn) return;
   factBgRunning = true;
   try {
-    const missing = conn.prepare('SELECT id, text FROM facts WHERE sem_vec IS NULL LIMIT 40').all();
+    const activeModel = typeof factEmbedder.model === 'string' && factEmbedder.model ? factEmbedder.model : null;
+    const missing = activeModel
+      ? conn.prepare('SELECT id, text FROM facts WHERE sem_vec IS NULL OR sem_model IS NULL OR sem_model != ? LIMIT 40').all(activeModel)
+      : conn.prepare('SELECT id, text FROM facts WHERE sem_vec IS NULL LIMIT 40').all();
     if (!missing.length) return;
     const res = await factEmbedder.embedDocuments(missing.map((r) => r.text), { maxChunks: 40 }).catch(() => null);
     if (!factDb || factDb !== conn || !res?.vectors?.some(Boolean)) return;
@@ -630,6 +637,9 @@ async function backfillFactEmbeddings() {
       conn.exec('COMMIT');
     } catch {
       try { conn.exec('ROLLBACK'); } catch {}
+    }
+    if (missing.length === 40 && factEmbedder) {
+      scheduleFactBackfill(1500);
     }
   } finally {
     factBgRunning = false;
@@ -647,10 +657,16 @@ export function configureFactEmbedder(embedder) {
   }
 }
 
+const normalizeFactQuery = (context = '') => String(context ?? '')
+  .replace(/^\[\d{4}-\d{2}-\d{2}[^\]]*\]\s*/, '')
+  .trim()
+  .toLowerCase()
+  .slice(0, 300);
+
 /** Pre-computes and caches the neural embedding for `context` so sync pickFacts() gets semantic recall with zero blocking. */
-export async function warmFactQuery(context = '', { timeoutMs = 250 } = {}) {
-  const key = String(context ?? '').trim().toLowerCase().slice(0, 300);
-  if (!factEmbedder || !key || loadMemory().facts.length <= 10) return null;
+export async function warmFactQuery(context = '', { timeoutMs = 250, limit = 40 } = {}) {
+  const key = normalizeFactQuery(context);
+  if (!factEmbedder || !key || loadMemory().facts.length <= limit) return null;
   if (factQueryCache.has(key)) {
     const hit = factQueryCache.get(key);
     factQueryCache.delete(key);
@@ -723,7 +739,7 @@ const factFtsQuery = (tokens) => {
 export function pickFacts(context = '', limit = 40) {
   const facts = loadMemory().facts;
   if (facts.length <= limit) return facts.slice();
-  const ctxKey = String(context ?? '').trim().toLowerCase().slice(0, 300);
+  const ctxKey = normalizeFactQuery(context);
   const ctxList = factTokens(context);
   const ctxWords = new Set(ctxList);
   const ctxStems = ctxList.map(stemFactWord);
@@ -828,8 +844,8 @@ export function pickFacts(context = '', limit = 40) {
 
 /** Async fact recall: warms neural query embedding first (bounded by timeoutMs), then runs hybrid pickFacts. */
 export async function pickFactsAsync(context = '', limit = 40, { timeoutMs = 250 } = {}) {
-  if (factEmbedder && loadMemory().facts.length > 10 && context) {
-    await warmFactQuery(context, { timeoutMs }).catch(() => null);
+  if (factEmbedder && loadMemory().facts.length > limit && context) {
+    await warmFactQuery(context, { timeoutMs, limit }).catch(() => null);
   }
   return pickFacts(context, limit);
 }

@@ -356,4 +356,31 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   duplex.stop();
 }
 
+{ // liveCall.news() returns false while on a Duplex call so background updates stay queued instead of rejected.
+  const tr = fakeTransport();
+  let newsCalled = 0;
+  const call = createLiveCall({
+    makeBrain: async (emit) => ({
+      duplex: true,
+      state: 'listening',
+      start: async () => { emit({ type: 'state', state: 'listening' }); },
+      stop: () => {},
+      quiet: () => true,
+      pushAudio: () => {},
+      pushImage: () => {},
+      news: () => { newsCalled++; },
+    }),
+    ui: () => {},
+    send: () => {},
+    ask: async () => null,
+    toClassic: () => {},
+  });
+  await call.toggle();
+  assert.equal(call.duplex, true);
+  assert.equal(call.news('agent done'), false, 'news() returns false on Duplex');
+  assert.equal(newsCalled, 0);
+  call.hangUp('tap');
+  void tr;
+}
+
 console.log('liveduplex tests: passed');

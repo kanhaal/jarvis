@@ -688,18 +688,18 @@ export function createFastPath({
         if (OPEN_KINDS.has(st.kind)) recentOpens.push({ turnId: myTurn, intent: st, label: st.label, ack: st.ack, at: entry.at, used: false, ok: true });
       }
     }
-    lastExecuted = { turnId: myTurn, intent, key: intent.key, label: intent.label, ack: intent.ack, rawText, at: entry.at };
+    const execRecord = { turnId: myTurn, intent, key: intent.key, label: intent.label, ack: intent.ack, rawText, at: entry.at, ok: false };
+    lastExecuted = execRecord;
     const startAt = entry.at;
     Promise.resolve()
       .then(() => execute(intent))
       .then((res) => {
         const ok = res !== false;
         entry.ok = ok;
+        execRecord.ok = ok;
         if (typeof res === 'string' && res.trim()) {
           entry.ack = res.trim();
-          if (lastExecuted && lastExecuted.turnId === myTurn && lastExecuted.key === intent.key) {
-            lastExecuted.ack = entry.ack;
-          }
+          execRecord.ack = entry.ack;
         }
         if (intent.kind === 'chain' && !ok) {
           for (const oe of recentOpens) {
@@ -710,6 +710,7 @@ export function createFastPath({
       })
       .catch(() => {
         entry.ok = false;
+        execRecord.ok = false;
         if (intent.kind === 'chain') {
           for (const oe of recentOpens) {
             if (oe.turnId === myTurn && oe.at === entry.at) oe.ok = false;
@@ -787,7 +788,7 @@ export function createFastPath({
   }
 
   function wasHandled(finalText) {
-    if (!lastExecuted || lastExecuted.turnId !== turnId) return null;
+    if (!lastExecuted || !lastExecuted.ok || lastExecuted.turnId !== turnId) return null;
     const intent = matchFastIntent(finalText, matchOpts());
     if (!intent || intent.key !== lastExecuted.key) return null;
     return lastExecuted;

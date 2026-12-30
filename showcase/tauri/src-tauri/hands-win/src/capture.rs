@@ -47,16 +47,18 @@ fn with_bitmap_raw(w: i32, h: i32, draw: impl FnOnce(HDC) -> bool) -> Option<Sho
         };
         let old = SelectObject(mem, bmp.into());
         let ok = draw(mem);
-        let n = (w * h * 4) as usize;
-        let rgba = std::slice::from_raw_parts(bits as *const u8, n).to_vec();
+        let shot = if ok && !bits.is_null() {
+            let n = (w * h * 4) as usize;
+            let rgba = std::slice::from_raw_parts(bits as *const u8, n).to_vec();
+            Some(Shot { w: w as usize, h: h as usize, rgba })
+        } else {
+            None
+        };
         SelectObject(mem, old);
         let _ = DeleteObject(bmp.into());
         let _ = DeleteDC(mem);
         ReleaseDC(None, screen);
-        if !ok {
-            return None;
-        }
-        Some(Shot { w: w as usize, h: h as usize, rgba })
+        shot
     }
 }
 
@@ -247,7 +249,11 @@ pub fn capture_screen_mem(r: RECT, max: Option<u32>, quality: u8, prev_sig: Opti
         return Err("bad screen size".into());
     }
     match crate::dxgi::capture_primary_with(r, prev_sig, |bgra, dw, dh, pitch| {
-        encode_capture_mem(bgra, dw, dh, pitch, max, quality, prev_sig)
+        let cm = encode_capture_mem(bgra, dw, dh, pitch, max, quality, prev_sig)?;
+        let sig = match &cm {
+            CaptureMem::Frame { sig, .. } | CaptureMem::Unchanged { sig } => Some(sig.clone()),
+        };
+        Ok((cm, sig))
     }) {
         Ok(crate::dxgi::DxgiOutcome::Unchanged) => {
             if let Some(prev) = prev_sig {

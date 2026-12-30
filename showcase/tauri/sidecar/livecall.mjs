@@ -82,6 +82,7 @@ export function createLiveCall({
   // draw in the call: its lines are said by her after the tool answers, so its overlay segments are held here (by
   // tool call id) and released when her voice after that answer starts. answered: the answer went out.
   const held = new Map(); // id → { segs: [ui message], answered, timer }
+  const activeTools = new Set(); // live tool call ids currently in flight (drops orphan toolEnd)
   // The call's words, for the memory pass at hang-up (and idle mid-call checkpoints). A caption is the whole turn so
   // far; kept: how much of it is in messages already (a tool call keeps his words up to it, so his turn comes first).
   let messages = [], words = { user: { text: '', kept: 0 }, jarvis: { text: '', kept: 0 } };
@@ -226,6 +227,7 @@ export function createLiveCall({
       }
       case 'tool':
         clearCheckpoint();
+        activeTools.add(e.id);
         log('tool', toolLog({ turn: request, id: e.id, name: e.name, args: e.args }));
         keepAll();
         messages.push({ role: 'assistant', content: [{ type: 'tool_call', name: e.name, args: e.args }] });
@@ -233,6 +235,7 @@ export function createLiveCall({
         ui({ kind: 'agent', e: { type: 'tool', id: e.id, anim: anim(e.name, e.args) } });
         return;
       case 'toolEnd':
+        if (!activeTools.delete(e.id)) return;
         messages.push({ role: 'tool', content: [{ content: String(e.output ?? ''), isError: !e.ok }] });
         // Cancelled or failed: what it held never draws (a cancelled drawing is taken off the overlay).
         if (held.has(e.id)) { if (e.ok) { held.get(e.id).answered = true; holdTimer(e.id); } else { clearTimeout(held.get(e.id).timer); held.delete(e.id); } }
@@ -251,23 +254,27 @@ export function createLiveCall({
     usedFallback = true;
     const old = brain;
     brain = null;
+    opening = true;
+    activeTools.clear();
     const me = ++call;
     try { old?.stop(); } catch {}
     log('live_fallback', { from: 'duplex', reason, message: String(message ?? '').slice(0, 120) });
     try { onFallback(reason); } catch {}
     try {
       const b = await fallbackBrain((ev) => onEvent(me, ev));
-      if (me !== call) return b.stop();
+      if (me !== call) { opening = false; return b.stop(); }
       brain = b;
+      opening = false;
       await b.start();
     } catch (err) {
       if (me !== call) return;
+      opening = false;
       fail('network', err?.message);
     }
   }
 
   // A call still being made: dropped before it opens (whatever it makes is stopped), and its crops with it.
-  const dropOpening = () => { opening = false; call++; pending = []; prePcm = []; loudFrames = []; capture(false); ui({ kind: 'live', state: 'closed' }); };
+  const dropOpening = () => { opening = false; call++; activeTools.clear(); pending = []; prePcm = []; loudFrames = []; capture(false); ui({ kind: 'live', state: 'closed' }); };
 
   // What each call heard, for the log (no words, only counts and levels): mic seconds and level, Gemini's turns,
   // how many characters it transcribed from him, and how many chunks of her voice came back.
@@ -281,6 +288,7 @@ export function createLiveCall({
     if (!brain) return false;
     const b = brain;
     brain = null; call++;
+    activeTools.clear();
     b.stop();
     wakeAfter = Math.max(now(), playEnd) + WAKE_SETTLE_MS;
     closed();
@@ -410,7 +418,7 @@ export function createLiveCall({
     /** Busy: a call is open and something is going on in it (she's talking or thinking, or a tool runs). */
     busy: () => !!brain && !brain.quiet(),
     /** A background agent's news for the open call; false when there's no call to take it. */
-    news(text) { if (!brain) return false; brain.news(text); return true; },
+    news(text) { if (!brain || brain.duplex) return false; brain.news(text); return true; },
   };
 }
 

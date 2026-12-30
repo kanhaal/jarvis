@@ -4,6 +4,7 @@
 // screen points: physical pixels ÷ that monitor's scale, the overlays' units). When the talk ends, the circled part
 // of the screen is captured (without Jarvis' overlays, which are left out of captures) with the strokes drawn onto
 // the picture here, and sent with what was said as `area`, exactly like macOS.
+#![cfg_attr(not(windows), allow(dead_code))]
 use serde_json::{json, Value};
 
 pub type Pt = (f64, f64);
@@ -108,38 +109,59 @@ pub fn marks(loops: &[Vec<Pt>]) -> Vec<Vec<[i64; 2]>> {
 
 /// Draws strokes (pixel coordinates) onto an RGBA picture: the pen's teal with a dark edge, smooth at the rim.
 pub fn draw_strokes(rgba: &mut [u8], w: usize, h: usize, strokes: &[Vec<Pt>], r: f64) {
-    let mut blend = |x: i64, y: i64, c: [f64; 3], a: f64| {
-        if x < 0 || y < 0 || x as usize >= w || y as usize >= h || a <= 0.0 {
+    if w == 0 || h == 0 {
+        return;
+    }
+    let mut blend = |x: usize, y: usize, c: [f64; 3], a: f64| {
+        if a <= 0.0 {
             return;
         }
-        let i = (y as usize * w + x as usize) * 4;
+        let i = (y * w + x) * 4;
         for k in 0..3 {
             rgba[i + k] = (rgba[i + k] as f64 * (1.0 - a) + c[k] * a).round() as u8;
         }
     };
-    // Coverage of each pixel by a stroke of radius `rad` (distance to the nearest segment), so joins stay smooth.
-    let pass = |rad: f64, c: [f64; 3], alpha: f64, blend: &mut dyn FnMut(i64, i64, [f64; 3], f64)| {
+    // Track maximum coverage per pixel across segments of each stroke (exact union, no double-blending at joins),
+    // while visiting only each segment's own expanded bounding box instead of scanning the entire stroke box.
+    let pass = |rad: f64, c: [f64; 3], alpha: f64, blend: &mut dyn FnMut(usize, usize, [f64; 3], f64)| {
+        let pad = rad + 1.0;
+        let mut cov: std::collections::HashMap<usize, f64> = std::collections::HashMap::new();
         for s in strokes {
             if s.is_empty() {
                 continue;
             }
-            let (x0, x1) = s.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.0), a.1.max(p.0)));
-            let (y0, y1) = s.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.1), a.1.max(p.1)));
-            let pad = rad + 1.0;
-            for y in (y0 - pad).floor() as i64..=(y1 + pad).ceil() as i64 {
-                for x in (x0 - pad).floor() as i64..=(x1 + pad).ceil() as i64 {
-                    let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
-                    let mut d = f64::MAX;
-                    for k in 0..s.len() {
-                        let (a, b) = (s[k], s[(k + 1).min(s.len() - 1)]);
-                        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-                        let len2 = dx * dx + dy * dy;
-                        let t = if len2 > 0.0 { (((px - a.0) * dx + (py - a.1) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
-                        d = d.min((px - a.0 - t * dx).hypot(py - a.1 - t * dy));
-                    }
-                    let cover = (rad + 0.5 - d).clamp(0.0, 1.0);
-                    blend(x, y, c, cover * alpha);
+            cov.clear();
+            for k in 0..s.len() {
+                let (a, b) = (s[k], s[(k + 1).min(s.len() - 1)]);
+                let x0 = (a.0.min(b.0) - pad).floor().max(0.0) as i64;
+                let x1 = (a.0.max(b.0) + pad).ceil().min((w - 1) as f64) as i64;
+                let y0 = (a.1.min(b.1) - pad).floor().max(0.0) as i64;
+                let y1 = (a.1.max(b.1) + pad).ceil().min((h - 1) as f64) as i64;
+                if x0 > x1 || y0 > y1 {
+                    continue;
                 }
+                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                let len2 = dx * dx + dy * dy;
+                for y in y0..=y1 {
+                    let py = y as f64 + 0.5;
+                    let row = y as usize * w;
+                    for x in x0..=x1 {
+                        let px = x as f64 + 0.5;
+                        let t = if len2 > 0.0 { (((px - a.0) * dx + (py - a.1) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+                        let d = (px - a.0 - t * dx).hypot(py - a.1 - t * dy);
+                        let cover = (rad + 0.5 - d).clamp(0.0, 1.0);
+                        if cover > 0.0 {
+                            let idx = row + x as usize;
+                            let entry = cov.entry(idx).or_insert(0.0);
+                            if cover > *entry {
+                                *entry = cover;
+                            }
+                        }
+                    }
+                }
+            }
+            for (idx, cover) in cov.iter() {
+                blend(idx % w, idx / w, c, *cover * alpha);
             }
         }
     };

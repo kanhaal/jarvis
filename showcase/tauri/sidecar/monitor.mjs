@@ -252,10 +252,12 @@ export function createBackgroundMonitor({
     running = true;
     const schedule = (fn, ms) => {
       if (!ms || ms <= 0) return;
+      let busy = false;
       const timer = setInterval(() => {
-        if (!enabled()) return;
+        if (!enabled() || busy) return;
+        busy = true;
         flushDeferred();
-        Promise.resolve().then(fn).catch(() => {});
+        Promise.resolve().then(fn).catch(() => {}).finally(() => { busy = false; });
       }, ms);
       timer.unref?.();
       timers.push(timer);

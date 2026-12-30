@@ -186,6 +186,7 @@ export function createLiveDuplex({
     if (userText) { emit({ type: 'caption', who: 'user', text: userText, done: true }); userText = ''; }
     if (modelText) { emit({ type: 'caption', who: 'jarvis', text: modelText, done: true }); modelText = ''; }
     if (audioOut) { emit({ type: 'audioEnd', id: `duplex-${turn}` }); audioOut = false; }
+    transcripts.clear();
     turn++;
     userTurn = true;
   }
@@ -196,6 +197,7 @@ export function createLiveDuplex({
     clearRetry();
     stopKeepalive();
     clearVideoTimer();
+    transcripts.clear();
     const s = session;
     session = null;
     if (s) {
@@ -274,6 +276,7 @@ export function createLiveDuplex({
     if (type === 'output.interrupted') {
       if (audioOut) { audioOut = false; turn++; }
       modelText = '';
+      transcripts.clear();
       emit({ type: 'interrupted' });
       setState('listening');
       return;
@@ -327,13 +330,28 @@ export function createLiveDuplex({
     }
   }
 
-  async function withTimeout(promise, label) {
+  async function withTimeout(promise, label, onLate) {
     if (!(connectTimeoutMs > 0)) return promise;
     let timer;
+    let timedOut = false;
+    const guarded = onLate
+      ? promise.then((val) => {
+          if (timedOut) { try { onLate(val); } catch {} }
+          return val;
+        }, (err) => {
+          if (timedOut) return undefined;
+          throw err;
+        })
+      : promise;
     try {
       return await Promise.race([
-        promise,
-        new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`Timed out ${label}`)), connectTimeoutMs); }),
+        guarded,
+        new Promise((_, rej) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            rej(new Error(`Timed out ${label}`));
+          }, connectTimeoutMs);
+        }),
       ]);
     } finally {
       clearTimeout(timer);
@@ -365,7 +383,11 @@ export function createLiveDuplex({
         interactionId = created?.id;
         if (!interactionId) throw new Error('Gemini Live Duplex returned no interaction id');
       }
-      const s = await withTimeout(tr.connect(interactionId), 'connecting to Gemini Live Duplex');
+      const s = await withTimeout(
+        tr.connect(interactionId),
+        'connecting to Gemini Live Duplex',
+        (late) => { try { late?.detach?.(); } catch {} },
+      );
       if (g !== gen || stopped) {
         try { s?.detach?.(); } catch {}
         return;

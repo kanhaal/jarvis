@@ -105,12 +105,7 @@ pub fn ocr_find(win: Option<&Win>, needle: &str, all: bool) -> Result<Vec<Value>
             let mut rect = Rect::new(area.x + r.x * sx, area.y + r.y * sy, r.w * sx, r.h * sy);
             // The box for one character is cut from its word by position: fit it to the glyph's own pixels.
             if single {
-                let mut rgba = shot.rgba.clone();
-                for p in rgba.chunks_exact_mut(4) {
-                    p.swap(0, 2);
-                    p[3] = 255;
-                }
-                if let Some(tight) = fit_rect(&rgba, shot.w, shot.h, area, rect) {
+                if let Some(tight) = fit_rect(&shot.rgba, shot.w, shot.h, area, rect) {
                     rect = tight;
                 }
             }

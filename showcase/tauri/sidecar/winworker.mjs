@@ -152,7 +152,7 @@ const WIN_WORKER_INIT = [
   '  static string ProcOf(IntPtr h) {',
   '    uint pid = 0; GetWindowThreadProcessId(h, out pid);',
   '    if (pid == 0) return "";',
-  '    try { return Process.GetProcessById((int)pid).ProcessName; } catch { return ""; }',
+  '    try { using (var p = Process.GetProcessById((int)pid)) { return p.ProcessName; } } catch { return ""; }',
   '  }',
   '  static string TitleOf(IntPtr h) {',
   '    var sb = new StringBuilder(512); int n = GetWindowTextW(h, sb, sb.Capacity);',
@@ -438,7 +438,8 @@ const WIN_WORKER_INIT = [
   '      $base = $target.ToLower() -replace "\\.(exe|app)$", ""',
   '      if ($base -and ($aliases -notcontains $base)) { $aliases += $base }',
   '      $force = [bool]$req.force',
-  '      $procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { ($aliases -contains $_.ProcessName.ToLower()) -or ($target -and $_.MainWindowTitle -and $_.MainWindowTitle -like ("*" + $target + "*")) })',
+  '      $escTarget = if ($target) { [System.Management.Automation.WildcardPattern]::Escape($target) } else { "" }',
+  '      $procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { ($aliases -contains $_.ProcessName.ToLower()) -or ($escTarget -and $_.MainWindowTitle -and $_.MainWindowTitle -like ("*" + $escTarget + "*")) })',
   '      if ($procs.Count -eq 0) { JarvisEmit @{ id = $id; ok = $true; found = $false; closed = 0; count = 0 } }',
   '      else {',
   '        $closed = 0',
@@ -544,13 +545,20 @@ export function createWinWorker({
     if (includeQueue) failQueue();
   }
 
-  function schedulePump() {
+  let crashTimes = [];
+  function schedulePump(delayMs = 0) {
     if (disposed || !active || current || !queue.length || restartTimer) return;
     restartTimer = setTimeout(() => {
       restartTimer = null;
       pump();
-    }, 0);
+    }, delayMs);
     restartTimer.unref?.();
+  }
+  function nextCrashDelay() {
+    const now = Date.now();
+    crashTimes = crashTimes.filter((t) => now - t < 10_000);
+    crashTimes.push(now);
+    return crashTimes.length >= 3 ? 5000 : 0;
   }
 
   function teardown() {
@@ -597,7 +605,7 @@ export function createWinWorker({
       if (child === c) {
         teardown();
         failAll(disposed);
-        if (!disposed && queue.length) schedulePump();
+        if (!disposed && queue.length) schedulePump(nextCrashDelay());
       }
     });
     c.on('close', () => {
@@ -606,7 +614,7 @@ export function createWinWorker({
         clearIdle();
         if (rl) { try { rl.close(); } catch {} rl = null; }
         failAll(disposed);
-        if (!disposed && queue.length) schedulePump();
+        if (!disposed && queue.length) schedulePump(nextCrashDelay());
       }
     });
     try {

@@ -236,3 +236,14 @@ console.log('speech early and cap tests: passed');
   for (const f of Object.keys(FEELS)) assert.match(drawn, new RegExp(`\\n\\s+${f}: \\{`), `the face draws ${f}`);
   console.log('cue feeling tests: passed');
 }
+
+// Multilingual sentence splitting (Japanese, Hindi, Arabic) and question detection.
+{
+  assert.deepEqual(said(['こんにちは。元気ですか？はい！']), ['こんにちは。', '元気ですか？', 'はい！']);
+  assert.deepEqual(said(['नमस्ते। कैसे हो? ठीक हूँ।']), ['नमस्ते।', 'कैसे हो?', 'ठीक हूँ।']);
+  assert.deepEqual(said(['مرحبا؟ كيف حالك۔ بخير']), ['مرحبا؟', 'كيف حالك۔', 'بخير']);
+  assert.equal(endsWithQuestion('مرحبا؟'), true);
+  assert.equal(endsWithQuestion('元気ですか？'), true);
+  assert.equal(endsWithQuestion('नमस्ते।'), false);
+  console.log('multilingual speech tests: passed');
+}

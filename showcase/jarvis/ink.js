@@ -187,7 +187,7 @@
   function render() {
     raf = 0;
     const t = now();
-    for (let i = marks.length - 1; i >= 0; i--) if (!marks[i].alive) marks.splice(i, 1);
+    for (let i = marks.length - 1; i >= 0; i--) if (!marks[i].alive) { marks[i].dispose?.(); marks.splice(i, 1); }
     if (!marks.length) { if (alloc) freeCanvas(); return; }
     if (!alloc) allocate();
     const full = t < until || !!drag || !!sizing || !lastU, live = full ? [] : marks.filter((m) => m.live?.(t));
@@ -1070,13 +1070,14 @@
     molecule: (m) => drawMolecule(m),
     async model(m) {
       const w = 320, h = 26 + 236, view3d = R.ink3d?.create(m.parts, w - 24, 210);
-      await card(m, w, h, function (b, l, t, x, y, age) {
+      const c = await card(m, w, h, function (b, l, t, x, y, age) {
         if (!view3d) { typed(b, '3D isn’t available here', x + w / 2, y + 100, SMALL, DIM, 1, { anchor: 'middle' }); return; }
         const u = clamp(age / 0.8, 0, 1), f = view3d.frame(reduced() ? 0 : t);
         for (let i = 0; i < f.lv.length; i++) { const v = f.lv[i]; if (!v) continue; const gx = i % f.gw, gy = (i / f.gw) | 0; if ((B4[(gy % 4) * 4 + (gx % 4)] + 0.5) / 16 > u * 1.05) continue; b.fillStyle = LED[v]; b.fillRect(x + 12 + gx * 3, y + 6 + gy * 3, 3, 3); }
         // Labels follow their parts as it turns; one that would land on another this frame waits its turn.
         if (u >= 1) { const took = []; for (const lab of f.labels) { const lx = x + 12 + lab.x, ly = y + 6 + lab.y, r = [lx - 2, ly - 14, textW(lab.text, `600 10px ${MONO}`) + 10, 16]; if (took.some((q) => overlap(q, r) > 0)) continue; took.push(r); b.fillStyle = ACC; b.fillRect(lx - 1.5, ly - 1.5, 3, 3); typed(b, lab.text, lx + 6, ly - 4, `600 10px ${MONO}`, TEXT, 1, { rim: 3 }); } }
       }, { title: m.title || m.label || 'model', live: () => !!view3d && !reduced() });
+      if (c && view3d) c.dispose = () => view3d.dispose?.();
       sfx('scan');
     },
     table: (m) => drawTable(m),
@@ -2286,12 +2287,15 @@
     }
     return null;
   };
+  let hoverKey = '';
   const setHover = (h) => {
     const m = h?.m ?? null;
+    const key = h ? `${h.kind}:${h.part ?? ''}:${h.id ?? ''}` : '';
     if (hovered && hovered !== m) { hovered.hover = false; hovered.hoverClose = false; hovered.hoverFull = false; hovered.hoverSave = false; hovered.hoverPin = false; hovered.hoverGrip = false; hovered.hoverId = null; hovered.setHover?.(false); }
     if (m) { m.hover = h.kind === 'button' || h.kind === 'link' || h.kind === 'clearall'; m.hoverClose = h.kind === 'close'; m.hoverFull = h.kind === 'full'; m.hoverSave = h.kind === 'save'; m.hoverPin = h.kind === 'pin'; m.hoverGrip = h.kind === 'resize'; m.hoverId = h.kind === 'tick' || h.kind === 'pick' ? h.id : null; m.setHover?.(h.kind === 'button'); }
-    if (hovered !== m || m) touch(0.2);
+    if (hovered !== m || hoverKey !== key) touch(0.2);
     hovered = m;
+    hoverKey = key;
     document.documentElement.style.cursor = h && (h.kind === 'button' || h.kind === 'close' || h.kind === 'full' || h.kind === 'save' || h.kind === 'pin' || h.kind === 'link' || h.kind === 'clearall' || h.kind === 'tick' || h.kind === 'pick') ? 'pointer' : h?.kind === 'drag' ? 'grab' : h?.kind === 'resize' ? 'nwse-resize' : 'default';
   };
   const ours = (e) => !!hitAt(e.clientX, e.clientY) || !!drag || !!sizing;
@@ -2370,6 +2374,7 @@
     get reminding() { return remOpen(); },
     // Pinned cards stay put on purpose: they don't count, so Esc still sends Jarvis away with one up.
     get busy() { return G.playing || marks.some((m) => m.alive && !m.pinned); },
+    get hasCards() { return marks.some((m) => m.alive && !m.leaving && !!m.hits); },
     get playing() { return G.playing; },
     // Marks still on the real screen (frames, loops, arrows, labels): unlike cards they have no close button.
     get loose() { return marks.some((m) => m.alive && m.screen && !m.leaving); },

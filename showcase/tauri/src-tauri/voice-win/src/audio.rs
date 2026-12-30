@@ -25,6 +25,9 @@ impl Resampler {
     }
 
     pub fn push(&mut self, input: &[f32], out: &mut Vec<f32>) {
+        if self.step <= 0.0 {
+            return;
+        }
         if self.step == 1.0 {
             return out.extend_from_slice(input);
         }
@@ -70,6 +73,7 @@ const LIVE_CHUNK_BYTES: usize = 640;
 pub struct Sink {
     buf: Arc<Mutex<Vec<f32>>>,
     tx: Sender<Ev>,
+    stream_id: u64,
     resampler: Option<Resampler>,
     channels: usize,
     mono: Vec<f32>,
@@ -80,11 +84,16 @@ pub struct Sink {
 
 impl Sink {
     pub fn new(buf: Arc<Mutex<Vec<f32>>>, tx: Sender<Ev>) -> Self {
-        Sink { buf, tx, resampler: None, channels: 1, mono: Vec::new(), out: Vec::new(), live: false, live_acc: Vec::new() }
+        Sink { buf, tx, stream_id: 0, resampler: None, channels: 1, mono: Vec::new(), out: Vec::new(), live: false, live_acc: Vec::new() }
     }
 
     pub fn new_live(tx: Sender<Ev>) -> Self {
-        Sink { buf: Arc::new(Mutex::new(Vec::new())), tx, resampler: None, channels: 1, mono: Vec::new(), out: Vec::new(), live: true, live_acc: Vec::with_capacity(LIVE_CHUNK_BYTES * 2) }
+        Sink { buf: Arc::new(Mutex::new(Vec::new())), tx, stream_id: 0, resampler: None, channels: 1, mono: Vec::new(), out: Vec::new(), live: true, live_acc: Vec::with_capacity(LIVE_CHUNK_BYTES * 2) }
+    }
+
+    pub fn with_stream_id(mut self, id: u64) -> Self {
+        self.stream_id = id;
+        self
     }
 
     fn start(&mut self, rate: u32, channels: usize) {
@@ -302,6 +311,7 @@ pub fn open_mic(mut sink: Sink) -> Result<Source, MicError> {
         T: SizedSample,
         f32: FromSample<T>,
     {
+        let stream_id = sink.stream_id;
         let mut tmp = Vec::new();
         dev.build_input_stream::<T, _, _>(
             cfg,
@@ -312,7 +322,7 @@ pub fn open_mic(mut sink: Sink) -> Result<Source, MicError> {
             },
             move |e| {
                 if let Some(p) = mic_problem(&e, false) {
-                    let _ = err_tx.send(Ev::AudioFailed(p));
+                    let _ = err_tx.send(Ev::AudioFailed(stream_id, p));
                 }
             },
             None,
@@ -423,5 +433,13 @@ mod tests {
             other => panic!("expected LivePcm frame, got {other:?}"),
         }
         assert!(rx.try_recv().is_err(), "exact 320 samples emits one 20ms frame");
+    }
+
+    #[test]
+    fn zero_rate_resampler_does_not_loop() {
+        let mut r = Resampler::new(0);
+        let mut out = Vec::new();
+        r.push(&[0.1, 0.2, 0.3], &mut out);
+        assert!(out.is_empty());
     }
 }

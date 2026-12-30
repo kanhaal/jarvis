@@ -1082,3 +1082,30 @@ console.log('safety loophole tests: passed');
   console.log('safety (file_ops & clipboard) tests: passed');
 }
 
+// search_files output filtering: rg/grep results inside an allowed directory never leak .env / secret files.
+{
+  const { filterSearchOutput } = await import('../tools.mjs');
+  const dir = `${HOME}/project`;
+  const rgOut = [
+    `${dir}/app.js:12:const key = process.env.API_KEY;`,
+    `${dir}/.env:1:API_KEY=supersecret`,
+    `${dir}/sub/.env.local:2:TOKEN=abc`,
+    `${dir}/.ssh/id_rsa:1:BEGIN PRIVATE KEY`,
+    `relative.js:4:const ok = true;`,
+    `sub/.env:3:SECRET=1`,
+    `Binary file ${dir}/.env matches`,
+  ].join('\n');
+  const filtered = filterSearchOutput(rgOut, dir, HOME);
+  assert.equal(filtered, [`${dir}/app.js:12:const key = process.env.API_KEY;`, `relative.js:4:const ok = true;`].join('\n'));
+  const winDir = 'C:\\Users\\ken\\project';
+  const winFiltered = filterSearchOutput([
+    `${winDir}\\app.js:5:const x = 1;`,
+    `${winDir}\\.env:1:SECRET=2`,
+    `C:\\Users\\ken\\.ssh\\id_rsa:1:SECRET`,
+  ].join('\n'), winDir, 'C:\\Users\\ken');
+  assert.equal(winFiltered, `${winDir}\\app.js:5:const x = 1;`);
+  assert.equal(filterSearchOutput(`${dir}/.env:1:API_KEY=1`, dir, HOME), 'No matches.');
+  console.log('safety (search_files filter) tests: passed');
+}
+
+

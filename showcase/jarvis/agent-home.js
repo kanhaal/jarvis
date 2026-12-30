@@ -529,6 +529,6 @@
     while (shelves.length > 1 && col.offsetHeight > room) { const s = shelves.pop(); s.el.remove(); }
   };
   addEventListener('resize', place);
-  setInterval(place, 1000);
+  setInterval(() => { if (rows.size > 0 || shelves.length > 0) place(); }, 1000);
   place();
 })();

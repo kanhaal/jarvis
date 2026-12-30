@@ -158,4 +158,34 @@ const writeFake = (name, body) => {
   client.dispose();
 }
 
+{ // Transient crash AFTER a successful daemon reply does NOT permanently disable --daemon.
+  let spawns = 0;
+  let oneShots = 0;
+  const script = writeFake('flaky.mjs', `
+    import { createInterface } from 'node:readline';
+    const rl = createInterface({ input: process.stdin });
+    rl.on('line', (line) => {
+      const m = JSON.parse(line);
+      if (m.cmd === 'crash') { process.exit(1); }
+      process.stdout.write(JSON.stringify({ id: m.id, result: { ok: true, pid: process.pid, cmd: m.cmd } }) + '\\n');
+    });
+  `);
+  const client = createHandsClient({
+    bin: 'flaky-hands',
+    daemonEnabled: true,
+    spawnFn: (_b, _a, opts) => { spawns++; return spawn(process.execPath, [script], opts); },
+    runOneShot: async () => { oneShots++; return { err: null, stdout: JSON.stringify({ ok: true, oneShot: true }), stderr: '' }; },
+  });
+  const ok1 = await client.callJson(['ping']);
+  assert.equal(ok1.ok, true);
+  assert.equal(client.usingDaemon, true);
+  await client.call(['crash']);
+  const ok2 = await client.callJson(['ping']);
+  assert.equal(ok2.ok, true);
+  assert.notEqual(ok2.pid, ok1.pid, 'respawned daemon after transient crash');
+  assert.equal(oneShots, 0, 'did not permanently fall back to one-shot');
+  assert.equal(spawns, 2);
+  client.dispose();
+}
+
 console.log('handsclient tests: passed');

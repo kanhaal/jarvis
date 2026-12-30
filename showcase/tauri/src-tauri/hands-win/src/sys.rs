@@ -738,7 +738,7 @@ pub fn close_app(spec_json: &str) -> Value {
         }
     }
 
-    let target_low = app.to_lowercase();
+    let target_trim = app.trim();
     let mut matched_pids: HashSet<u32> = HashSet::new();
     for (pid, _ppid, exe) in snapshot_processes() {
         if pid == 0 || pid == 4 || win::is_jarvis(pid, &exe) {
@@ -753,8 +753,18 @@ pub fn close_app(spec_json: &str) -> Value {
         if w.pid == 0 || w.pid == 4 || win::is_jarvis(w.pid, &w.exe) {
             continue;
         }
-        if w.title.to_lowercase().contains(&target_low) || logic::app_matches(&w.app, &w.exe, app) {
+        if logic::app_matches(&w.app, &w.exe, app) {
             matched_pids.insert(w.pid);
+        }
+    }
+    if matched_pids.is_empty() && !force {
+        for w in &wins {
+            if w.pid == 0 || w.pid == 4 || win::is_jarvis(w.pid, &w.exe) {
+                continue;
+            }
+            if w.title.trim().eq_ignore_ascii_case(target_trim) {
+                matched_pids.insert(w.pid);
+            }
         }
     }
 

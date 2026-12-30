@@ -22,8 +22,8 @@
   font: 400 12.5px/1.6 "Martian Mono", "Jarvis Arabic", ui-monospace, Menlo, monospace; color: var(--ink);
   filter: drop-shadow(0 0 10px rgba(120, 255, 226, .18)) drop-shadow(0 8px 22px rgba(0, 0, 0, .45));
   opacity: 0; transform: translateX(-8px) scale(.98); transform-origin: top left;
-  transition: opacity .16s var(--ease), transform .16s var(--ease); pointer-events: auto; cursor: default; }
-.rp.on { opacity: 1; transform: none; }
+  transition: opacity .16s var(--ease), transform .16s var(--ease); pointer-events: none; visibility: hidden; cursor: default; }
+.rp.on { opacity: 1; transform: none; pointer-events: auto; visibility: visible; }
 .rp-in { background: rgba(5, 18, 20, .97); color: var(--ink); clip-path: var(--notch); display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .rp-head { display: flex; align-items: center; gap: 8px; padding: 9px 8px 8px 14px; border-bottom: 1px solid #12302e; cursor: grab; touch-action: none; user-select: none; }
 .rp.drag .rp-head { cursor: grabbing; }
@@ -212,6 +212,7 @@
     closeTimer = setTimeout(tick, 60000);
   };
 
+  let openRaf = 0;
   const api = {
     get isOpen() { return !!el && el.classList.contains('on'); },
     // Still looking things up or writing: the Sidekick stays out (following the cursor) until it's done.
@@ -221,6 +222,7 @@
     get rect() { if (!api.isOpen) return null; const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; },
     open({ status = 'Searching the web', near } = {}) {
       clearTimeout(closeTimer);
+      if (openRaf) { cancelAnimationFrame(openRaf); openRaf = 0; }
       if (!el) build();
       const wasOpen = api.isOpen;
       text = ''; streaming = true; follow = true;
@@ -229,7 +231,7 @@
       paint();
       // A follow-up reuses the open card where it is.
       if (!wasOpen) place(near);
-      requestAnimationFrame(() => el.classList.add('on'));
+      openRaf = requestAnimationFrame(() => { openRaf = 0; el.classList.add('on'); });
       return api;
     },
     status(s) { if (el) statusEl.textContent = s; return api; },
@@ -243,6 +245,9 @@
     fail(msg) { if (!el) return api; text = text || msg; return api.end("Couldn't finish"); },
     close() {
       clearTimeout(closeTimer);
+      if (openRaf) { cancelAnimationFrame(openRaf); openRaf = 0; }
+      drag = null;
+      if (el) el.classList.remove('drag');
       if (!el || !el.classList.contains('on')) return;
       el.classList.remove('on');
       hovered = false;

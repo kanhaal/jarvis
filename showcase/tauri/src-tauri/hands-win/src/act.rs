@@ -458,9 +458,6 @@ fn prefix(s: &str, n: usize) -> String {
 fn center(r: &Rect) -> (f64, f64) {
     (r.mid_x(), r.mid_y())
 }
-fn walk(w: &Win) -> Vec<(Node, Value)> {
-    Tree::of_window(w).walk(w.r, 260)
-}
 fn page_lines(w: &Win, cap: usize) -> Vec<String> {
     page_text(Tree::of_window(w).scan_text(w.r).0, cap)
 }
@@ -1063,12 +1060,13 @@ impl Ctx {
                     return Err(format!("Step {n}: no visible text \"{q}\" in {}. Check the exact words with a screenshot or read_window.{}{}", self.w.app, self.done_hint(), self.hint_controls(&q)));
                 };
                 let text = if text.is_empty() { q.clone() } else { text };
-                if risky(&text) && !confirmed {
+                if (risky(&text) || risky(&q)) && !confirmed {
                     return Err(format!("Stopped before clicking \"{text}\": it could delete, pay, send or sign out, and the user hasn't said yes to that. Tell them, and let them click it themselves."));
                 }
                 self.emit_step("click_text", Some(&e), None, &text, None);
                 let click_pt = live_rect(&e.el).or(e.r).map(|f| (f.mid_x(), f.mid_y()));
                 let can_verify = !risky(&text)
+                    && !risky(&q)
                     && front_pid() == Some(self.w.pid)
                     && click_pt.is_some_and(|(x, y)| window_at(x, y).is_some_and(|u| u.pid == self.w.pid));
                 let before_snap = can_verify.then(|| capture_click_snap(click_pt, Some(&e.el)));
@@ -1145,8 +1143,9 @@ impl Ctx {
                                 if matches.len() == 1 {
                                     if let Some(rect) = ocr_bounds(&matches[0]) {
                                         let (ox, oy) = (rect.mid_x(), rect.mid_y());
-                                        let drifted = click_pt.is_none_or(|(px, py)| (ox - px).hypot(oy - py) > 8.0);
-                                        if drifted {
+                                        let outside = e.r.is_none_or(|r| ox < r.x || ox > r.x + r.w || oy < r.y || oy > r.y + r.h);
+                                        let drifted = click_pt.is_none_or(|(px, py)| (ox - px).hypot(oy - py) > if used_real { 24.0 } else { 8.0 });
+                                        if (used_real && outside) || drifted {
                                             self.real_click_btn(ox, oy, &btn)?;
                                             self.clicked_spot = true;
                                             correction = " (self-corrected via OCR)";
@@ -1205,10 +1204,12 @@ impl Ctx {
                     }
                 }
                 let name = s_str(&s, "field").unwrap_or("").to_string();
-                if self.el(&s).is_none() && self.field_for(&name, &FIELD_CTS).is_none() {
+                let mut cached_hit = self.el(&s).or_else(|| self.field_for(&name, &FIELD_CTS));
+                if cached_hit.is_none() {
                     ms(if self.fast { 100 } else { 300 });
                     self.invalidate_tree();
                     self.ensure_controls();
+                    cached_hit = self.el(&s).or_else(|| self.field_for(&name, &FIELD_CTS));
                 }
                 // Same field under every post ("Write a reply…"): the one that goes with the near text.
                 let mut near_field = None;
@@ -1225,7 +1226,7 @@ impl Ctx {
                     near_field = nearest_after(&a, &rects).map(|k| fields[k].clone());
                     self.tree_cache = Some(tree);
                 }
-                let found_field = near_field.or_else(|| self.el(&s)).or_else(|| self.field_for(&name, &FIELD_CTS));
+                let found_field = near_field.or(cached_hit);
                 let Some((e, info)) = found_field else {
                     return Err(format!("Step {n}: no text field called \"{name}\" here. Check its label with read_window.{}{}", self.done_hint(), self.hint_controls(&name)));
                 };
@@ -1461,6 +1462,11 @@ impl Ctx {
                 let interval_ms = s.get("interval_ms").and_then(Value::as_u64).unwrap_or(30).clamp(10, 2000);
                 let global = s.get("global").and_then(Value::as_bool) == Some(true);
                 let (gx, gy) = if global { (x, y) } else { (self.w.r.x + x, self.w.r.y + y) };
+                if let Some(u) = window_at(gx, gy) {
+                    if hands_off(&u.exe) {
+                        return Err(format!("Stopped before clicking: {} is covering that spot and is hands-off.", u.app));
+                    }
+                }
                 self.emit_step("click_at", None, Some((gx, gy)), "", None);
                 let before_snap = (repeat == 1).then(|| capture_click_snap(Some((gx, gy)), None));
                 for k in 0..repeat {
@@ -1806,7 +1812,7 @@ impl Ctx {
                 let secs = s.get("timeout").and_then(Value::as_f64).unwrap_or(5.0).clamp(0.2, 15.0);
                 let deadline = Instant::now() + Duration::from_secs_f64(secs);
                 self.emit_step("wait_for", None, None, &q, None);
-                let mut last_ocr = Instant::now() - Duration::from_millis(250);
+                let mut last_ocr = Instant::now().checked_sub(Duration::from_millis(250)).unwrap_or_else(Instant::now);
                 loop {
                     if check_user_override() {
                         return Err("Stopped because you moved the mouse.".into());

@@ -3,7 +3,7 @@
 // - prose is spoken; list lines ("- ", "1. "), quotes ("> ", drafts), headings, tables, code blocks and the
 //   "Sources:" line are for the screen only (lists and drafts show on screen, never read out).
 // - markdown, links, URLs, emoji, file paths and long code are dropped from what's said.
-const SENTENCE_END = /[.!?…]+["'”’)\]]*(?=\s)/g;
+const SENTENCE_END = /(?:[.!?…]+["'”’)\]]*(?=\s)|[।؟۔]+["'”’)\]]*(?=\s|$)|[。！？]+["'”’)\]]*)/g;
 const SCREEN_ONLY = /^\s*(?:[-*•+]\s|\d{1,2}[.)]\s|>|#{1,6}\s|\||sources?\s*:)/i;
 const LONG = 220; // speak a run-on sentence in pieces rather than wait for its end
 
@@ -305,7 +305,7 @@ export function endsWithQuestion(text) {
     .replace(/\[[a-z]+(?:[ ,-]+[a-z]+){0,3}\]\s*$/, '') // a free-form cue at the very end
     .replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{FE0F}\u{200D}\u{20E3}]/gu, '')
     .replace(/[\s*_~`"'”’»)\]]+$/u, '');
-  return /[?？]$/.test(s);
+  return /[?？؟]$/.test(s);
 }
 
 // Auto-listen (#44): after a spoken reply that asks something, or after every one if they chose so. The mic then

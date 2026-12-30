@@ -56,7 +56,7 @@ pub enum Ev {
     StdinClosed,
     Level(f64),
     LivePcm(String),
-    AudioFailed(MicError),
+    AudioFailed(u64, MicError),
     Text { take: u64, text: String, last: bool, wake: bool },
     EngineFailed(String),
 }
@@ -264,6 +264,7 @@ struct Voice {
     wake_words: usize,
     live_mode: bool,
     live_source: Option<audio::Source>,
+    stream_gen: u64,
     model_dir: Option<PathBuf>,
     engine_thread: Option<thread::JoinHandle<()>>,
     tx: Sender<Ev>,
@@ -316,6 +317,7 @@ impl Voice {
             wake_words: 0,
             live_mode: false,
             live_source: None,
+            stream_gen: 0,
             model_dir: None,
             engine_thread: None,
             tx,
@@ -416,15 +418,17 @@ impl Voice {
             }
             Phase::Armed => {
                 // Only the first moment decides shortcut vs. talk: the chord plus a key or another modifier is a shortcut.
-                if down && (extra || keys::other_key_down()) {
+                if extra || keys::other_key_down() {
                     log("not a talk: the chord was part of a shortcut");
                     self.cancel();
                     self.blocked = true;
                 } else if self.live_mode {
-                    // Live mode: release of the chord toggles the Gemini Live call (holding just waits for release).
+                    // Live mode: a clean tap of the chord toggles the Gemini Live call (long holds are ignored).
                     if released {
                         self.phase = Phase::Idle;
-                        emit(json!({ "type": "live_toggle" }));
+                        if now - self.chord_at < 1.5 {
+                            emit(json!({ "type": "live_toggle" }));
+                        }
                     }
                 } else if released {
                     self.phase = Phase::HandsFree;
@@ -522,7 +526,8 @@ impl Voice {
     fn open_audio(&mut self) -> Result<(), MicError> {
         self.buf.lock().unwrap().clear();
         self.floor = NoiseFloor::default();
-        let sink = Sink::new(self.buf.clone(), self.tx.clone());
+        self.stream_gen = self.stream_gen.wrapping_add(1);
+        let sink = Sink::new(self.buf.clone(), self.tx.clone()).with_stream_id(self.stream_gen);
         let started = match &self.test_audio {
             Some(p) => audio::play_file(p, sink).map_err(|e| MicError::new("failed", e)),
             None => audio::open_mic(sink),
@@ -755,7 +760,8 @@ impl Voice {
         if self.live_source.is_some() {
             return;
         }
-        let sink = audio::Sink::new_live(self.tx.clone());
+        self.stream_gen = self.stream_gen.wrapping_add(1);
+        let sink = audio::Sink::new_live(self.tx.clone()).with_stream_id(self.stream_gen);
         let src = match self.test_audio.as_deref() {
             Some(p) => audio::play_file(p, sink).map_err(|e| MicError::new("failed", e)),
             None => audio::open_mic(sink),
@@ -907,6 +913,7 @@ impl Voice {
         log(&format!("wake: heard the phrase (distance {})", scan.distance.unwrap_or(0)));
         if self.live_mode {
             self.stop_wake();
+            self.wake_cooldown_until = self.now() + WAKE_COOLDOWN;
             emit(json!({ "type": "live_wake" }));
             return;
         }
@@ -975,7 +982,11 @@ impl Voice {
                     emit(json!({ "type": "pcm", "data": data }));
                 }
             }
-            Ev::AudioFailed(e) => {
+            Ev::AudioFailed(id, e) => {
+                if id != self.stream_gen {
+                    log(&format!("ignoring stale audio error from stream {id} (current {}): {}", self.stream_gen, e.detail));
+                    return false;
+                }
                 log(&format!("audio stream: {} ({})", e.detail, e.reason));
                 if self.live_source.is_some() {
                     self.live_source = None;
@@ -995,7 +1006,14 @@ impl Voice {
             Ev::Text { take, text, last, wake: false } => self.on_text(take, text, last),
             Ev::EngineFailed(e) => {
                 self.engine = None;
-                self.engine_error = Some(e);
+                self.engine_error = Some(e.clone());
+                if self.phase == Phase::Wake {
+                    self.stop_wake();
+                } else if self.phase == Phase::Finishing || (self.phase == Phase::HandsFree && self.reading) {
+                    self.reading = false;
+                    self.cancel();
+                    emit(json!({ "type": "error", "code": "recognition", "message": e }));
+                }
             }
         }
         false
@@ -1353,13 +1371,35 @@ mod tests {
     #[test]
     fn losing_the_mic_mid_take_ends_it_and_idle_ignores_it() {
         let (mut v, _jobs, wav) = voice();
-        v.handle(Ev::AudioFailed(MicError::new("lost", "unplugged")));
+        v.handle(Ev::AudioFailed(v.stream_gen, MicError::new("lost", "unplugged")));
         assert_eq!(v.phase, Phase::Idle, "nothing to end while idle");
         v.toggle();
         assert_eq!(v.phase, Phase::HandsFree);
-        v.handle(Ev::AudioFailed(MicError::new("lost", "unplugged")));
+        v.handle(Ev::AudioFailed(0, MicError::new("lost", "old stream")));
+        assert_eq!(v.phase, Phase::HandsFree, "stale stream error is ignored");
+        v.handle(Ev::AudioFailed(v.stream_gen, MicError::new("lost", "unplugged")));
         assert_eq!(v.phase, Phase::Idle, "the take ends");
         assert!(v.source.is_none(), "the microphone is off");
+        let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn live_wake_sets_cooldown_and_engine_failure_clears_stuck_states() {
+        let (mut v, _jobs, wav) = voice();
+        v.live_mode = true;
+        v.phase = Phase::Wake;
+        v.take = 7;
+        v.wake_cooldown_until = 0.0;
+        v.on_wake_text(7, "Hey Jarvis".into());
+        assert_eq!(v.phase, Phase::Idle);
+        assert!(v.wake_cooldown_until > v.now(), "live wake sets cooldown to prevent immediate reopen");
+
+        v.phase = Phase::HandsFree;
+        v.reading = true;
+        v.handle(Ev::EngineFailed("onnx error".into()));
+        assert_eq!(v.phase, Phase::Idle);
+        assert!(!v.reading);
+        assert!(v.engine.is_none());
         let _ = std::fs::remove_file(wav);
     }
 

@@ -163,6 +163,7 @@ export function createRagIndex({
       const conn = new DatabaseSync(sqliteFile);
       conn.exec(`
         PRAGMA journal_mode = WAL;
+        PRAGMA busy_timeout = 5000;
         PRAGMA synchronous = NORMAL;
         CREATE TABLE IF NOT EXISTS files (
           abs_path TEXT PRIMARY KEY,
@@ -487,7 +488,7 @@ export function createRagIndex({
     const semIds = [];
     if (querySem?.vector && querySem?.model) {
       const semRows = conn.prepare(`
-        SELECT c.id, c.abs_path, f.path_key, f.rel_path, c.page, c.chunk_index, c.text, c.sem_vec
+        SELECT c.id, f.path_key, c.sem_vec
         FROM chunks c
         JOIN files f ON f.abs_path = c.abs_path
         WHERE c.sem_model = ? AND c.sem_vec IS NOT NULL
@@ -497,12 +498,24 @@ export function createRagIndex({
         if (!underAnyRoot(r.path_key, rootFilterKeys)) continue;
         const sim = cosineSim(querySem.vector, unpackVector(r.sem_vec));
         if (sim >= 0.42 || metaById.has(r.id)) {
-          if (!metaById.has(r.id)) metaById.set(r.id, r);
           semScored.push([r.id, sim]);
         }
       }
       semScored.sort((a, b) => b[1] - a[1]);
-      for (const [id] of semScored.slice(0, 60)) semIds.push(id);
+      const topIds = semScored.slice(0, 60).map(([id]) => id);
+      const needMeta = topIds.filter((id) => !metaById.has(id));
+      if (needMeta.length) {
+        const placeholders = needMeta.map(() => '?').join(',');
+        for (const r of conn.prepare(`
+          SELECT c.id, c.abs_path, f.path_key, f.rel_path, c.page, c.chunk_index, c.text
+          FROM chunks c
+          JOIN files f ON f.abs_path = c.abs_path
+          WHERE c.id IN (${placeholders})
+        `).all(...needMeta)) {
+          metaById.set(r.id, r);
+        }
+      }
+      for (const id of topIds) if (metaById.has(id)) semIds.push(id);
     }
 
     if (!ftsIds.length && !semIds.length) return [];

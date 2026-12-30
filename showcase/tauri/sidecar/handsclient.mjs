@@ -17,6 +17,7 @@ export function createHandsClient({
   let activeOnLine = null;
   let stderrBuf = '';
   let everResponded = false;
+  let daemonSupported = false;
   let restartTimer = null;
   const queue = [];
   const PRIO = { high: 0, normal: 1, low: 2 };
@@ -87,7 +88,7 @@ export function createHandsClient({
       let msg;
       try { msg = JSON.parse(line); } catch { return; }
       const id = msg?.id;
-      if ((id === 0 || (id == null && msg?.ok === false)) && !everResponded) {
+      if ((id === 0 || (id == null && msg?.ok === false)) && !everResponded && !daemonSupported) {
         // Likely an older binary that doesn't know --daemon.
         disabled = true;
         teardown();
@@ -96,6 +97,7 @@ export function createHandsClient({
       }
       if (!active || active.id !== id) return;
       everResponded = true;
+      daemonSupported = true;
       const entry = active;
       active = null;
       activeOnLine = null;
@@ -118,21 +120,21 @@ export function createHandsClient({
     });
     c.on('error', () => {
       if (child === c) {
-        const wasReady = everResponded;
-        if (!wasReady) disabled = true;
+        const canRetry = everResponded || daemonSupported;
+        if (!canRetry) disabled = true;
         teardown();
-        failAll('daemon error', !wasReady || disposed || disabled);
-        if (wasReady && !disposed && !disabled && queue.length) schedulePump();
+        failAll('daemon error', !canRetry || disposed || disabled);
+        if (canRetry && !disposed && !disabled && queue.length) schedulePump();
       }
     });
     c.on('close', (code) => {
       if (child === c) {
-        const wasReady = everResponded;
-        if (!wasReady && code !== 0) disabled = true;
+        const canRetry = everResponded || daemonSupported;
+        if (!canRetry && code !== 0) disabled = true;
         child = null;
         if (rl) { try { rl.close(); } catch {} rl = null; }
-        failAll(`daemon exited (${code ?? '?'})`, !wasReady || disposed || disabled);
-        if (wasReady && !disposed && !disabled && queue.length) schedulePump();
+        failAll(`daemon exited (${code ?? '?'})`, !canRetry || disposed || disabled);
+        if (canRetry && !disposed && !disabled && queue.length) schedulePump();
       }
     });
     return c;
@@ -252,12 +254,12 @@ export function createHandsClient({
       if (res && !res.err) return res;
       if (opts?.signal?.aborted) return res;
       // Older binaries print {"ok":false,"error":"unknown command --daemon"} and exit.
-      if (!everResponded && (disabled || /daemon unsupported|unknown command/i.test(res?.stdout || res?.err?.message || ''))) {
+      if (!everResponded && !daemonSupported && (disabled || /daemon unsupported|unknown command/i.test(res?.stdout || res?.err?.message || ''))) {
         disabled = true;
         failQueue('daemon unsupported');
         return runOneShot(args, opts);
       }
-      if (res && /daemon exited|daemon error/i.test(res.err?.message || '') && !everResponded) {
+      if (res && /daemon exited|daemon error/i.test(res.err?.message || '') && !everResponded && !daemonSupported) {
         disabled = true;
         failQueue('daemon unsupported');
         return runOneShot(args, opts);

@@ -52,6 +52,7 @@ struct DxgiDup {
     staging_fmt: i32,
     rect: RECT,
     has_frame: bool,
+    last_sig: Option<Vec<u8>>,
 }
 
 struct DxgiSlot {
@@ -112,6 +113,7 @@ fn init_dupl(target: RECT) -> Option<DxgiDup> {
                 staging_fmt: 0,
                 rect: target,
                 has_frame: false,
+                last_sig: None,
             });
         }
         None
@@ -119,11 +121,11 @@ fn init_dupl(target: RECT) -> Option<DxgiDup> {
 }
 
 /// Captures the primary display via DXGI Desktop Duplication, passing raw BGRA bytes and RowPitch to `f`.
-/// Returns `Unchanged` when the compositor produced no new frame since our last capture.
+/// `f` returns `(value, Option<sig>)` so `dup.last_sig` stays caller-consistent across polls.
 pub fn capture_primary_with<T>(
     target: RECT,
     prev_sig: Option<&[u8]>,
-    f: impl FnOnce(&[u8], usize, usize, usize) -> Result<T, String>,
+    f: impl FnOnce(&[u8], usize, usize, usize) -> Result<(T, Option<Vec<u8>>), String>,
 ) -> Result<DxgiOutcome<T>, String> {
     DXGI_SLOT.with(|cell| {
         let mut slot = cell.borrow_mut();
@@ -153,15 +155,21 @@ pub fn capture_primary_with<T>(
         let dup = slot.dup.as_mut().unwrap();
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut res: Option<IDXGIResource> = None;
+        let mut use_staging_only = false;
         let acq = unsafe { dup.dupl.AcquireNextFrame(0, &mut info, &mut res) };
         let acq = match acq {
             Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
-                if dup.has_frame && prev_sig.is_some() {
+                if dup.has_frame && prev_sig.is_some() && dup.last_sig.as_deref() == prev_sig {
                     return Ok(DxgiOutcome::Unchanged);
                 }
-                res = None;
-                info = DXGI_OUTDUPL_FRAME_INFO::default();
-                unsafe { dup.dupl.AcquireNextFrame(16, &mut info, &mut res) }
+                if dup.has_frame && dup.staging.is_some() {
+                    use_staging_only = true;
+                    Ok(())
+                } else {
+                    res = None;
+                    info = DXGI_OUTDUPL_FRAME_INFO::default();
+                    unsafe { dup.dupl.AcquireNextFrame(16, &mut info, &mut res) }
+                }
             }
             other => other,
         };
@@ -175,78 +183,86 @@ pub fn capture_primary_with<T>(
             return Ok(DxgiOutcome::Unavailable);
         }
 
-        let _frame_guard = FrameGuard(&dup.dupl);
-        if info.LastPresentTime == 0 {
-            if dup.has_frame && prev_sig.is_some() {
-                return Ok(DxgiOutcome::Unchanged);
-            }
-            if !dup.has_frame {
-                return Ok(DxgiOutcome::Unavailable);
-            }
-        }
-        let Some(res) = res else {
-            return Ok(DxgiOutcome::Unavailable);
-        };
-        let Ok(tex) = res.cast::<ID3D11Texture2D>() else {
-            return Ok(DxgiOutcome::Unavailable);
-        };
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        unsafe { tex.GetDesc(&mut desc) };
-        if !matches!(
-            desc.Format,
-            DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB | DXGI_FORMAT_B8G8R8X8_UNORM
-        ) || desc.Width == 0
-            || desc.Height == 0
-        {
-            drop(_frame_guard);
-            slot.dup = None;
-            slot.retry_after = Some(Instant::now() + Duration::from_secs(30));
-            return Ok(DxgiOutcome::Unavailable);
-        }
+        if !use_staging_only {
+            let frame_guard = FrameGuard(&dup.dupl);
+            if info.LastPresentTime == 0 {
+                drop(frame_guard);
+                if dup.has_frame && prev_sig.is_some() && dup.last_sig.as_deref() == prev_sig {
+                    return Ok(DxgiOutcome::Unchanged);
+                }
+                if !dup.has_frame || dup.staging.is_none() {
+                    return Ok(DxgiOutcome::Unavailable);
+                }
+            } else {
+                let Some(res) = res else {
+                    return Ok(DxgiOutcome::Unavailable);
+                };
+                let Ok(tex) = res.cast::<ID3D11Texture2D>() else {
+                    return Ok(DxgiOutcome::Unavailable);
+                };
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                unsafe { tex.GetDesc(&mut desc) };
+                if !matches!(
+                    desc.Format,
+                    DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB | DXGI_FORMAT_B8G8R8X8_UNORM
+                ) || desc.Width == 0
+                    || desc.Height == 0
+                {
+                    drop(frame_guard);
+                    slot.dup = None;
+                    slot.retry_after = Some(Instant::now() + Duration::from_secs(30));
+                    return Ok(DxgiOutcome::Unavailable);
+                }
 
-        let need_staging = dup.staging.is_none()
-            || dup.staging_w != desc.Width
-            || dup.staging_h != desc.Height
-            || dup.staging_fmt != desc.Format.0;
-        if need_staging {
-            let sdesc = D3D11_TEXTURE2D_DESC {
-                Width: desc.Width,
-                Height: desc.Height,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: desc.Format,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                Usage: D3D11_USAGE_STAGING,
-                BindFlags: 0,
-                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                MiscFlags: 0,
-            };
-            let mut st: Option<ID3D11Texture2D> = None;
-            if unsafe { dup.device.CreateTexture2D(&sdesc, None, Some(&mut st)) }.is_err() {
-                drop(_frame_guard);
-                slot.dup = None;
-                slot.retry_after = Some(Instant::now() + Duration::from_secs(5));
-                return Ok(DxgiOutcome::Unavailable);
+                let need_staging = dup.staging.is_none()
+                    || dup.staging_w != desc.Width
+                    || dup.staging_h != desc.Height
+                    || dup.staging_fmt != desc.Format.0;
+                if need_staging {
+                    let sdesc = D3D11_TEXTURE2D_DESC {
+                        Width: desc.Width,
+                        Height: desc.Height,
+                        MipLevels: 1,
+                        ArraySize: 1,
+                        Format: desc.Format,
+                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                        Usage: D3D11_USAGE_STAGING,
+                        BindFlags: 0,
+                        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                        MiscFlags: 0,
+                    };
+                    let mut st: Option<ID3D11Texture2D> = None;
+                    if unsafe { dup.device.CreateTexture2D(&sdesc, None, Some(&mut st)) }.is_err() {
+                        drop(frame_guard);
+                        slot.dup = None;
+                        slot.retry_after = Some(Instant::now() + Duration::from_secs(5));
+                        return Ok(DxgiOutcome::Unavailable);
+                    }
+                    dup.staging = st;
+                    dup.staging_w = desc.Width;
+                    dup.staging_h = desc.Height;
+                    dup.staging_fmt = desc.Format.0;
+                }
+                let Some(staging) = dup.staging.as_ref() else {
+                    return Ok(DxgiOutcome::Unavailable);
+                };
+                unsafe { dup.ctx.CopyResource(staging, &tex) };
+                // Release the DXGI frame immediately after CopyResource so DWM is never stalled during CPU work.
+                drop(frame_guard);
             }
-            dup.staging = st;
-            dup.staging_w = desc.Width;
-            dup.staging_h = desc.Height;
-            dup.staging_fmt = desc.Format.0;
         }
         let Some(staging) = dup.staging.as_ref() else {
             return Ok(DxgiOutcome::Unavailable);
         };
-        unsafe { dup.ctx.CopyResource(staging, &tex) };
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         if unsafe { dup.ctx.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }.is_err() {
-            drop(_frame_guard);
             slot.dup = None;
             slot.retry_after = Some(Instant::now() + Duration::from_secs(2));
             return Ok(DxgiOutcome::Unavailable);
         }
         let _map_guard = MapGuard(&dup.ctx, staging);
-        let w = desc.Width as usize;
-        let h = desc.Height as usize;
+        let w = dup.staging_w as usize;
+        let h = dup.staging_h as usize;
         let pitch = mapped.RowPitch as usize;
         let min_row = w.saturating_mul(4);
         if mapped.pData.is_null() || pitch < min_row {
@@ -255,7 +271,11 @@ pub fn capture_primary_with<T>(
         let total = pitch.saturating_mul(h.saturating_sub(1)).saturating_add(min_row);
         let slice = unsafe { std::slice::from_raw_parts(mapped.pData as *const u8, total) };
         dup.has_frame = true;
-        let val = f(slice, w, h, pitch)?;
+        let (val, sig) = f(slice, w, h, pitch)?;
+        drop(_map_guard);
+        if sig.is_some() {
+            dup.last_sig = sig;
+        }
         Ok(DxgiOutcome::Captured(val))
     })
 }
