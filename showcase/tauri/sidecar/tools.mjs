@@ -23,10 +23,11 @@ import { deleteSkill, fetchSkills, installSkill, listSkills, readSkill, readSkil
 import { canonicalAppName } from './fastpath.mjs';
 import { createFileIndex, looksLikeFileName, resolveKnownFolder } from './fileindex.mjs';
 import { launchWinExeDirect, resolveAppProcessNames } from './system.mjs';
+import { fetchNews, formatNewsBrief } from './news.mjs';
 
 /** Tools slow enough to want a spoken beat first ("One sec."). In a Live call they also don't block it: she says the
  *  beat and stays free (livebrain.mjs). */
-export const SLOW_TOOLS = new Set(['web_search', 'web_fetch', 'see_photo', 'take_screenshot', 'read_window', 'act_in_app', 'run_command', 'search_files', 'list_windows', 'system_control', 'get_weather', 'media_control', 'run_workflow', 'google_workspace', 'send_whatsapp', 'trigger_webhook', 'index_documents', 'search_documents', 'camera_snapshot', 'add_connection', 'use_connection', 'install_skill', 'telegram_bot', 'deep_think', 'git_info']);
+export const SLOW_TOOLS = new Set(['web_search', 'web_fetch', 'see_photo', 'take_screenshot', 'read_window', 'act_in_app', 'run_command', 'search_files', 'list_windows', 'system_control', 'get_weather', 'get_news', 'media_control', 'run_workflow', 'google_workspace', 'send_whatsapp', 'trigger_webhook', 'index_documents', 'search_documents', 'camera_snapshot', 'add_connection', 'use_connection', 'install_skill', 'telegram_bot', 'deep_think', 'git_info']);
 
 const HOME = os.homedir();
 export const expand = (p) => path.resolve(String(p).replace(/^~(?=$|\/|\\)/, HOME));
@@ -273,7 +274,8 @@ export async function runGeminiWebSearch(request, { apiKey, baseUrl, fetchImpl =
   const recency = request?.timeRange ? ` Prefer results from the past ${request.timeRange}.` : '';
   const query = String(request?.query ?? '').trim();
   if (!query) return null;
-  const prompt = `Search the web for: ${query}${scope ? ` ${scope}` : ''}.${recency}\nState the key verified facts answering the query concisely (at most 180 words), with no preamble.`;
+  const today = new Date().toISOString().slice(0, 10);
+  const prompt = `Today is ${today}. Search the web for: ${query}${scope ? ` ${scope}` : ''}.${recency}\nState the key verified facts answering the query concisely (at most 180 words), with no preamble.`;
   const root = String(baseUrl || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, '');
   const ac = new AbortController();
   const onAbort = () => ac.abort(request.signal.reason);
@@ -862,7 +864,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     ink.watch.unref?.();
   }
   // Steps that change what a window shows: the agent doing one is the screen changing under a drawing.
-  const CHANGING = new Set(['click', 'click_text', 'press_button', 'key', 'key_hold', 'click_at', 'mouse_move', 'mouse_hold', 'choose', 'switch_tab', 'drag', 'fill', 'type', 'scroll', 'hover', 'set']);
+  const CHANGING = new Set(['click', 'click_text', 'press_button', 'key', 'key_hold', 'click_at', 'mouse_move', 'mouse_hold', 'choose', 'switch_tab', 'drag']);
   const agentChangesScreen = () => { if (windowBound() && !ink.active) screenChanged('agent'); };
   const toClipboard = async (text) => {
     if (process.platform === 'win32') {
@@ -2064,10 +2066,30 @@ A drawing stays until the user clears it or the window changes; your next drawin
       },
     },
     // GG Coder's own web tools: search with a side search or keyless engines, pages as Markdown with offset to read on.
-    createWebSearchTool(undefined, async (req) => {
-      const side = sideSearchFor(await Promise.resolve().then(sideSearch).catch(() => null));
-      return side ? side(req) : null;
-    }),
+    (() => {
+      const ws = createWebSearchTool(undefined, async (req) => {
+        const side = sideSearchFor(await Promise.resolve().then(sideSearch).catch(() => null));
+        return side ? side(req) : null;
+      });
+      const baseExec = ws.execute.bind(ws);
+      return {
+        ...ws,
+        execute: async (args, ctx) => {
+          const out = await baseExec(args, ctx);
+          if (typeof out === 'string' && /^No search results found for:/i.test(out) && args?.query) {
+            try {
+              const res = await fetchNews({
+                query: args.query,
+                maxItems: Math.min(args.max_results ?? 5, 8),
+                timeRange: args.time_range === 'day' || args.time_range === 'month' ? args.time_range : 'week',
+              });
+              if (res.items.length > 0) return formatNewsBrief(res);
+            } catch {}
+          }
+          return out;
+        },
+      };
+    })(),
     createWebFetchTool(undefined, { guardUrl: guardFetch }),
     {
       name: 'open', description: 'Open a website, a file or folder (e.g. "Downloads", "Desktop", "report.pdf", "~/Documents"), or any installed app by name (e.g. "Brave", "WhatsApp", "https://skool.com") and bring it straight to the front. Links open in the default browser; set app to open one in a particular browser or app (e.g. app "Brave" when the user says "in Brave").',

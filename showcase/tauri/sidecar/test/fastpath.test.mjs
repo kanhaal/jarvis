@@ -415,4 +415,51 @@ for (const bad of [
   fp.clear();
 }
 
+{ // Conversational game fast-path: direct "play val", music rejection, two-turn "I'm gonna play a game" -> "Valorant", companion parsing, and dedupe.
+  const catalog = {
+    val: { name: 'VALORANT', target: 'VALORANT' },
+    valorant: { name: 'VALORANT', target: 'VALORANT' },
+    gta: { name: 'Grand Theft Auto V', target: 'steam://rungameid/271590' },
+  };
+  const resolveGame = (q) => catalog[String(q).trim().toLowerCase()] ?? null;
+  assert.equal(matchFastIntent('play val', { platform: 'win32', resolveGame })?.kind, 'launch_game');
+  assert.equal(matchFastIntent('play Bohemian Rhapsody', { platform: 'win32', resolveGame }), null, 'non-game song never matches launch_game');
+  assert.deepEqual(
+    matchFastIntent('GTA with Discord and Spotify', { platform: 'win32', awaiting: 'game', resolveGame })?.companions,
+    ['Discord', 'Spotify'],
+  );
+
+  const ran = [];
+  const fp = createFastPath({
+    platform: 'win32',
+    allowActions: () => true,
+    home: '/tmp/u',
+    resolveGame,
+    execute: async (intent) => {
+      ran.push(intent);
+      return `Launching ${intent.game} alongside Discord, sir.`;
+    },
+  });
+  fp.noteUserUtterance("I'm gonna play a game");
+  assert.equal(fp.pendingFollowUp(), 'game');
+  fp.noteAssistantReply('Which game shall I launch, sir?');
+  fp.newTurn();
+  assert.equal(fp.feedPartial('Valorant'), true);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(ran.length, 1);
+  assert.equal(ran[0].game, 'VALORANT');
+  assert.equal(fp.pendingFollowUp(), null, 'follow-up cleared after launch');
+  assert.equal(fp.wasHandled('Valorant')?.ack, 'Launching VALORANT alongside Discord, sir.');
+  assert.equal(fp.consumeToolCall('launch_game', { game: 'valorant' })?.key, 'game:valorant');
+  assert.equal(fp.consumeToolCall('open', { target: 'VALORANT' })?.key, 'game:valorant');
+
+  // Companion dedupe on explicit companion launch.
+  fp.newTurn();
+  assert.equal(fp.feedPartial('play GTA with Discord and Spotify'), true);
+  await new Promise((r) => setTimeout(r, 220));
+  assert.equal(fp.consumeToolCall('open', { target: 'Discord' })?.key, 'game:grand theft auto v');
+  assert.equal(fp.consumeToolCall('open', { target: 'steam://rungameid/271590' })?.key, 'game:grand theft auto v');
+  fp.clear();
+}
+
 console.log('fastpath tests: passed');

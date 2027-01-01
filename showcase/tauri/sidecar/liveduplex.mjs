@@ -50,6 +50,11 @@ const COMPACT_TOOL_DESCS = {
   media_control: "Media playback (play_pause, next, previous, stop, play_music with service/query), YouTube (youtube_play/search/mute/fullscreen/captions/seek_forward/seek_backward), and browser shortcuts (browser_new_tab, browser_close_tab, browser_refresh, browser_back, browser_forward, browser_next_tab, browser_prev_tab, browser_reopen_tab, browser_zoom_in/out, browser_fullscreen, browser_private_window).",
   run_workflow: "Run a named workspace workflow (coding, research, video, or custom) with optional vars: [{key, value}] substitutions.",
   manage_workflow: "List, save (steps: url/app/folder/focus_window/wait/system/media), delete, or capture_current open windows as a workflow.",
+  launch_game: "Launch an installed PC game together with its companion setup (Discord, Spotify, etc.) in parallel, list discovered Steam/Epic/Riot/Start Menu games, or save per-game/default companions and volume (action: 'launch'|'list'|'configure', game?, companions?, exclude_companions?, volume?, set_default?, refresh?).",
+  get_news: "Fetch real-time latest news headlines & summaries from Google News RSS, Bing News RSS, and Google Search grounding, optionally opening the live search in the user's browser in parallel (query?, topic?, time_range?, max_items?, open_in_browser?).",
+  get_weather: "Get real-time current weather and 1–3 day forecast. Omit location to automatically detect the user's current city (location?, days?).",
+  web_search: "Search the live web for current facts, events, or sources (query, max_results?, include_domains?, exclude_domains?, time_range? 'day'|'week'|'month'|'year').",
+  web_fetch: "Fetch and read one or more web pages as markdown/outline (url or urls: [...], offset?, format?, prefer_llms_txt?).",
 };
 
 /** Compact tool description for Live modes without stripping step syntax or critical arguments. */

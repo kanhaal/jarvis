@@ -1197,5 +1197,39 @@ console.log('safety loophole tests: passed');
   console.log('safety (new capability gates) tests: passed');
 }
 
+// Game launcher URIs and fast-path launch_game gates.
+{
+  const { checkFastPathAction, isSafeGameUri } = await import('../safety.mjs');
+  for (const ok of [
+    'steam://rungameid/730',
+    'com.epicgames.launcher://apps/fn%3A4fe75bbc5a674f4f9b356b5c90567da5%3AFortnite?action=launch&silent=true',
+    'uplay://launch/635/0',
+    'battlenet://Pro',
+  ]) {
+    assert.equal(isSafeGameUri(ok), true, `safe game URI: ${ok}`);
+    assert.equal(checkOpen(ok, HOME).level, SAFE, `checkOpen allows game URI: ${ok}`);
+  }
+  for (const bad of [
+    'steam://open/console',
+    'steam://rungameid/730;calc',
+    'steam://rungameid/730&x=1',
+    'com.epicgames.launcher://apps/x?action=uninstall',
+    'battlenet://a/b',
+    'uplay://install/635/0',
+  ]) {
+    assert.equal(isSafeGameUri(bad), false, `unsafe game URI: ${bad}`);
+    assert.equal(checkOpen(bad, HOME).level, BLOCK, `checkOpen blocks unsafe game URI: ${bad}`);
+  }
+  assert.equal(checkFastPathAction({ kind: 'launch_game', game: 'VALORANT', launchTarget: 'steam://rungameid/730', companions: ['Discord'] }, HOME).level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'launch_game', game: 'Minecraft', launchTarget: 'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Minecraft.lnk', companions: ['Discord', 'Spotify'] }, 'C:\\Users\\ken').level, SAFE);
+  assert.equal(checkFastPathAction({ kind: 'launch_game', game: 'val;calc' }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'launch_game', game: 'VALORANT', companions: ['cmd'] }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'launch_game', game: 'VALORANT', launchTarget: 'steam://open/console' }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'launch_game', game: 'VALORANT', launchTarget: 'https://evil.example/' }, HOME).level, BLOCK);
+  assert.equal(checkFastPathAction({ kind: 'chain', steps: [{ kind: 'launch_game', game: 'VALORANT' }, { kind: 'system', args: { action: 'volume_mute' } }] }, HOME).level, BLOCK);
+  console.log('safety (game launcher) tests: passed');
+}
+
+
 
 

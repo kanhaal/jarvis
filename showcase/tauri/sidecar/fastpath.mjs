@@ -223,6 +223,81 @@ function buildFileIntent({ rawQuery = '', folder = '', type = '', latest = false
   };
 }
 
+export const WANTS_GAME_RE = /^(?:(?:i'?m|i am)\s+(?:gonna|going\s+to|about\s+to)\s+play\s+(?:a\s+|some\s+)?games?|i\s+(?:want|wanna)\s+(?:to\s+)?play\s+(?:a\s+|some\s+)?games?|let'?s\s+(?:play\s+(?:a\s+|some\s+)?games?|game)|time\s+(?:to\s+game|for\s+(?:a\s+)?games?)|gaming\s+time|boot\s+up\s+a\s+game)$/i;
+export const WHICH_GAME_REPLY_RE = /\b(?:which|what)\s+game\b/i;
+
+const GAME_COMPANION_WORDS = {
+  discord: 'Discord',
+  spotify: 'Spotify',
+  obs: 'OBS',
+  medal: 'Medal',
+  steam: 'Steam',
+  chrome: 'Chrome',
+  brave: 'Brave',
+  edge: 'Edge',
+  youtube: 'YouTube',
+  browser: 'Browser',
+  twitch: 'Twitch',
+};
+
+function parseCompanionList(raw) {
+  const tokens = String(raw ?? '')
+    .split(/\s*(?:,|&|\band\b|\bplus\b)\s*/i)
+    .map((x) => x.trim().toLowerCase().replace(/^(?:the|my)\s+/i, ''))
+    .filter(Boolean);
+  const out = [];
+  const seen = new Set();
+  for (const tok of tokens) {
+    const label = GAME_COMPANION_WORDS[tok];
+    if (!label) return null;
+    if (!seen.has(tok)) { seen.add(tok); out.push(label); }
+  }
+  return out.length ? out.slice(0, 4) : null;
+}
+
+function parseGameClause(raw, resolveGame, { awaiting = null } = {}) {
+  if (typeof resolveGame !== 'function') return null;
+  let rest = String(raw ?? '').trim().replace(/^(?:the|some|a|an)\s+/i, '').trim();
+  if (!rest || rest.length > 90) return null;
+  let companions;
+  const excludeCompanions = [];
+
+  const withoutMatch = /\s+(?:without|no)\s+([a-z0-9 ,&]+)$/i.exec(rest);
+  if (withoutMatch) {
+    const ex = parseCompanionList(withoutMatch[1]);
+    if (ex) {
+      excludeCompanions.push(...ex);
+      rest = rest.slice(0, withoutMatch.index).trim();
+    }
+  }
+  const withMatch = /\s+(?:with|and\s+open|alongside)\s+([a-z0-9 ,&]+)$/i.exec(rest);
+  if (withMatch) {
+    const cs = parseCompanionList(withMatch[1]);
+    if (cs) {
+      companions = cs;
+      rest = rest.slice(0, withMatch.index).trim();
+    }
+  }
+  if (!rest || rest.length > 64) return null;
+  if (/[\x00-\x1f\x7f;&|`$<>\n\r/\\]|\.\./.test(rest)) return null;
+  const hit = resolveGame(rest);
+  if (!hit?.name) return null;
+  const canon = canonicalAppName(hit.name);
+  const label = `Launching ${hit.name}`;
+  const ack = companions?.length ? `Launching ${hit.name} with ${companions.join(', ')}.` : `Launching ${hit.name}.`;
+  return {
+    kind: 'launch_game',
+    key: `game:${canon}`,
+    game: hit.name,
+    launchTarget: typeof hit.target === 'string' ? hit.target : '',
+    ...(companions ? { companions } : {}),
+    ...(excludeCompanions.length ? { excludeCompanions } : {}),
+    label,
+    ack,
+    debounceMs: awaiting === 'game' ? 140 : 180,
+  };
+}
+
 /** Matches an unambiguous, single-clause imperative intent (or safe 2-step chain / read-only status query) suitable for speculative execution. */
 export function matchFastIntent(rawText, opts = {}) {
   const s = normalize(rawText);
@@ -242,9 +317,22 @@ export function matchFastIntent(rawText, opts = {}) {
     return { kind: 'status', key: 'status:battery', topic: 'battery', label: 'Battery status', ack: '', debounceMs: 220 };
   }
 
+  // Two-turn game follow-up: after Jarvis asked "Which game?", allow bare "<game>", "<game> with <c1> and <c2>", or "<game> without <c>".
+  if (opts.awaiting === 'game' && opts.resolveGame && !/\?$/.test(String(rawText ?? '').trim()) && !/^(?:don'?t|do not|never|cancel|stop|nothing|nope|none|no)\b/i.test(s)) {
+    const bare = s.replace(/^(?:let'?s\s+play|i'?ll\s+play|i\s+(?:want|wanna)\s+(?:to\s+)?play|(?:i'?m|i am)\s+(?:gonna|going\s+to)\s+play|play|open|launch|start|boot\s+up)\s+/i, '');
+    const gameHit = parseGameClause(bare, opts.resolveGame, { awaiting: 'game' });
+    if (gameHit) return gameHit;
+  }
+
   if (NEGATION_OR_QUESTION_RE.test(s) || /\?$/.test(String(rawText ?? '').trim())) return null;
 
   let m;
+  // Direct game launch with optional companion list (supports "play GTA with Discord and Spotify").
+  if (opts.resolveGame && (m = /^(?:(?:i'?m|i am)\s+(?:gonna|going\s+to)\s+play|i\s+(?:want|wanna)\s+(?:to\s+)?play|let'?s\s+play|play|launch|start|open|boot\s+up)\s+(.+)$/.exec(s))) {
+    const gameHit = parseGameClause(m[1], opts.resolveGame, { awaiting: opts.awaiting });
+    if (gameHit) return gameHit;
+  }
+
   // Safe single-goal file find-and-open idioms ("find report.pdf and open it", "go to downloads and open latest pdf").
   if ((m = /^(?:(?:go\s+to\s+(?:file\s+explorer|explorer|my\s+files)\s+and\s+)?find\s+(?:the\s+|my\s+)?(.+?)\s+and\s+open(?:\s+(?:it|that|the\s+file))?)$/.exec(s))) {
     const fi = buildFileIntent({ rawQuery: m[1] });
@@ -261,7 +349,7 @@ export function matchFastIntent(rawText, opts = {}) {
     if (parts.length === 2) {
       const a = matchSingleClause(parts[0], opts);
       const b = matchSingleClause(parts[1], opts);
-      const denyChain = new Set(['stop', 'quit_jarvis', 'open_file', 'status', 'chain']);
+      const denyChain = new Set(['stop', 'quit_jarvis', 'open_file', 'status', 'chain', 'launch_game']);
       if (a && b && !denyChain.has(a.kind) && !denyChain.has(b.kind) && !/^search:/.test(a.key) && !/^search:/.test(b.key)) {
         return {
           kind: 'chain',
@@ -509,7 +597,7 @@ function matchSingleClause(s, { platform = process.platform, allowActions = fals
 
 const DEDUPE_TTL_MS = 4500;
 const OPEN_DEDUPE_TTL_MS = 15_000;
-const OPEN_KINDS = new Set(['open', 'focus', 'open_folder', 'open_file']);
+const OPEN_KINDS = new Set(['open', 'focus', 'open_folder', 'open_file', 'launch_game']);
 const MEDIA_SHORTCUT_ACTIONS = {
   browser_new_tab: ['ctrl+t', 'cmd+t'],
   browser_refresh: ['ctrl+r', 'cmd+r'],
@@ -540,6 +628,34 @@ function normOpenTarget(v) {
 function matchesToolCall(intent, name, args) {
   if (intent.kind === 'chain') {
     return intent.steps.some((st) => matchesToolCall(st, name, args));
+  }
+  if (intent.kind === 'launch_game') {
+    const gCanon = canonicalAppName(intent.game);
+    const matchesGame = (raw) => {
+      const r = canonicalAppName(raw);
+      return !!r && !!gCanon && (r === gCanon || r.includes(gCanon) || gCanon.includes(r));
+    };
+    const matchesComp = (raw) => {
+      const comps = Array.isArray(intent.companions) ? intent.companions : [];
+      const r = canonicalAppName(raw);
+      return !!r && comps.some((c) => canonicalAppName(c) === r);
+    };
+    if (name === 'launch_game') {
+      return (!args?.action || args.action === 'launch') && matchesGame(args?.game);
+    }
+    if (name === 'open') {
+      const raw = String(args?.target ?? '').trim();
+      return (!!intent.launchTarget && normOpenTarget(raw) === normOpenTarget(intent.launchTarget))
+        || matchesGame(raw)
+        || matchesComp(raw);
+    }
+    if (name === 'system_control' && args?.action === 'start_app') {
+      return matchesGame(args?.app) || matchesComp(args?.app);
+    }
+    if (name === 'focus_window' && (!args?.action || args.action === 'focus')) {
+      return matchesGame(args?.target) || matchesComp(args?.target);
+    }
+    return false;
   }
   if (intent.kind === 'status') {
     return name === 'system_control' && intent.topic === 'battery' && args?.action === 'battery';
@@ -640,6 +756,7 @@ export function createFastPath({
   home = os.homedir(),
   resolveApp = null,
   resolveFolder = null,
+  resolveGame = null,
   execute,
   onExecuted = () => {},
   now = Date.now,
@@ -652,8 +769,35 @@ export function createFastPath({
   let pendingKey = null;
   let pendingTextLen = 0;
   let lastExecuted = null;
+  let awaiting = null; // { kind: 'game', until: number }
 
-  const matchOpts = () => ({ platform, allowActions: !!allowActions(), home, resolveApp, resolveFolder });
+  const pendingFollowUp = () => {
+    if (!awaiting) return null;
+    if (now() > awaiting.until) { awaiting = null; return null; }
+    return awaiting.kind;
+  };
+  const expectFollowUp = (kind, { ttlMs = 45_000 } = {}) => {
+    awaiting = kind ? { kind: String(kind), until: now() + Math.max(1000, ttlMs) } : null;
+  };
+  const noteUserUtterance = (text) => {
+    const s = normalize(text);
+    if (!s) return;
+    if (WANTS_GAME_RE.test(s)) {
+      expectFollowUp('game');
+      return;
+    }
+    if (pendingFollowUp() === 'game' && (/\b(?:cancel|never\s*mind|stop|forget it|not now|no thanks|nope)\b/i.test(s) || s.length > 80)) {
+      awaiting = null;
+    }
+  };
+  const noteAssistantReply = (text) => {
+    const s = String(text ?? '');
+    if (WHICH_GAME_REPLY_RE.test(s)) {
+      expectFollowUp('game');
+    }
+  };
+
+  const matchOpts = () => ({ platform, allowActions: !!allowActions(), home, resolveApp, resolveFolder, resolveGame, awaiting: pendingFollowUp() });
 
   function cancelPending() {
     if (pendingTimer) { clearTimeout(pendingTimer); pendingTimer = null; }
@@ -665,6 +809,7 @@ export function createFastPath({
     cancelPending();
     recent = [];
     recentOpens = [];
+    awaiting = null;
   }
 
   function newTurn() {
@@ -680,6 +825,9 @@ export function createFastPath({
   function runIntent(intent, rawText, myTurn) {
     if (myTurn !== turnId || firedKeys.has(intent.key)) return;
     firedKeys.add(intent.key);
+    if (intent.kind === 'launch_game' && pendingFollowUp() === 'game') {
+      awaiting = null;
+    }
     const entry = { turnId: myTurn, intent, label: intent.label, ack: intent.ack, at: now(), used: false, usedSteps: intent.kind === 'chain' ? new Set() : null, ok: true };
     recent.push(entry);
     if (OPEN_KINDS.has(intent.kind)) recentOpens.push(entry);
@@ -789,10 +937,21 @@ export function createFastPath({
 
   function wasHandled(finalText) {
     if (!lastExecuted || !lastExecuted.ok || lastExecuted.turnId !== turnId) return null;
-    const intent = matchFastIntent(finalText, matchOpts());
+    const intent = matchFastIntent(finalText, { ...matchOpts(), awaiting: lastExecuted.intent.kind === 'launch_game' ? 'game' : pendingFollowUp() });
     if (!intent || intent.key !== lastExecuted.key) return null;
     return lastExecuted;
   }
 
-  return { newTurn, feedPartial, consumeToolCall, wasHandled, clear, get lastExecuted() { return lastExecuted; } };
+  return {
+    newTurn,
+    feedPartial,
+    consumeToolCall,
+    wasHandled,
+    clear,
+    expectFollowUp,
+    noteUserUtterance,
+    noteAssistantReply,
+    pendingFollowUp,
+    get lastExecuted() { return lastExecuted; },
+  };
 }

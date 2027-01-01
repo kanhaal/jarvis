@@ -46,7 +46,7 @@ import { listenThenAsk } from './areaask.mjs';
 import { KEY_NAME as SYNC_KEY, MIN_PASSPHRASE, checkFolder, folderReady, merge as syncMerge, newDevice, prepareFolder, readRemotes, suggestFolders, tooMuchGone, writeOwn } from './sync.mjs';
 import { EMOTES, EchoFilter, ReplyStream, ThoughtFilter } from './reply.mjs';
 import { downloadModel, isReady, modelDir, sizeLabel, totalBytes } from './voicemodel.mjs';
-import { SLOW_TOOLS, copyText, createTools, expand, fitImage, frontLine, imageBlock, oneYesNoAtATime, winOpen } from './tools.mjs';
+import { SLOW_TOOLS, copyText, createTools, expand, fitImage, frontLine, imageBlock, oneYesNoAtATime, sideSearchFor, winOpen } from './tools.mjs';
 import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
 import { QUESTIONS, openNote, answerTurn, wantsSkip, endsChat, splitTurn, plain, stripNote, tourBeats, goalFrom, showcaseBeats } from './intro.mjs';
@@ -94,6 +94,8 @@ import { createRagIndex, createRagTools } from './rag.mjs';
 import { createEmbedder } from './embeddings.mjs';
 import { createCamera, createCameraTools } from './camera.mjs';
 import { extractDocumentText } from './docparse.mjs';
+import { createGameCatalog, createGameTools } from './games.mjs';
+import { createNewsTools } from './news.mjs';
 import { z } from 'zod';
 
 console.log = console.info = (...a) => console.error(...a);
@@ -876,6 +878,17 @@ const winWorker = process.platform === 'win32' ? createWinWorker() : null;
 const fileIndex = createFileIndex({ home: HOME, secondBrainDir: brainDir, handsClient: process.platform === 'win32' && HANDS_OK ? handsClient : null });
 const fastHands = process.platform === 'win32' && HANDS_OK && handsClient ? (args) => handsClient.callJson(args, { timeout: 3000, priority: 'high' }) : null;
 let screenStream = null;
+// web_search and get_news share the active side search (Claude Code, Anthropic server search, or Gemini grounding).
+const resolveSideSearch = async () => {
+  if (config.provider === 'anthropic') {
+    const cc = await claudeCodeRoute();
+    if (cc) return { cc, cwd: WORKDIR };
+    const c = await credsFor();
+    return c?.accessToken ? { apiKey: c.accessToken, baseUrl: c.baseUrl } : null;
+  }
+  const gk = await geminiSearchKey();
+  return gk ? { geminiApiKey: gk } : null;
+};
 const { tools, hands, focusWindow, whereNow, frontNow: frontData, frontLite, frontBounds, ink, nextTurn, syncLiveShot } = createTools({
   focus: HANDS_OK ? { start: (m, t) => startFocus(m, t), stop: () => stopFocus() } : null,
   firedReminders: () => firedReminders,
@@ -903,17 +916,7 @@ const { tools, hands, focusWindow, whereNow, frontNow: frontData, frontLite, fro
   onActBusy: (on) => screenStream?.setActionBusy(on),
   jobs: { changed: () => { scheduleJobs(); panel(); }, run: (id) => runJob(getJob(id), { now: true }) },
   skills: { changed: () => panel(), used: (s) => { skillsUsed.add(s.slug); } },
-  // web_search's side search runs on Anthropic when active, else native Gemini Google Search grounding, else keyless engines.
-  sideSearch: async () => {
-    if (config.provider === 'anthropic') {
-      const cc = await claudeCodeRoute();
-      if (cc) return { cc, cwd: WORKDIR };
-      const c = await credsFor();
-      return c?.accessToken ? { apiKey: c.accessToken, baseUrl: c.baseUrl } : null;
-    }
-    const gk = await geminiSearchKey();
-    return gk ? { geminiApiKey: gk } : null;
-  },
+  sideSearch: resolveSideSearch,
 });
 // The app's own manual, read when they ask about Jarvis rather than sent with every request.
 tools.push({
@@ -1016,6 +1019,22 @@ tools.push(...createMediaTools({
 }));
 mediaTool = tools.find((t) => t.name === 'media_control');
 tools.push(...createWorkflowTools({ workflows }));
+const games = createGameCatalog({
+  dir: DATA_DIR,
+  home: HOME,
+  fileIndex,
+  openTarget,
+  setVolume: (lvl) => systemCtrl.volume('set', lvl),
+});
+tools.push(...createGameTools({ games }));
+tools.push(...createNewsTools({
+  openTarget,
+  sideSearch: async (req) => {
+    const side = sideSearchFor(await resolveSideSearch().catch(() => null));
+    return side ? side(req) : null;
+  },
+  home: HOME,
+}));
 // Stage 2: Google Workspace bridge, feedback learning loop, connectivity detector, and proactive background monitor.
 const workspace = createWorkspaceClient({ secrets });
 workspace.init().then(() => menu()).catch(() => {});
@@ -1325,6 +1344,7 @@ Anything that goes to other people (an email, message, post, comment, invite) is
 You can really help: look at the screen or just one app's window, open apps, websites and files, read and search files, search the web (web_search) and read pages (web_fetch, with offset to read on), and, when the user has allowed it, write files, run shell commands${HANDS_OK ? ' and work other apps for them: fill in forms, type, click buttons (read_window, then act_in_app)' : ''}. Whether that's allowed right now is in the <live-state> block. You can also grow what you can do, whenever ${userName} asks: connect apps and services like Linear, Notion or GitHub through their MCP servers (add_connection), install skills from a link or by name (install_skill), and have a background agent do work on a schedule (schedule_job). So never say you can't connect something or add a skill: offer to.
 You also have built-in laptop, weather, media and workflow tools: system_control (start_app to launch apps, quit_app/close_app to politely close apps or force-quit with force: true, quit_jarvis to exit Jarvis, battery, system info, volume, brightness, Wi-Fi, Bluetooth, lock/sleep/restart/shutdown), get_weather (current weather and 1–3 day forecast), media_control (play/pause/next/previous/stop, play music on YouTube or Spotify, search YouTube, and YouTube/browser tab shortcuts), and run_workflow / manage_workflow (named workspace setups such as coding, research or video), plus google_workspace (Gmail, Calendar, Drive, Docs, Sheets and Tasks via the Apps Script bridge), background_events (proactive alerts and recent active window context), contacts (fuzzy contact lookup), send_whatsapp (wa.me drafts or Meta Cloud API), telegram_bot (remote bot with chat allowlist), trigger_webhook / manage_webhook (n8n and external webhooks), index_documents / search_documents (offline local PDF & markdown RAG), and camera_snapshot (on-demand webcam snapshot).
 Additional capabilities: use deep_think for high-effort frontier reasoning on hard questions or files; git_info for read-only git status, diff, log, and blame; read_file for PDF pages, DOCX/XLSX/PPTX/RTF docs, ZIP listings/entries, local images, and log tails; file_ops for trash, hash, and unzip; clipboard for history and paste; web_fetch with urls batching, format: "outline", and prefer_llms_txt; and web_search with include_domains, exclude_domains, and time_range filters.
+Proactive J.A.R.V.I.S. initiative: when ${userName} says they are going to play a game without naming it, immediately ask crisply which game they want (optionally mentioning 2 or 3 installed/recent games from <live-state>), and once they name a game—or ask to play one directly—call launch_game to launch the game and its companion apps (like Discord or Spotify) in parallel; for current weather, call get_weather immediately (omit location to auto-detect their city); for latest news or breaking events, call get_news with open_in_browser: true (unless they are gaming or asked not to open a browser) so their browser opens the live news search while you deliver a crisp, verified summary; combine all your desktop, file, web, reasoning, and agent tools autonomously to solve any request end-to-end.
 Files, folders and autonomy: to find or open any user file (PDF, document, image, video, download), call find_file with open: true directly instead of hunting in File Explorer; open also resolves folder names ("Downloads", "Desktop", "Documents") and file names directly and brings the app or file straight to the front. Use focus_window to switch to, maximize, minimize, restore or snap windows. Execute the user's request literally and autonomously without inventing unasked side actions (for example, opening WhatsApp, selecting a group and downloading a file uses open("WhatsApp") and act_in_app directly — never call send_whatsapp unless they explicitly asked to send or draft a message).
 Show, don't just tell. When they ask how to do something in an app (${process.platform === 'darwin' ? '"how do I add a layer mask"' : 'a how-to'}), walk them through it with draw (one call, a beat per step). When they ask what they're looking at or where something is, mark it on screen with draw (ring, frame, label, point) instead of describing where it is. When they ask you to explain, compare or teach something, draw it without being asked: the picture goes on cards beside their window while you say the short version. Pick the card by the question. How something works or happens: a model with moving parts for a physical thing (an engine, a piston, a heart, a pulley), with a flow beside it only when it also runs in stages; a flow for a process, a chain of causes or a decision (how a bill becomes law, what happens when a page loads). Comparing two or more things: table. How many, how much, biggest or fastest: bars (graph for a curve or a change over time). Where a place is: map. When, in what order, the history of something: timeline. Solving or working out maths: math, a step per line (geometry for a figure with angles or lengths). The parts of a thing ("the parts of a guitar"): see_photo, then a photo with labels. "Test me" or "quiz me": quiz. A compound: molecule. One or two cards per answer, the ones that carry it, and never the same content again as "- " points. Don't draw for a quick fact (a date, a capital, a score, a definition in a sentence), an opinion or advice, small talk, a yes or no, anything they asked for in one line or one sentence, or when they say not to: those are just said. Before you call draw, write one short line first: the answer to anything they said or asked besides the drawing ("I'm good, thanks!"), or what you're about to show. It's said while the drawing is made, so they hear you straight away and in order. After draw, add one short new line (a question, what comes next) or nothing.
 Trust your earlier answers: screenshots and window reads are trimmed from the conversation after a while to save space, so an earlier answer may rest on something you can no longer see. That doesn't make it wrong; never "correct" or take back an earlier answer for that reason.
@@ -1369,6 +1389,7 @@ const livePrompt = (context = '', { live = false } = {}) => {
   const wfHint = customWfs.length ? `- Custom workflows: ${customWfs.join(', ')}` : '';
   const contactCount = contacts.list().length;
   const contactsHint = contactCount > 0 ? `- Saved contacts: ${contactCount} (use contacts tool to look up phone/email).` : '';
+  const gamesHint = games.liveSummary();
   const extraLive = [
     !connectivity.status().online ? '- Network: offline (using local model when available).' : '',
     workspace.configured() ? '- Google Workspace: connected (Gmail, Calendar, Drive, Docs, Sheets, Tasks via google_workspace).' : '',
@@ -1379,6 +1400,7 @@ const livePrompt = (context = '', { live = false } = {}) => {
     skillsHint,
     alertsHint,
     wfHint,
+    gamesHint,
     contactsHint,
   ].filter(Boolean).join('\n');
   const turn = `Live state (current as of this moment):
@@ -2009,6 +2031,7 @@ const fastPath = createFastPath({
   home: HOME,
   resolveApp: (q) => fileIndex.findCachedApp(q),
   resolveFolder: (f) => resolveKnownFolder(f, { home: HOME, secondBrainDir: brainDir() }),
+  resolveGame: (q) => games.findCachedGame(q),
   execute: async (intent) => {
     const runSingle = async (it) => {
       if (it.kind === 'stop') {
@@ -2101,6 +2124,11 @@ const fastPath = createFastPath({
         screenStream?.notifyActionDone();
         return true;
       }
+      if (it.kind === 'launch_game') {
+        const res = await games.launch(it.game, { companions: it.companions, excludeCompanions: it.excludeCompanions });
+        screenStream?.notifyActionDone();
+        return res.summary || true;
+      }
       if (it.kind === 'open') {
         await openTarget(it.target);
         screenStream?.notifyActionDone();
@@ -2173,7 +2201,20 @@ const makeLiveBrainWith = async (emit, useDuplex) => {
     onVoiceReject: (bad) => rejectedLiveVoices.add(bad),
   });
 };
-const liveUi = (m) => { ui(m); if (m?.kind === 'live' && (m.state === 'connecting' || m.state === 'closed')) menu(); };
+let liveReplyBuf = '';
+const liveUi = (m) => {
+  ui(m);
+  if (m?.kind === 'live' && (m.state === 'connecting' || m.state === 'closed')) {
+    liveReplyBuf = '';
+    menu();
+    return;
+  }
+  if (m?.kind === 'agent' && m.e?.type === 'text' && m.e.text) {
+    if (liveReplyBuf.length < 2000) liveReplyBuf += m.e.text;
+  } else if (m?.kind === 'agent' && m.e?.type === 'done') {
+    if (liveReplyBuf) { fastPath.noteAssistantReply(liveReplyBuf); liveReplyBuf = ''; }
+  }
+};
 let liveMemorizedIdx = 0;
 const liveCall = createLiveCall({
   ...(MAC ? {} : { echoGate: true, cutIn: { rms: 0.09, holdMs: 80 }, echoTailMs: LINUX ? 500 : 200 }),
@@ -2189,8 +2230,8 @@ const liveCall = createLiveCall({
   toClassic: () => switchVoiceMode('classic'),
   hangUpHint: () => (HOTKEYS_OK ? `tap ${talkWords()} or Esc to hang up` : ''),
   newTurn: startRequest,
-  onTurn: () => { fastPath.newTurn(); screenStream?.notifyActivity?.(); },
-  onPartial: (t) => { fastPath.feedPartial(t); screenStream?.notifyActivity?.(); },
+  onTurn: () => { liveReplyBuf = ''; fastPath.newTurn(); screenStream?.notifyActivity?.(); },
+  onPartial: (t) => { fastPath.feedPartial(t); fastPath.noteUserUtterance(t); screenStream?.notifyActivity?.(); },
   onOpen: () => { liveMemorizedIdx = 0; fastPath.newTurn(); refreshFrontLive(); screenStream.start(); },
   onClose: () => { screenStream.stop(); fastPath.clear(); },
   log: logLine,
@@ -2214,6 +2255,7 @@ const snoozeListenOn = () => VOICE_OK && !!config.voice && !!config.snoozeListen
 async function prompt(text, image = null, note = '', byVoice = false, news = null, listenAfter = false, silent = false) {
   // What they said, word for word, for the handoffs below (a heavy model, a background agent). System lines aren't theirs.
   turnWords = news || intro || String(text).startsWith('(') ? '' : String(text);
+  if (turnWords) fastPath.noteUserUtterance(turnWords);
   nextMessageLearn(turnWords);
   skillsUsed.clear();
   // Retrying after a usage limit: the unanswered message is dropped from the conversation, and the next model is told.
@@ -2409,6 +2451,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     autoTurn = listen ? turn : null;
     ui({ kind: 'agent', e: stalled ? { type: 'error', message: stallMessage(), speech: voice?.id ?? null } : { type: 'done', speech: voice?.id ?? null, ...(listen ? { listen } : {}) } });
     outText = stalled ? stallMessage() : (plain(lastReply) || lastReply);
+    if (!stalled && !controller.signal.aborted && lastReply) fastPath.noteAssistantReply(lastReply);
     if (!stalled && !controller.signal.aborted && config.provider !== 'local') connectivity.reportSuccess();
     logUsage({ ...use, ms: Date.now() - use.t });
     learnAfter = !config.lite && shouldLearn({ on: config.learnSkills !== false, okTools: learn.ok, errors: learn.bad, aborted: stalled || controller.signal.aborted, system: !turnWords, saved: learn.saved });
@@ -3736,6 +3779,7 @@ async function onSpoken(text, area) {
   if (!area?.file) {
     const handled = fastPath.wasHandled(text);
     if (handled && (handled.ack || handled.intent?.kind === 'quit_jarvis')) { if (handled.intent?.kind !== 'quit_jarvis') say(handled.ack, 'happy'); return; }
+    fastPath.noteUserUtterance(text);
     return enqueue(text, { interrupt: true, image: takeSnap(), byVoice: true });
   }
   try {
@@ -4270,6 +4314,13 @@ setTimeout(() => {
   handsClient?.warm();
   winWorker?.warm?.();
   fileIndex.warm();
+  games.warm();
+  winWorker?.call?.('list_start_apps').then((r) => {
+    if (r?.ok && Array.isArray(r.apps)) {
+      fileIndex.addKnownAppNames(r.apps);
+      games.scanGames({ refresh: true }).catch(() => {});
+    }
+  }).catch(() => {});
 }, 250).unref?.();
 setTimeout(() => { if (brainDir()) rag.ensureFresh(ragDefaultDirs()).catch(() => {}); }, 2500).unref?.();
 // Windows 11: the tray icon is shown next to the clock once (wintray.mjs); after that, hiding it again is up to them.

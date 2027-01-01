@@ -542,7 +542,16 @@ const APP_DIRS = ['/Applications/', '/System/Applications/', '/System/Library/Co
 const WIN_APP_DIRS = /^[a-z]:\/(?:program files(?: \(x86\))?\/|users\/[^/]+\/appdata\/local\/programs\/|programdata\/microsoft\/windows\/start menu\/programs\/|users\/[^/]+\/appdata\/roaming\/microsoft\/windows\/start menu\/programs\/)/i;
 const WIN_STARTUP_DIR = /\/start menu\/programs\/startup(\/|$)/i;
 
-/** open: websites and mail, documents and folders, and apps by name. Not scripts, installers or odd links. */
+// Strictly parameterized game-launcher URIs (Steam, Epic Games, Ubisoft Connect, Battle.net).
+const SAFE_GAME_URIS = [
+  /^steam:\/\/rungameid\/\d{1,12}$/i,
+  /^com\.epicgames\.launcher:\/\/apps\/[A-Za-z0-9._:%-]{1,160}\?action=launch(?:&silent=true)?$/i,
+  /^uplay:\/\/launch\/\d{1,10}\/\d{1,4}$/i,
+  /^battlenet:\/\/[A-Za-z0-9_]{2,24}$/i,
+];
+export const isSafeGameUri = (target) => SAFE_GAME_URIS.some((re) => re.test(String(target ?? '').trim()));
+
+/** open: websites and mail, documents and folders, safe game launcher URIs, and apps by name. Not scripts, installers or odd links. */
 export function checkOpen(target, home, { executable = false } = {}) {
   home = slash(home);
   const t = String(target ?? '').trim();
@@ -551,6 +560,7 @@ export function checkOpen(target, home, { executable = false } = {}) {
   if (scheme && !/^[a-z]:[\\/]/i.test(t)) {
     if (scheme === 'http' || scheme === 'https' || scheme === 'mailto') return verdict(SAFE);
     if (scheme === 'ms-settings') return verdict(SAFE); // a page of Windows Settings, nothing that runs (#81)
+    if (isSafeGameUri(t)) return verdict(SAFE);
     return verdict(BLOCK, `I only open web and mail links, not ${scheme}: links.`);
   }
   if (/^[~/.]/.test(t) || /^[a-z]:[\\/]/i.test(t)) {
@@ -1352,12 +1362,46 @@ export function checkFastPathAction(intent, home = process.env.HOME || process.e
       }
       return verdict(SAFE, 'read-only status query');
     }
+    case 'launch_game': {
+      const game = String(intent.game ?? '').trim();
+      if (!game || game.length > 80 || /[\x00-\x1f\x7f;&|`$<>\n\r/\\]|\.\./.test(game)) {
+        return verdict(BLOCK, 'Invalid game name for fast-path launch.');
+      }
+      if (isFastDeniedApp(game)) return verdict(BLOCK, `${game} is not allowed on speculative fast-path.`);
+      const lt = String(intent.launchTarget ?? '').trim();
+      if (lt) {
+        const v = checkOpen(lt, home);
+        if (v.level !== SAFE) return verdict(BLOCK, v.reason || 'Game launch target blocked.');
+        const ltSlash = slash(lt);
+        const isSafeAppPath = (WIN_APP_DIRS.test(ltSlash) && !WIN_STARTUP_DIR.test(ltSlash) && /\.(exe|lnk)$/i.test(ltSlash))
+          || APP_DIRS.some((d) => ltSlash.startsWith(d));
+        const isPlainName = !/[\x00-\x1f\x7f;&|`$<>\n\r:/\\]|\.\./.test(lt) && !/^[~/.]/.test(lt) && !isFastDeniedApp(lt);
+        if (!isSafeGameUri(lt) && !isSafeAppPath && !isPlainName) {
+          return verdict(BLOCK, 'Game launch target not allowed on speculative fast-path.');
+        }
+      }
+      if (intent.companions !== undefined) {
+        if (!Array.isArray(intent.companions) || intent.companions.length > 4) {
+          return verdict(BLOCK, 'Too many companion apps for fast-path game launch.');
+        }
+        for (const rawC of intent.companions) {
+          const c = String(rawC ?? '').trim();
+          if (!c || c.length > 64 || /[\x00-\x1f\x7f;&|`$<>\n\r:/\\]|\.\./.test(c) || /^[~/.]/.test(c)) {
+            return verdict(BLOCK, 'Companion app must be a plain app name.');
+          }
+          if (isFastDeniedApp(c)) return verdict(BLOCK, `${c} is not allowed on speculative fast-path.`);
+          const cv = checkOpen(c, home);
+          if (cv.level !== SAFE) return verdict(BLOCK, cv.reason || 'Companion app blocked.');
+        }
+      }
+      return verdict(SAFE, 'safe game launch');
+    }
     case 'chain': {
       if (!Array.isArray(intent.steps) || intent.steps.length !== 2) {
         return verdict(BLOCK, 'Fast-path chain must contain exactly 2 safe steps.');
       }
       for (const step of intent.steps) {
-        if (!step || typeof step !== 'object' || ['chain', 'stop', 'quit_jarvis', 'open_file', 'status'].includes(step.kind)) {
+        if (!step || typeof step !== 'object' || ['chain', 'stop', 'quit_jarvis', 'open_file', 'status', 'launch_game'].includes(step.kind)) {
           return verdict(BLOCK, 'Step kind not allowed in fast-path chain.');
         }
         const v = checkFastPathAction(step, home);
